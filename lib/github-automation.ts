@@ -214,17 +214,6 @@ export async function importGitHubIssueTask(
     .bind(eventId, projectId)
     .first<IssueEventRow>();
   if (!event) return null;
-  return importGitHubIssueSnapshot(projectId, event, user);
-}
-
-export async function importGitHubIssueSnapshot(
-  projectId: string,
-  event: IssueEventRow,
-  user: AuthUser,
-): Promise<GitHubIssueImportResult | null | 'disabled'> {
-  if (!(await getProjectGitHubAutomation(projectId)).issueTaskCreation)
-    return 'disabled';
-  const db = database();
 
   const existing = await db
     .prepare(

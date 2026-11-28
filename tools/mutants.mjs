@@ -4,6 +4,30 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'GitHub Issue publish requires a development handoff',
+    file: 'lib/turns.ts',
+    from: "target !== null && reason === 'developing'",
+    to: "target !== null && reason === 'awaiting_review'",
+    test: 'tests/github-automation.test.ts',
+    testName: 'publishes one Issue on the first development handoff',
+  },
+  {
+    name: 'GitHub Issue publication ignores markers from other authors',
+    file: 'lib/github-issue-publications.ts',
+    from: 'return ownApp || ownBot',
+    to: 'return true',
+    test: 'tests/github-automation.test.ts',
+    testName: 'never sends another POST after an uncertain create',
+  },
+  {
+    name: 'GitHub Issue publication is atomically claimed once',
+    file: 'lib/github-issue-publications.ts',
+    from: "WHERE task_id = ? AND status = 'pending' AND next_attempt_at <= ?",
+    to: "WHERE task_id = ? AND status IN ('pending', 'sending') AND next_attempt_at >= ? - 10000000000000",
+    test: 'tests/github-automation.test.ts',
+    testName: 'claims a publication once across concurrent workers',
+  },
+  {
     name: 'GitHub delivery waits for every linked PR',
     file: 'lib/github-delivery.ts',
     from: "pending.kind = 'pull_request' AND pending.state <> 'merged'",

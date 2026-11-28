@@ -19,6 +19,7 @@ import {
   redeliverGitHubAppDelivery,
 } from '@/lib/github';
 import { processGitHubWebhook } from '@/lib/github-webhook';
+import { runGitHubIssuePublications } from '@/lib/github-issue-publications';
 
 export async function retryLocalGitHubDeliveries(
   limit = 10,
@@ -64,6 +65,7 @@ export async function recoverGitHubAppDeliveries() {
 
 export async function runGitHubRecovery() {
   const local = await retryLocalGitHubDeliveries();
+  await recoverPublishedIssues();
   let remote = { inspected: 0, requested: 0 };
   let remoteError: string | null = null;
   try {
@@ -78,7 +80,17 @@ export async function runGitHubRecovery() {
 }
 
 export async function runGitHubProjectRecovery(projectId: string) {
+  await recoverPublishedIssues(projectId);
   return { local: await retryLocalGitHubDeliveries(10, projectId) };
+}
+
+async function recoverPublishedIssues(projectId?: string) {
+  await runGitHubIssuePublications(projectId).catch((error: unknown) =>
+    console.error(
+      'Kanby GitHub Issue recovery failed',
+      error instanceof Error ? error.name : 'error',
+    ),
+  );
 }
 
 export async function diagnoseGitHubProject(projectId: string) {

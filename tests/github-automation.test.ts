@@ -7,6 +7,8 @@ import { DELETE as unlinkItem } from '@/app/api/github/task-link/route';
 import { POST as githubWebhook } from '@/app/api/github/webhook/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import * as github from '@/lib/github';
+import { runGitHubIssuePublications } from '@/lib/github-issue-publications';
+import { setTaskTurn, userCollabActor } from '@/lib/turns';
 import {
   DEFAULT_GITHUB_AUTOMATION,
   extractKanbyTaskReference,
@@ -182,6 +184,377 @@ describe('project GitHub automation', () => {
 
   afterEach(() => database.close());
 
+  const alice = {
+    id: 'user-1',
+    login: 'alice',
+    name: 'Alice',
+    avatarUrl: null,
+  };
+  function handoff(
+    taskId: string,
+    reason: 'developing' | 'awaiting_review',
+    kind: 'member' | 'agent' = 'member',
+  ) {
+    return setTaskTurn({
+      projectId: 'project-1',
+      taskId,
+      target: { kind, userId: alice.id, tokenId: null },
+      reason,
+      note: 'Private details never included in the Issue',
+      actor: userCollabActor(alice),
+    });
+  }
+
+  it('publishes one Issue on the first development handoff, then treats Issue closure as evidence', async () => {
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
+      appId: '77',
+      slug: 'kanby',
+      privateKey: '',
+      webhookSecret: 'test-webhook-secret',
+    });
+    const token = vi
+      .spyOn(github, 'createInstallationToken')
+      .mockResolvedValue('test-token');
+    const fetch = vi.fn(async (request: Request) => {
+      expect(request.url).toBe(
+        'https://api.github.com/repos/xapi-labs/kanby/issues',
+      );
+      expect(request.method).toBe('POST');
+      const payload = (await request.json()) as { title: string; body: string };
+      expect(payload.title).toBe('[KANBY-51] Fix delivery');
+      expect(payload.body).toContain('task=KANBY-51');
+      expect(payload.body).not.toContain('Private details');
+      return Response.json(
+        {
+          number: 72,
+          title: payload.title,
+          state: 'open',
+          html_url: 'https://github.com/xapi-labs/kanby/issues/72',
+        },
+        { status: 201 },
+      );
+    });
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const task = seedTask(database, { title: 'Fix delivery' });
+      database.exec(`UPDATE tasks SET task_number = 51 WHERE id = '${task.id}';
+        INSERT INTO github_issue_repositories VALUES ('project-1', '1');`);
+      await handoff(task.id, 'awaiting_review');
+      expect(fetch).not.toHaveBeenCalled();
+      await handoff(task.id, 'developing', 'agent');
+      await handoff(task.id, 'developing');
+      await runGitHubIssuePublications();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(token).toHaveBeenCalledWith(expect.anything(), '77', '1');
+      const response = await signedWebhook('issues', 'generated-issue-closed', {
+        action: 'closed',
+        installation: { id: 77 },
+        repository: { id: 1, full_name: 'xapi-labs/kanby' },
+        sender: { login: 'alice' },
+        issue: {
+          number: 72,
+          title: 'Fix delivery',
+          state: 'closed',
+          html_url: 'https://github.com/xapi-labs/kanby/issues/72',
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(
+        database.sqlite
+          .prepare('SELECT status FROM tasks WHERE id = ?')
+          .get(task.id),
+      ).toEqual({ status: 'ideas' });
+      expect(
+        database.sqlite
+          .prepare(
+            'SELECT item_number, state FROM github_task_links WHERE task_id = ?',
+          )
+          .get(task.id),
+      ).toEqual({ item_number: 72, state: 'closed' });
+    } finally {
+      vi.unstubAllGlobals();
+      token.mockRestore();
+      app.mockRestore();
+    }
+  });
+
+  it('never sends another POST after an uncertain create and recovers the marked App Issue', async () => {
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
+      appId: '77',
+      slug: 'kanby',
+      privateKey: '',
+      webhookSecret: 'test-webhook-secret',
+    });
+    const token = vi
+      .spyOn(github, 'createInstallationToken')
+      .mockResolvedValue('test-token');
+    const fetch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce(Response.json([]));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const task = seedTask(database);
+      database.exec(
+        "INSERT INTO github_issue_repositories VALUES ('project-1', '1')",
+      );
+      await handoff(task.id, 'developing');
+      const row = database.sqlite
+        .prepare(
+          'SELECT status, marker FROM github_issue_publications WHERE task_id = ?',
+        )
+        .get(task.id);
+      expect(row?.status).toBe('uncertain');
+      await handoff(task.id, 'developing');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      database.exec('UPDATE github_issue_publications SET next_attempt_at = 0');
+      await runGitHubIssuePublications();
+      expect(
+        fetch.mock.calls.map(([request]) => (request as Request).method),
+      ).toEqual(['POST', 'GET']);
+      const payload = {
+        action: 'opened',
+        installation: { id: 77 },
+        repository: { id: 1, full_name: 'xapi-labs/kanby' },
+        sender: { login: 'kanby[bot]' },
+        issue: {
+          number: 88,
+          title: 'Recovered',
+          state: 'open',
+          html_url: 'https://github.com/xapi-labs/kanby/issues/88',
+          body: `<!-- kanby-issue:${String(row?.marker)} -->`,
+          user: { login: 'outsider', type: 'User' },
+        },
+      };
+      await signedWebhook('issues', 'copied-marker', payload);
+      expect(
+        database.sqlite
+          .prepare('SELECT status FROM github_issue_publications')
+          .get(),
+      ).toEqual({ status: 'uncertain' });
+      await signedWebhook('issues', 'owned-marker', {
+        ...payload,
+        issue: { ...payload.issue, user: { login: 'kanby[bot]', type: 'Bot' } },
+      });
+      expect(
+        database.sqlite
+          .prepare('SELECT status,issue_number FROM github_issue_publications')
+          .get(),
+      ).toEqual({ status: 'done', issue_number: 88 });
+      await handoff(task.id, 'developing');
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      token.mockRestore();
+      app.mockRestore();
+    }
+  });
+
+  it('claims a publication once across concurrent workers and retries a definite rejection', async () => {
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
+      appId: '77',
+      slug: 'kanby',
+      privateKey: '',
+      webhookSecret: 'test-webhook-secret',
+    });
+    const token = vi
+      .spyOn(github, 'createInstallationToken')
+      .mockRejectedValueOnce(new Error('token unavailable'))
+      .mockResolvedValue('test-token');
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({}, { status: 403 }))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            number: 91,
+            title: 'Created',
+            state: 'open',
+            html_url: 'https://github.com/xapi-labs/kanby/issues/91',
+          },
+          { status: 201 },
+        ),
+      );
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const task = seedTask(database);
+      database.exec(
+        "INSERT INTO github_issue_repositories VALUES ('project-1', '1')",
+      );
+      await handoff(task.id, 'developing');
+      expect(fetch).not.toHaveBeenCalled();
+      const state = () =>
+        database.sqlite
+          .prepare(
+            'SELECT status, issue_number FROM github_issue_publications WHERE task_id = ?',
+          )
+          .get(task.id);
+      expect(state()).toEqual({ status: 'pending', issue_number: null });
+      database.exec('UPDATE github_issue_publications SET next_attempt_at = 0');
+      await Promise.all([
+        runGitHubIssuePublications(),
+        runGitHubIssuePublications(),
+      ]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(state()).toEqual({ status: 'pending', issue_number: null });
+      database.exec('UPDATE github_issue_publications SET next_attempt_at = 0');
+      await Promise.all([
+        runGitHubIssuePublications(),
+        runGitHubIssuePublications(),
+      ]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(state()).toEqual({ status: 'done', issue_number: 91 });
+    } finally {
+      vi.unstubAllGlobals();
+      token.mockRestore();
+      app.mockRestore();
+    }
+  });
+
+  it('finds a created Issue through GitHub when the worker restarted before saving it', async () => {
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
+      appId: '77',
+      slug: 'kanby',
+      privateKey: '',
+      webhookSecret: 'test-webhook-secret',
+    });
+    const token = vi
+      .spyOn(github, 'createInstallationToken')
+      .mockResolvedValue('test-token');
+    const marker = 'f52771d9-7330-4194-86f8-732be7110c80';
+    const fetch = vi.fn(async (request: Request) => {
+      expect(request.method).toBe('GET');
+      expect(new URL(request.url).searchParams.get('creator')).toBe(
+        'kanby[bot]',
+      );
+      return Response.json([
+        {
+          number: 92,
+          title: 'Found by recovery',
+          state: 'open',
+          html_url: 'https://github.com/xapi-labs/kanby/issues/92',
+          body: `<!-- kanby-issue:${marker} -->`,
+          performed_via_github_app: { id: 77 },
+        },
+      ]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const task = seedTask(database);
+      database.sqlite
+        .prepare(`INSERT INTO github_issue_publications (task_id, project_id, repository_id, marker, status, created_at, next_attempt_at)
+        VALUES (?, 'project-1', '1', ?, 'sending', 1000, 0)`)
+        .run(task.id, marker);
+      await runGitHubIssuePublications();
+      expect(
+        database.sqlite
+          .prepare(
+            'SELECT status, issue_number FROM github_issue_publications WHERE task_id = ?',
+          )
+          .get(task.id),
+      ).toEqual({ status: 'done', issue_number: 92 });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      token.mockRestore();
+      app.mockRestore();
+    }
+  });
+
+  it.each([
+    ['an ambiguous gateway status', () => Response.json({}, { status: 502 })],
+    [
+      'an Issue from a different repository',
+      () =>
+        Response.json(
+          {
+            number: 91,
+            title: 'Wrong repo',
+            state: 'open',
+            html_url: 'https://github.com/another/repo/issues/91',
+          },
+          { status: 201 },
+        ),
+    ],
+  ])('keeps publication unresolved after %s', async (_case, response) => {
+    const task = seedTask(database);
+    database.exec(
+      "INSERT INTO github_issue_repositories VALUES ('project-1', '1')",
+    );
+    const app = vi
+      .spyOn(github, 'getGitHubAppConfig')
+      .mockReturnValueOnce(null)
+      .mockReturnValue({
+        appId: '77',
+        slug: 'kanby',
+        privateKey: '',
+        webhookSecret: 'test-webhook-secret',
+      });
+    const token = vi
+      .spyOn(github, 'createInstallationToken')
+      .mockResolvedValue('test-token');
+    const fetch = vi.fn(response);
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await handoff(task.id, 'developing');
+      expect(fetch).not.toHaveBeenCalled();
+      await runGitHubIssuePublications();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(
+        database.sqlite
+          .prepare('SELECT status FROM github_issue_publications')
+          .get(),
+      ).toEqual({ status: 'uncertain' });
+      expect(
+        database.sqlite
+          .prepare('SELECT COUNT(*) AS count FROM github_task_links')
+          .get(),
+      ).toEqual({ count: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+      token.mockRestore();
+      app.mockRestore();
+    }
+  });
+
+  it('keeps the handoff and durable request when immediate publication cannot read the queue', async () => {
+    const task = seedTask(database);
+    database.exec(
+      "INSERT INTO github_issue_repositories VALUES ('project-1', '1')",
+    );
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
+      appId: '77',
+      slug: 'kanby',
+      privateKey: '',
+      webhookSecret: 'test-webhook-secret',
+    });
+    const original = database.prepare.bind(database);
+    const prepare = vi.spyOn(database, 'prepare').mockImplementation((sql) => {
+      if (sql.includes('SELECT outbox.*, gr.full_name'))
+        throw new Error('DB read unavailable');
+      return original(sql);
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(handoff(task.id, 'developing')).resolves.toMatchObject({
+        turn: { reason: 'developing' },
+      });
+      expect(
+        database.sqlite
+          .prepare('SELECT status FROM github_issue_publications')
+          .get(),
+      ).toEqual({ status: 'pending' });
+      expect(log).toHaveBeenCalledWith(
+        'Kanby GitHub Issue publication failed',
+        'Error',
+      );
+    } finally {
+      log.mockRestore();
+      prepare.mockRestore();
+      app.mockRestore();
+    }
+  });
+
   it('keeps a pilot card open when its only PR merges into a feature branch', async () => {
     const task = seedTask(database, { id: 'pilot-nondefault-task' });
     database.sqlite
@@ -250,74 +623,64 @@ describe('project GitHub automation', () => {
     expect(links.map((link) => link.number)).toEqual([8, 2]);
   });
 
-  it('imports an Issue URL through the selected installation and reuses the same card from activity', async () => {
+  it('rejects manual URL-only Issue imports', async () => {
     const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
       appId: '77',
       slug: 'kanby',
       privateKey: '',
       webhookSecret: '',
     });
-    const get = vi.spyOn(github, 'getGitHubLinkedItem').mockResolvedValue({
-      kind: 'issue',
-      number: 51,
-      title: 'A new Issue',
-      state: 'open',
-      url: 'https://github.com/xapi-labs/kanby/issues/51',
-      branch: null,
-      merged: false,
-    });
+    const get = vi.spyOn(github, 'getGitHubLinkedItem');
     const session = await createSessionToken(
       { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
       sessionSecret,
     );
-    const request = (item: { url: string } | { eventId: string }) =>
-      new Request(`${origin}/api/github/issue-task`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Cookie: `${SESSION_COOKIE}=${session}`,
-          Origin: origin,
-        },
-        body: JSON.stringify({ projectId: 'project-1', ...item }),
-      });
     try {
-      expect(
-        (
-          await importIssue(
-            request({ url: 'https://github.com/other/repo/issues/51' }),
-          )
-        ).status,
-      ).toBe(404);
+      const response = await importIssue(
+        new Request(`${origin}/api/github/issue-task`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: `${SESSION_COOKIE}=${session}`,
+            Origin: origin,
+          },
+          body: JSON.stringify({
+            projectId: 'project-1',
+            url: 'https://github.com/xapi-labs/kanby/issues/51',
+          }),
+        }),
+      );
+      expect(response.status).toBe(400);
       expect(get).not.toHaveBeenCalled();
-      const created = await importIssue(
-        request({ url: 'https://github.com/xapi-labs/kanby/issues/51' }),
-      );
-      expect(created.status).toBe(201);
-      expect(get).toHaveBeenCalledWith(
-        expect.anything(),
-        '77',
-        'xapi-labs/kanby',
-        'issue',
-        51,
-      );
-      const { task } = (await created.json()) as {
-        task: { id: string; githubLinks: { number: number }[] };
-      };
-      expect(task.githubLinks.map((link) => link.number)).toEqual([51]);
-      database.exec(`INSERT INTO github_events (id, project_id, repository_id, kind, action, item_number, title, summary, url, actor_login, created_at)
-        VALUES ('issue-url-event', 'project-1', '1', 'issues', 'opened', 51, 'A new Issue', 'Issue', 'https://github.com/xapi-labs/kanby/issues/51', 'alice', 1)`);
-      const existing = await importIssue(
-        request({ eventId: 'issue-url-event' }),
-      );
-      expect(existing.status).toBe(200);
-      expect(await existing.json()).toMatchObject({
-        task: { id: task.id },
-        created: false,
-      });
     } finally {
       get.mockRestore();
       app.mockRestore();
     }
+  });
+
+  it('configures an Issue publication repository only when it is selected', async () => {
+    const session = await createSessionToken(
+      { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
+      sessionSecret,
+    );
+    const request = (issueRepositoryId: string) =>
+      patchGitHubSettings(
+        new Request(`${origin}/api/github`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: `${SESSION_COOKIE}=${session}`,
+            Origin: origin,
+          },
+          body: JSON.stringify({ projectId: 'project-1', issueRepositoryId }),
+        }),
+      );
+    expect((await request('77')).status).toBe(400);
+    const updated = await request('1');
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({
+      connection: { issueRepositoryId: '1' },
+    });
   });
 
   it('hands review and changes to the right people and waits for both PRs before acceptance', async () => {

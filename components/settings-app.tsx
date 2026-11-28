@@ -89,6 +89,8 @@ type GitHubConnection = {
   events: GitHubActivity[];
   automation: GitHubAutomation;
   deliveryRepositoryId?: string | null;
+  issueRepositoryId?: string | null;
+  issuePublications?: { pending: number; uncertain: number } | null;
 };
 
 type GitHubDiagnostics = {
@@ -473,7 +475,10 @@ export function SettingsApp() {
     }
   }
 
-  async function saveDeliveryRepository(repositoryId: string) {
+  async function saveGitHubRuleRepository(
+    rule: 'deliveryRepositoryId' | 'issueRepositoryId',
+    repositoryId: string,
+  ) {
     if (!selectedProject || selectedProject.role !== 'owner') return;
     setGithubSaving(true);
     setError('');
@@ -483,7 +488,7 @@ export function SettingsApp() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           projectId: selectedProject.id,
-          deliveryRepositoryId: repositoryId || null,
+          [rule]: repositoryId || null,
         }),
       });
       if (!response.ok) throw new Error('GitHub delivery repository');
@@ -494,12 +499,12 @@ export function SettingsApp() {
         current && current.installationId === payload.connection.installationId
           ? {
               ...current,
-              deliveryRepositoryId: payload.connection.deliveryRepositoryId,
+              [rule]: payload.connection[rule],
             }
           : current,
       );
     } catch {
-      setError('交付试点仓库保存失败。');
+      setError('GitHub 自动化仓库保存失败。');
     } finally {
       setGithubSaving(false);
     }
@@ -993,34 +998,68 @@ export function SettingsApp() {
                           </Button>
                         </div>
                       )}
-                      <div className="mt-6 space-y-2 border-t border-ink/10 pt-5">
-                        <Label htmlFor="github-delivery-repository">
-                          Review 与验收试点仓库
-                        </Label>
-                        <p className="text-xs leading-5 text-ink-faint">
-                          接收 GitHub Review 交接，交付 PR 合并后由负责人验收。
-                        </p>
-                        <select
-                          id="github-delivery-repository"
-                          value={githubConnection.deliveryRepositoryId ?? ''}
-                          disabled={
-                            githubSaving || selectedProject.role !== 'owner'
-                          }
-                          onChange={(event) =>
-                            void saveDeliveryRepository(event.target.value)
-                          }
-                          className="h-10 w-full rounded-xl border border-ink/10 bg-card px-3 text-sm"
+                      {(
+                        [
+                          {
+                            key: 'issueRepositoryId',
+                            label: '自动创建 Issue 的仓库',
+                            detail:
+                              '首次交给开发者或 Agent 时创建 Issue。卡片标题、编号和链接的可见范围与仓库一致。GitHub App 需要 Issues 写入权限。',
+                          },
+                          {
+                            key: 'deliveryRepositoryId',
+                            label: 'Review 与验收试点仓库',
+                            detail:
+                              '接收 GitHub Review 交接，交付 PR 合并后由负责人验收。',
+                          },
+                        ] as const
+                      ).map((rule) => (
+                        <div
+                          key={rule.key}
+                          className="mt-6 space-y-2 border-t border-ink/10 pt-5"
                         >
-                          <option value="">不启用试点</option>
-                          {githubConnection.repositories
-                            .filter((repo) => repo.selected)
-                            .map((repo) => (
-                              <option key={repo.id} value={repo.id}>
-                                {repo.fullName}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
+                          <Label htmlFor={rule.key}>{rule.label}</Label>
+                          <p className="text-xs leading-5 text-ink-faint">
+                            {rule.detail}
+                          </p>
+                          <select
+                            id={rule.key}
+                            value={githubConnection[rule.key] ?? ''}
+                            disabled={
+                              githubSaving || selectedProject.role !== 'owner'
+                            }
+                            onChange={(event) =>
+                              void saveGitHubRuleRepository(
+                                rule.key,
+                                event.target.value,
+                              )
+                            }
+                            className="h-10 w-full rounded-xl border border-ink/10 bg-card px-3 text-sm"
+                          >
+                            <option value="">关闭</option>
+                            {githubConnection.repositories
+                              .filter((repo) => repo.selected)
+                              .map((repo) => (
+                                <option key={repo.id} value={repo.id}>
+                                  {repo.fullName}
+                                </option>
+                              ))}
+                          </select>
+                          {rule.key === 'issueRepositoryId' &&
+                            githubConnection.issuePublications &&
+                            Boolean(
+                              githubConnection.issuePublications.pending ||
+                              githubConnection.issuePublications.uncertain,
+                            ) && (
+                              <p className="text-xs text-ink-faint">
+                                等待发送{' '}
+                                {githubConnection.issuePublications.pending} ·
+                                待核对{' '}
+                                {githubConnection.issuePublications.uncertain}
+                              </p>
+                            )}
+                        </div>
+                      ))}
                       {githubAutomation && (
                         <fieldset
                           disabled={selectedProject.role !== 'owner'}

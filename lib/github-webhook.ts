@@ -15,6 +15,10 @@ import {
   listPullRequestCommitMessages,
 } from '@/lib/github';
 import { applyGitHubDeliverySignal } from '@/lib/github-delivery';
+import {
+  reconcileOpenedGitHubIssue,
+  type PublishedGitHubIssue,
+} from '@/lib/github-issue-publications';
 
 type WebhookPayload = Record<string, unknown> & {
   action?: string;
@@ -71,6 +75,13 @@ export async function processGitHubWebhook(
     targetUrl = text(item.html_url) || null;
     summary = `${repoName} #${itemNumber} · ${action}`;
     if (itemNumber > 0 && targetUrl) {
+      if (kind === 'issue' && action === 'opened' && !onlyProjectId)
+        await reconcileOpenedGitHubIssue(
+          repositoryId,
+          repoName,
+          projects,
+          item as PublishedGitHubIssue,
+        );
       const head = kind === 'pull_request' ? object(item.head) : {};
       const branch = text(head.ref);
       const headRepositoryId = String(number(object(head.repo).id));

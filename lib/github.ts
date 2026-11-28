@@ -208,11 +208,22 @@ export async function getGitHubInstallation(
 export async function createInstallationToken(
   config: GitHubAppConfig,
   installationId: string,
+  issueRepositoryId?: string,
 ) {
   const result = await githubFetch<{ token: string }>(
     `/app/installations/${encodeURIComponent(installationId)}/access_tokens`,
     await githubAppJwt(config),
-    { method: 'POST' },
+    issueRepositoryId
+      ? {
+          method: 'POST',
+          signal: AbortSignal.timeout(12_000),
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            repository_ids: [Number(issueRepositoryId)],
+            permissions: { issues: 'write' },
+          }),
+        }
+      : { method: 'POST' },
   );
   return result.token;
 }

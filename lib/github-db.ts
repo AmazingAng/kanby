@@ -226,35 +226,53 @@ export async function projectGitHubSettings(projectId: string) {
   const db = database();
   const installation = await projectGitHubInstallation(projectId);
   if (!installation) return null;
-  const [repositories, events, automation, deliveryRepository] =
-    await Promise.all([
-      db
-        .prepare(
-          `SELECT gr.id, gr.name, gr.full_name, gr.html_url, gr.default_branch, gr.private,
+  const [
+    repositories,
+    events,
+    automation,
+    deliveryRepository,
+    issueRepository,
+    issuePublications,
+  ] = await Promise.all([
+    db
+      .prepare(
+        `SELECT gr.id, gr.name, gr.full_name, gr.html_url, gr.default_branch, gr.private,
         CASE WHEN gpr.repository_id IS NULL THEN 0 ELSE 1 END AS selected
        FROM github_repositories gr
        LEFT JOIN github_project_repositories gpr ON gpr.repository_id = gr.id AND gpr.project_id = ?
        WHERE gr.installation_id = ? AND gr.active = 1 ORDER BY gr.full_name`,
-        )
-        .bind(projectId, installation.installation_id)
-        .all<{
-          id: string;
-          name: string;
-          full_name: string;
-          html_url: string;
-          default_branch: string;
-          private: number;
-          selected: number;
-        }>(),
-      listGitHubActivity(projectId, 10),
-      getProjectGitHubAutomation(projectId),
-      db
-        .prepare(
-          'SELECT repository_id FROM github_delivery_repositories WHERE project_id = ?',
-        )
-        .bind(projectId)
-        .first<{ repository_id: string }>(),
-    ]);
+      )
+      .bind(projectId, installation.installation_id)
+      .all<{
+        id: string;
+        name: string;
+        full_name: string;
+        html_url: string;
+        default_branch: string;
+        private: number;
+        selected: number;
+      }>(),
+    listGitHubActivity(projectId, 10),
+    getProjectGitHubAutomation(projectId),
+    db
+      .prepare(
+        'SELECT repository_id FROM github_delivery_repositories WHERE project_id = ?',
+      )
+      .bind(projectId)
+      .first<{ repository_id: string }>(),
+    db
+      .prepare(
+        'SELECT repository_id FROM github_issue_repositories WHERE project_id = ?',
+      )
+      .bind(projectId)
+      .first<{ repository_id: string }>(),
+    db
+      .prepare(`SELECT COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending,
+      COUNT(*) FILTER (WHERE status = 'uncertain') AS uncertain
+      FROM github_issue_publications WHERE project_id = ? AND status <> 'done'`)
+      .bind(projectId)
+      .first<{ pending: number; uncertain: number }>(),
+  ]);
   return {
     installationId: installation.installation_id,
     accountLogin: installation.account_login,
@@ -278,24 +296,34 @@ export async function projectGitHubSettings(projectId: string) {
       repositories.results.find(
         (row) => row.selected && row.id === deliveryRepository?.repository_id,
       )?.id ?? null,
+    issueRepositoryId:
+      repositories.results.find(
+        (row) => row.selected && row.id === issueRepository?.repository_id,
+      )?.id ?? null,
+    issuePublications,
   };
 }
 
-export async function setGitHubDeliveryRepository(
+export async function setGitHubRuleRepository(
   projectId: string,
   repositoryId: string | null,
+  rule: 'delivery' | 'issue' = 'delivery',
 ) {
   const db = database();
+  const table =
+    rule === 'issue'
+      ? 'github_issue_repositories'
+      : 'github_delivery_repositories';
   if (repositoryId === null) {
     await db
-      .prepare('DELETE FROM github_delivery_repositories WHERE project_id = ?')
+      .prepare(`DELETE FROM ${table} WHERE project_id = ?`)
       .bind(projectId)
       .run();
     return true;
   }
   const result = await db
     .prepare(`
-    INSERT INTO github_delivery_repositories (project_id, repository_id)
+    INSERT INTO ${table} (project_id, repository_id)
     SELECT gpr.project_id, gpr.repository_id FROM github_project_repositories gpr
     JOIN github_repositories gr ON gr.id = gpr.repository_id AND gr.active = 1
     JOIN github_project_installations gpi ON gpi.project_id = gpr.project_id AND gpi.installation_id = gr.installation_id
@@ -341,12 +369,17 @@ export async function setProjectGitHubRepositories(
         .bind(projectId, repositoryId, now),
     ),
   );
-  statements.push(
-    db
-      .prepare(`DELETE FROM github_delivery_repositories AS pilot WHERE project_id = ?
-    AND NOT EXISTS (SELECT 1 FROM github_project_repositories gpr WHERE gpr.project_id = pilot.project_id AND gpr.repository_id = pilot.repository_id)`)
-      .bind(projectId),
-  );
+  for (const table of [
+    'github_delivery_repositories',
+    'github_issue_repositories',
+  ]) {
+    statements.push(
+      db
+        .prepare(`DELETE FROM ${table} AS rule WHERE project_id = ?
+      AND NOT EXISTS (SELECT 1 FROM github_project_repositories gpr WHERE gpr.project_id = rule.project_id AND gpr.repository_id = rule.repository_id)`)
+        .bind(projectId),
+    );
+  }
   await runBatches(db, statements);
   return true;
 }
@@ -515,12 +548,15 @@ export async function listGitHubActivity(projectId: string, limit = 8) {
     .prepare(
       `SELECT ge.id, ge.repository_id, ge.kind, ge.action, ge.item_number,
               ge.title, ge.summary, ge.url, ge.actor_login, ge.actor_avatar_url,
-              ge.created_at, gii.task_id
+              ge.created_at, COALESCE(gii.task_id, published.task_id) AS task_id
        FROM github_events ge
        LEFT JOIN github_issue_imports gii
-         ON gii.project_id = ge.project_id
+         ON ge.kind = 'issues' AND gii.project_id = ge.project_id
         AND gii.repository_id = ge.repository_id
         AND gii.item_number = ge.item_number
+       LEFT JOIN github_issue_publications published
+         ON ge.kind = 'issues' AND published.project_id = ge.project_id
+        AND published.repository_id = ge.repository_id AND published.issue_number = ge.item_number
        WHERE ge.project_id = ? ORDER BY ge.created_at DESC LIMIT ?`,
     )
     .bind(projectId, Math.min(Math.max(limit, 1), 30))
@@ -926,7 +962,10 @@ export async function updateLinkedTasksFromGitHub(input: {
        SELECT linked_tasks.task_id, linked_tasks.project_id, t.status, t.updated_at,
          EXISTS (SELECT 1 FROM github_delivery_repositories pilot
            JOIN github_task_links pilot_link ON pilot_link.project_id = pilot.project_id AND pilot_link.repository_id = pilot.repository_id
-           WHERE pilot.project_id = linked_tasks.project_id AND pilot_link.task_id = linked_tasks.task_id) AS delivery_pilot
+           WHERE pilot.project_id = linked_tasks.project_id AND pilot_link.task_id = linked_tasks.task_id) AS delivery_pilot,
+         EXISTS (SELECT 1 FROM github_issue_publications publication WHERE publication.project_id = linked_tasks.project_id
+           AND publication.task_id = linked_tasks.task_id AND publication.repository_id = ?
+           AND publication.issue_number = ? AND publication.status = 'done') AS published_issue
        FROM linked_tasks JOIN tasks t
          ON t.id = linked_tasks.task_id AND t.project_id = linked_tasks.project_id`,
     )
@@ -937,6 +976,8 @@ export async function updateLinkedTasksFromGitHub(input: {
       input.kind,
       input.repositoryId,
       input.number,
+      input.repositoryId,
+      input.number,
     )
     .all<{
       task_id: string;
@@ -944,6 +985,7 @@ export async function updateLinkedTasksFromGitHub(input: {
       status: ColumnId;
       updated_at: number;
       delivery_pilot: number;
+      published_issue: number;
     }>();
   const scopedLinks = links.results.filter(
     (link) => !input.projectIds || input.projectIds.includes(link.project_id),
@@ -972,7 +1014,9 @@ export async function updateLinkedTasksFromGitHub(input: {
           : undefined;
     const preferredStatus = input.targetStatus ?? configuredStatus ?? null;
     const targetStatus =
-      link.delivery_pilot && input.automationTrigger === 'completed'
+      (link.delivery_pilot ||
+        (input.kind === 'issue' && link.published_issue)) &&
+      input.automationTrigger === 'completed'
         ? null
         : input.automationTrigger === 'pull_request_opened' &&
             link.status === 'shipped'

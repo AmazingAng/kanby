@@ -307,6 +307,40 @@ export const githubDeliveryDefaultMerges = sqliteTable(
   (table) => [primaryKey({ columns: [table.repositoryId, table.itemNumber] })],
 );
 
+export const githubIssueRepositories = sqliteTable(
+  'github_issue_repositories',
+  {
+    projectId: text('project_id').primaryKey().notNull(),
+    repositoryId: text('repository_id').notNull(),
+  },
+);
+
+export const githubIssuePublications = sqliteTable(
+  'github_issue_publications',
+  {
+    taskId: text('task_id').primaryKey().notNull(),
+    projectId: text('project_id').notNull(),
+    repositoryId: text('repository_id').notNull(),
+    marker: text('marker').notNull().unique(),
+    status: text('status').notNull().default('pending'),
+    createdAt: integer('created_at').notNull(),
+    nextAttemptAt: integer('next_attempt_at').notNull(),
+    issueNumber: integer('issue_number'),
+    error: text('error'),
+  },
+  (table) => [
+    index('idx_github_issue_publications_due').on(
+      table.status,
+      table.nextAttemptAt,
+    ),
+    index('idx_github_issue_publications_item').on(
+      table.projectId,
+      table.repositoryId,
+      table.issueNumber,
+    ),
+  ],
+);
+
 export const githubEvents = sqliteTable(
   'github_events',
   {

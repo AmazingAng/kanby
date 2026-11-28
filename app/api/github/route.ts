@@ -6,7 +6,7 @@ import {
 import { getProjectRole } from '@/lib/db';
 import {
   projectGitHubSettings,
-  setGitHubDeliveryRepository,
+  setGitHubRuleRepository,
   setProjectGitHubRepositories,
 } from '@/lib/github-db';
 import {
@@ -64,6 +64,10 @@ export async function PATCH(request: Request) {
       : null;
   const hasAutomation = body.automation !== undefined;
   const deliveryRepositoryId = body.deliveryRepositoryId;
+  const issueRepositoryId = body.issueRepositoryId;
+  const rules = [deliveryRepositoryId, issueRepositoryId].filter(
+    (value) => value !== undefined,
+  );
   const automation = hasAutomation
     ? parseGitHubAutomationSettings(body.automation)
     : null;
@@ -72,15 +76,16 @@ export async function PATCH(request: Request) {
     (body.repositoryIds !== undefined && !repositoryIds) ||
     (repositoryIds?.length ?? 0) > 500 ||
     (hasAutomation && !automation) ||
-    (deliveryRepositoryId !== undefined &&
-      deliveryRepositoryId !== null &&
-      (typeof deliveryRepositoryId !== 'string' ||
-        !/^\d{1,39}$/.test(deliveryRepositoryId))) ||
+    rules.some(
+      (value) =>
+        value !== null &&
+        (typeof value !== 'string' || !/^\d{1,39}$/.test(value)),
+    ) ||
     (body.repositoryIds === undefined &&
       !hasAutomation &&
-      deliveryRepositoryId === undefined) ||
-    (deliveryRepositoryId !== undefined &&
-      (body.repositoryIds !== undefined || hasAutomation))
+      rules.length === 0) ||
+    rules.length > 1 ||
+    (rules.length > 0 && (body.repositoryIds !== undefined || hasAutomation))
   )
     return Response.json({ error: 'Invalid GitHub settings' }, { status: 400 });
   if ((await getProjectRole(projectId, user.id)) !== 'owner')
@@ -93,10 +98,11 @@ export async function PATCH(request: Request) {
   if (automation)
     await setProjectGitHubAutomation(projectId, user.id, automation);
   if (
-    deliveryRepositoryId !== undefined &&
-    !(await setGitHubDeliveryRepository(
+    rules.length === 1 &&
+    !(await setGitHubRuleRepository(
       projectId,
-      deliveryRepositoryId as string | null,
+      rules[0] as string | null,
+      issueRepositoryId === undefined ? 'delivery' : 'issue',
     ))
   )
     return Response.json(

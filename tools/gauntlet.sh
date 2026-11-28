@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-EXPECTED_LAYERS=20
+EXPECTED_LAYERS=21
 COMPLETED_LAYERS=0
 
 check_cli_contract() {
@@ -34,6 +34,7 @@ run_layer "read-only recovery boundary coverage" npm run test:recovery
 run_layer "task login deep-link coverage" npx vitest run tests/task-deep-link.test.ts --coverage --coverage.include=lib/task-deep-link.ts --coverage.thresholds.lines=100 --coverage.thresholds.statements=100 --coverage.thresholds.functions=100 --coverage.thresholds.branches=100
 run_layer "mini identity and member API coverage" npm run test:mini
 run_layer "GitHub delivery handoff coverage" npm run test:github-delivery
+run_layer "GitHub Issue publication coverage" npm run test:github-publication
 run_layer "TypeScript" npx tsc --noEmit
 run_layer "lint" npm run lint
 run_layer "format" npm run format:check

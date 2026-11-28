@@ -20,6 +20,10 @@ import {
 } from '@/lib/notifications';
 import { recoverySnapshot } from '@/lib/recovery';
 import {
+  dispatchGitHubIssue,
+  enqueueGitHubIssue,
+} from '@/lib/github-issue-publications';
+import {
   prepareTaskActivityStatement,
   type TaskActivityEvent,
 } from '@/lib/task-activity';
@@ -334,7 +338,8 @@ export async function setTaskTurn(input: {
       : null,
     to: target ? { ...target, reason, label: targetLabelText } : null,
   };
-  await db.batch([
+  const publishIssue = target !== null && reason === 'developing';
+  const writes = await db.batch([
     db
       .prepare(
         `UPDATE tasks SET turn_kind = ?, turn_user_id = ?, turn_token_id = ?, turn_reason = ?, turn_note = ?, turn_since = ?
@@ -367,7 +372,12 @@ export async function setTaskTurn(input: {
       input.actor.userId,
       now,
     ),
+    ...(publishIssue
+      ? [enqueueGitHubIssue(db, input.projectId, input.taskId, now)]
+      : []),
   ]);
+  if (publishIssue && Number(writes.at(-1)?.meta.changes ?? 0) === 1)
+    await dispatchGitHubIssue(input.projectId, input.taskId);
   const turn = await getTaskTurn(input.projectId, input.taskId);
   if (
     target &&

@@ -2002,6 +2002,11 @@ export async function permanentlyDeleteArchivedTask(
       .bind(taskId, projectId, taskId, projectId, expectedUpdatedAt),
     db
       .prepare(
+        `DELETE FROM github_issue_publications WHERE task_id = ? AND project_id = ? AND ${guard}`,
+      )
+      .bind(taskId, projectId, taskId, projectId, expectedUpdatedAt),
+    db
+      .prepare(
         `DELETE FROM github_task_links WHERE task_id = ? AND project_id = ? AND ${guard}`,
       )
       .bind(taskId, projectId, taskId, projectId, expectedUpdatedAt),

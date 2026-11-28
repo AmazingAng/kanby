@@ -1132,14 +1132,6 @@ export function KanbanApp({
   const [githubAutomation, setGithubAutomation] =
     useState<GitHubAutomation | null>(null);
   const [githubIssueImporting, setGithubIssueImporting] = useState('');
-  const [githubIssueDraft, setGithubIssueDraft] = useState<{
-    projectId: string | null;
-    url: string;
-  } | null>(null);
-  const githubIssueUrl =
-    githubIssueDraft?.projectId === activeProjectId
-      ? (githubIssueDraft?.url ?? '')
-      : '';
   const githubProjectRef = useRef(activeProjectId);
   useEffect(() => {
     githubProjectRef.current = activeProjectId;
@@ -2572,12 +2564,9 @@ export function KanbanApp({
     }
   }
 
-  async function createTaskFromGitHubIssue(
-    input: { eventId: string } | { url: string },
-  ) {
+  async function createTaskFromGitHubIssue(eventId: string) {
     if (!activeProjectId || githubIssueImporting) return;
-    const eventId = 'eventId' in input ? input.eventId : '';
-    setGithubIssueImporting(eventId || 'url');
+    setGithubIssueImporting(eventId);
     mutationInFlight.current = true;
     try {
       const response = await fetch('/api/github/issue-task', {
@@ -2585,7 +2574,7 @@ export function KanbanApp({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           projectId: activeProjectId,
-          ...input,
+          eventId,
         }),
       });
       if (!response.ok)
@@ -2602,10 +2591,6 @@ export function KanbanApp({
           item.id === eventId ? { ...item, taskId: payload.task.id } : item,
         ),
       );
-      if ('url' in input) {
-        setGithubIssueDraft(null);
-        openTask(payload.task);
-      }
     } catch (error) {
       setSyncError(
         error instanceof Error && error.message === 'disabled'
@@ -3255,45 +3240,6 @@ export function KanbanApp({
                         设置
                       </Link>
                     </div>
-                    {githubAutomation?.issueTaskCreation && (
-                      <form
-                        className="my-2 flex gap-2"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          if (githubIssueUrl.trim())
-                            void createTaskFromGitHubIssue({
-                              url: githubIssueUrl.trim(),
-                            });
-                        }}
-                      >
-                        <Input
-                          value={githubIssueUrl}
-                          onChange={(event) =>
-                            setGithubIssueDraft({
-                              projectId: activeProjectId,
-                              url: event.target.value,
-                            })
-                          }
-                          aria-label="GitHub Issue 链接"
-                          placeholder="粘贴 GitHub Issue 链接"
-                          maxLength={500}
-                          className="min-w-0 text-xs"
-                        />
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={
-                            !githubIssueUrl.trim() ||
-                            Boolean(githubIssueImporting)
-                          }
-                        >
-                          {githubIssueImporting === 'url' ? (
-                            <LoaderCircle className="animate-spin" />
-                          ) : null}{' '}
-                          导入
-                        </Button>
-                      </form>
-                    )}
                     <div className="max-h-[min(24rem,60dvh)] space-y-2 overflow-y-auto">
                       {githubActivity.length > 0 ? (
                         githubActivity.slice(0, 4).map((activity) => (
@@ -3328,9 +3274,7 @@ export function KanbanApp({
                                     githubIssueImporting === activity.id
                                   }
                                   onClick={() =>
-                                    void createTaskFromGitHubIssue({
-                                      eventId: activity.id,
-                                    })
+                                    void createTaskFromGitHubIssue(activity.id)
                                   }
                                   className="mt-1.5 flex items-center gap-1 text-[10px] font-semibold text-ink disabled:text-ink-faint"
                                 >
