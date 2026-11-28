@@ -315,6 +315,13 @@ export const githubIssueRepositories = sqliteTable(
   },
 );
 
+export const githubAgentIssueRouting = sqliteTable(
+  'github_agent_issue_routing',
+  {
+    projectId: text('project_id').primaryKey().notNull(),
+  },
+);
+
 export const githubIssuePublications = sqliteTable(
   'github_issue_publications',
   {
@@ -327,6 +334,7 @@ export const githubIssuePublications = sqliteTable(
     nextAttemptAt: integer('next_attempt_at').notNull(),
     issueNumber: integer('issue_number'),
     error: text('error'),
+    routeTokenId: text('route_token_id'),
   },
   (table) => [
     index('idx_github_issue_publications_due').on(

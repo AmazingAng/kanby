@@ -33,6 +33,10 @@ import {
 } from '@/lib/db';
 import { selectedGitHubRepository, saveGitHubTaskLink } from '@/lib/github-db';
 import {
+  agentGitHubIssueRouting,
+  routeGitHubIssue,
+} from '@/lib/github-issue-publications';
+import {
   getGitHubAppConfig,
   getGitHubLinkedItem,
   parseGitHubItemUrl,
@@ -179,7 +183,7 @@ async function detailedTask(
   identity: AgentIdentity,
   options: ThreadOptions,
 ) {
-  const [claim, updates, conversation] = await Promise.all([
+  const [claim, updates, conversation, githubIssue] = await Promise.all([
     getTaskClaim(task.id),
     listAgentUpdates(task.id),
     agentTaskThread({
@@ -191,6 +195,7 @@ async function detailedTask(
       threadCursor: options.threadCursor,
       threadLimit: options.threadLimit,
     }),
+    agentGitHubIssueRouting(identity.projectId, task.id),
   ]);
   // Only what was delivered counts as read; the rest stays unread.
   if (options.markRead && conversation.unreadEnd)
@@ -204,6 +209,7 @@ async function detailedTask(
     ...publicTask(task),
     claim,
     updates,
+    githubIssue,
     turn: task.turn ?? null,
     thread: conversation.thread,
     threadNextCursor: conversation.threadNextCursor,
@@ -742,6 +748,43 @@ export async function PATCH(request: Request) {
       );
       if (!archived) return reject('not_found', 'Task no longer exists', 404);
       response = { ok: true, data: publicTask(archived) };
+    } else if (action === 'issue.route') {
+      const repository =
+        typeof body.repository === 'string' ? body.repository.trim() : '';
+      if (
+        !/^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i.test(repository) ||
+        /\/(?:\.|\.\.)$/.test(repository)
+      )
+        return reject(
+          'invalid_repository',
+          'Use an owner/repo name from the task’s GitHub repository list',
+          400,
+        );
+      const result = await routeGitHubIssue({
+        projectId: auth.projectId,
+        taskId: task.id,
+        tokenId: auth.tokenId,
+        repository,
+      });
+      if (result.kind === 'repository_not_allowed')
+        return reject(
+          result.kind,
+          'Issue routing is disabled or this repository is not connected to this project',
+          403,
+        );
+      if (result.kind === 'not_claimed_for_development')
+        return reject(
+          result.kind,
+          'Hold the task claim and be on a development turn to route its Issue',
+          409,
+        );
+      if (result.kind === 'repository_locked')
+        return reject(
+          result.kind,
+          'An Issue publication was already routed to another repository',
+          409,
+        );
+      response = { ok: true, data: result.data };
     } else if (action === 'link') {
       const url = typeof body.url === 'string' ? body.url : '';
       const parsed = parseGitHubItemUrl(url);
@@ -849,7 +892,7 @@ export async function PATCH(request: Request) {
     } else {
       return reject(
         'invalid_action',
-        'Action must be update, split, claim, heartbeat, progress, comment, handoff, release, link, complete, archive, or checklist.*',
+        'Action must be update, split, claim, heartbeat, progress, comment, handoff, release, link, issue.route, complete, archive, or checklist.*',
         400,
       );
     }

@@ -5,6 +5,10 @@ import { PATCH as patchGitHubSettings } from '@/app/api/github/route';
 import { POST as importIssue } from '@/app/api/github/issue-task/route';
 import { DELETE as unlinkItem } from '@/app/api/github/task-link/route';
 import { POST as githubWebhook } from '@/app/api/github/webhook/route';
+import {
+  GET as getAgentTask,
+  PATCH as patchAgentTask,
+} from '@/app/api/v1/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import * as github from '@/lib/github';
 import { runGitHubIssuePublications } from '@/lib/github-issue-publications';
@@ -24,8 +28,10 @@ import {
   TestD1Database,
 } from './support/d1';
 import {
+  agentRequest,
   configureEnvironment,
   origin,
+  seedAgentToken,
   seedProject,
   seedTask,
   sessionSecret,
@@ -205,7 +211,86 @@ describe('project GitHub automation', () => {
     });
   }
 
-  it('publishes one Issue on the first development handoff, then treats Issue closure as evidence', async () => {
+  function issueAgent() {
+    return seedAgentToken(
+      database,
+      '0ac83e8c-adaf-400c-831d-b98a851599ee',
+      'a'.repeat(48),
+      'Builder',
+    );
+  }
+  async function routeIssue(
+    taskId: string,
+    token: string,
+    repository = 'xapi-labs/kanby',
+  ) {
+    const claim = await patchAgentTask(
+      agentRequest(token, { action: 'claim', id: taskId }, crypto.randomUUID()),
+    );
+    expect(claim.status).toBe(200);
+    return patchAgentTask(
+      agentRequest(
+        token,
+        { action: 'issue.route', id: taskId, repository },
+        crypto.randomUUID(),
+      ),
+    );
+  }
+
+  it('lets a claimed Agent choose among connected repositories and locks the selected route', async () => {
+    const task = seedTask(database);
+    const agent = issueAgent();
+    database.exec(`INSERT INTO github_agent_issue_routing VALUES ('project-1');
+      INSERT INTO github_repositories (id, installation_id, name, full_name, html_url, default_branch, private, active, updated_at)
+      VALUES ('2','77','ui','xapi-labs/ui','https://github.com/xapi-labs/ui','main',1,1,1),
+             ('3','77','other','xapi-labs/other','https://github.com/xapi-labs/other','main',1,1,1);
+      INSERT INTO github_project_repositories VALUES ('project-1','2',1);`);
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue(null);
+    const details = await getAgentTask(
+      new Request(`${origin}/api/v1/tasks?id=${task.id}`, {
+        headers: { Authorization: `Bearer ${agent}` },
+      }),
+    );
+    expect(await details.json()).toMatchObject({
+      data: {
+        githubIssue: {
+          enabled: true,
+          repositories: [
+            { repository: 'xapi-labs/kanby' },
+            { repository: 'xapi-labs/ui' },
+          ],
+          publication: null,
+        },
+      },
+    });
+    const route = (repository: string) =>
+      patchAgentTask(
+        agentRequest(
+          agent,
+          { action: 'issue.route', id: task.id, repository },
+          crypto.randomUUID(),
+        ),
+      );
+    try {
+      expect((await route('xapi-labs/ui')).status).toBe(409);
+      expect((await routeIssue(task.id, agent, 'xapi-labs/other')).status).toBe(
+        403,
+      );
+      expect((await route('xapi-labs/ui')).status).toBe(200);
+      expect((await route('xapi-labs/kanby')).status).toBe(409);
+      expect(
+        database.sqlite
+          .prepare(
+            'SELECT repository_id, status FROM github_issue_publications',
+          )
+          .all(),
+      ).toEqual([{ repository_id: '2', status: 'pending' }]);
+    } finally {
+      app.mockRestore();
+    }
+  });
+
+  it('publishes one Issue after Agent routing, then treats Issue closure as evidence', async () => {
     const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
       appId: '77',
       slug: 'kanby',
@@ -238,11 +323,14 @@ describe('project GitHub automation', () => {
     try {
       const task = seedTask(database, { title: 'Fix delivery' });
       database.exec(`UPDATE tasks SET task_number = 51 WHERE id = '${task.id}';
-        INSERT INTO github_issue_repositories VALUES ('project-1', '1');`);
+        INSERT INTO github_agent_issue_routing VALUES ('project-1');`);
       await handoff(task.id, 'awaiting_review');
       expect(fetch).not.toHaveBeenCalled();
       await handoff(task.id, 'developing', 'agent');
-      await handoff(task.id, 'developing');
+      expect(fetch).not.toHaveBeenCalled();
+      const routeToken = issueAgent();
+      expect((await routeIssue(task.id, routeToken)).status).toBe(200);
+      expect((await routeIssue(task.id, routeToken)).status).toBe(200);
       await runGitHubIssuePublications();
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(token).toHaveBeenCalledWith(expect.anything(), '77', '1');
@@ -296,16 +384,17 @@ describe('project GitHub automation', () => {
     try {
       const task = seedTask(database);
       database.exec(
-        "INSERT INTO github_issue_repositories VALUES ('project-1', '1')",
+        "INSERT INTO github_agent_issue_routing VALUES ('project-1')",
       );
-      await handoff(task.id, 'developing');
+      const routeToken = issueAgent();
+      expect((await routeIssue(task.id, routeToken)).status).toBe(200);
       const row = database.sqlite
         .prepare(
           'SELECT status, marker FROM github_issue_publications WHERE task_id = ?',
         )
         .get(task.id);
       expect(row?.status).toBe('uncertain');
-      await handoff(task.id, 'developing');
+      expect((await routeIssue(task.id, routeToken)).status).toBe(200);
       expect(fetch).toHaveBeenCalledTimes(1);
       database.exec('UPDATE github_issue_publications SET next_attempt_at = 0');
       await runGitHubIssuePublications();
@@ -341,7 +430,7 @@ describe('project GitHub automation', () => {
           .prepare('SELECT status,issue_number FROM github_issue_publications')
           .get(),
       ).toEqual({ status: 'done', issue_number: 88 });
-      await handoff(task.id, 'developing');
+      expect((await routeIssue(task.id, routeToken)).status).toBe(200);
       expect(fetch).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllGlobals();
@@ -379,9 +468,10 @@ describe('project GitHub automation', () => {
     try {
       const task = seedTask(database);
       database.exec(
-        "INSERT INTO github_issue_repositories VALUES ('project-1', '1')",
+        "INSERT INTO github_agent_issue_routing VALUES ('project-1')",
       );
-      await handoff(task.id, 'developing');
+      const routeToken = issueAgent();
+      expect((await routeIssue(task.id, routeToken)).status).toBe(200);
       expect(fetch).not.toHaveBeenCalled();
       const state = () =>
         database.sqlite
@@ -479,7 +569,7 @@ describe('project GitHub automation', () => {
   ])('keeps publication unresolved after %s', async (_case, response) => {
     const task = seedTask(database);
     database.exec(
-      "INSERT INTO github_issue_repositories VALUES ('project-1', '1')",
+      "INSERT INTO github_agent_issue_routing VALUES ('project-1')",
     );
     const app = vi
       .spyOn(github, 'getGitHubAppConfig')
@@ -496,7 +586,8 @@ describe('project GitHub automation', () => {
     const fetch = vi.fn(response);
     vi.stubGlobal('fetch', fetch);
     try {
-      await handoff(task.id, 'developing');
+      const routeToken = issueAgent();
+      expect((await routeIssue(task.id, routeToken)).status).toBe(200);
       expect(fetch).not.toHaveBeenCalled();
       await runGitHubIssuePublications();
       expect(fetch).toHaveBeenCalledTimes(1);
@@ -520,7 +611,7 @@ describe('project GitHub automation', () => {
   it('keeps the handoff and durable request when immediate publication cannot read the queue', async () => {
     const task = seedTask(database);
     database.exec(
-      "INSERT INTO github_issue_repositories VALUES ('project-1', '1')",
+      "INSERT INTO github_agent_issue_routing VALUES ('project-1')",
     );
     const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
       appId: '77',
@@ -536,9 +627,9 @@ describe('project GitHub automation', () => {
     });
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      await expect(handoff(task.id, 'developing')).resolves.toMatchObject({
-        turn: { reason: 'developing' },
-      });
+      const routeToken = issueAgent();
+      const routed = await routeIssue(task.id, routeToken);
+      expect(routed.status).toBe(200);
       expect(
         database.sqlite
           .prepare('SELECT status FROM github_issue_publications')
@@ -658,12 +749,12 @@ describe('project GitHub automation', () => {
     }
   });
 
-  it('configures an Issue publication repository only when it is selected', async () => {
+  it('opts a project into Agent Issue routing without choosing a repository', async () => {
     const session = await createSessionToken(
       { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
       sessionSecret,
     );
-    const request = (issueRepositoryId: string) =>
+    const request = (settings: Record<string, unknown>) =>
       patchGitHubSettings(
         new Request(`${origin}/api/github`, {
           method: 'PATCH',
@@ -672,14 +763,14 @@ describe('project GitHub automation', () => {
             Cookie: `${SESSION_COOKIE}=${session}`,
             Origin: origin,
           },
-          body: JSON.stringify({ projectId: 'project-1', issueRepositoryId }),
+          body: JSON.stringify({ projectId: 'project-1', ...settings }),
         }),
       );
-    expect((await request('77')).status).toBe(400);
-    const updated = await request('1');
+    expect((await request({ issueRepositoryId: '1' })).status).toBe(400);
+    const updated = await request({ issueRoutingEnabled: true });
     expect(updated.status).toBe(200);
     expect(await updated.json()).toMatchObject({
-      connection: { issueRepositoryId: '1' },
+      connection: { issueRoutingEnabled: true },
     });
   });
 

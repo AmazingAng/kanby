@@ -231,7 +231,7 @@ export async function projectGitHubSettings(projectId: string) {
     events,
     automation,
     deliveryRepository,
-    issueRepository,
+    issueRouting,
     issuePublications,
   ] = await Promise.all([
     db
@@ -262,14 +262,14 @@ export async function projectGitHubSettings(projectId: string) {
       .first<{ repository_id: string }>(),
     db
       .prepare(
-        'SELECT repository_id FROM github_issue_repositories WHERE project_id = ?',
+        'SELECT project_id FROM github_agent_issue_routing WHERE project_id = ?',
       )
       .bind(projectId)
-      .first<{ repository_id: string }>(),
+      .first<{ project_id: string }>(),
     db
       .prepare(`SELECT COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending,
       COUNT(*) FILTER (WHERE status = 'uncertain') AS uncertain
-      FROM github_issue_publications WHERE project_id = ? AND status <> 'done'`)
+      FROM github_issue_publications WHERE project_id = ? AND status <> 'done' AND (route_token_id IS NOT NULL OR status <> 'pending')`)
       .bind(projectId)
       .first<{ pending: number; uncertain: number }>(),
   ]);
@@ -296,10 +296,7 @@ export async function projectGitHubSettings(projectId: string) {
       repositories.results.find(
         (row) => row.selected && row.id === deliveryRepository?.repository_id,
       )?.id ?? null,
-    issueRepositoryId:
-      repositories.results.find(
-        (row) => row.selected && row.id === issueRepository?.repository_id,
-      )?.id ?? null,
+    issueRoutingEnabled: Boolean(issueRouting),
     issuePublications,
   };
 }
@@ -307,13 +304,9 @@ export async function projectGitHubSettings(projectId: string) {
 export async function setGitHubRuleRepository(
   projectId: string,
   repositoryId: string | null,
-  rule: 'delivery' | 'issue' = 'delivery',
 ) {
   const db = database();
-  const table =
-    rule === 'issue'
-      ? 'github_issue_repositories'
-      : 'github_delivery_repositories';
+  const table = 'github_delivery_repositories';
   if (repositoryId === null) {
     await db
       .prepare(`DELETE FROM ${table} WHERE project_id = ?`)
@@ -333,6 +326,16 @@ export async function setGitHubRuleRepository(
     .bind(projectId, repositoryId)
     .run();
   return Number(result.meta.changes) === 1;
+}
+
+export async function setAgentIssueRoutingEnabled(
+  projectId: string,
+  enabled: boolean,
+) {
+  const sql = enabled
+    ? 'INSERT OR IGNORE INTO github_agent_issue_routing (project_id) VALUES (?)'
+    : 'DELETE FROM github_agent_issue_routing WHERE project_id = ?';
+  await database().prepare(sql).bind(projectId).run();
 }
 
 export async function setProjectGitHubRepositories(

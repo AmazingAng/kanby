@@ -89,7 +89,7 @@ type GitHubConnection = {
   events: GitHubActivity[];
   automation: GitHubAutomation;
   deliveryRepositoryId?: string | null;
-  issueRepositoryId?: string | null;
+  issueRoutingEnabled?: boolean;
   issuePublications?: { pending: number; uncertain: number } | null;
 };
 
@@ -476,8 +476,9 @@ export function SettingsApp() {
   }
 
   async function saveGitHubRuleRepository(
-    rule: 'deliveryRepositoryId' | 'issueRepositoryId',
-    repositoryId: string,
+    rule:
+      | { deliveryRepositoryId: string | null }
+      | { issueRoutingEnabled: boolean },
   ) {
     if (!selectedProject || selectedProject.role !== 'owner') return;
     setGithubSaving(true);
@@ -488,7 +489,7 @@ export function SettingsApp() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           projectId: selectedProject.id,
-          [rule]: repositoryId || null,
+          ...rule,
         }),
       });
       if (!response.ok) throw new Error('GitHub delivery repository');
@@ -499,7 +500,8 @@ export function SettingsApp() {
         current && current.installationId === payload.connection.installationId
           ? {
               ...current,
-              [rule]: payload.connection[rule],
+              deliveryRepositoryId: payload.connection.deliveryRepositoryId,
+              issueRoutingEnabled: payload.connection.issueRoutingEnabled,
             }
           : current,
       );
@@ -998,68 +1000,72 @@ export function SettingsApp() {
                           </Button>
                         </div>
                       )}
-                      {(
-                        [
-                          {
-                            key: 'issueRepositoryId',
-                            label: '自动创建 Issue 的仓库',
-                            detail:
-                              '首次交给开发者或 Agent 时创建 Issue。卡片标题、编号和链接的可见范围与仓库一致。GitHub App 需要 Issues 写入权限。',
-                          },
-                          {
-                            key: 'deliveryRepositoryId',
-                            label: 'Review 与验收试点仓库',
-                            detail:
-                              '接收 GitHub Review 交接，交付 PR 合并后由负责人验收。',
-                          },
-                        ] as const
-                      ).map((rule) => (
-                        <div
-                          key={rule.key}
-                          className="mt-6 space-y-2 border-t border-ink/10 pt-5"
-                        >
-                          <Label htmlFor={rule.key}>{rule.label}</Label>
-                          <p className="text-xs leading-5 text-ink-faint">
-                            {rule.detail}
-                          </p>
-                          <select
-                            id={rule.key}
-                            value={githubConnection[rule.key] ?? ''}
+                      <div className="mt-6 space-y-2 border-t border-ink/10 pt-5">
+                        <label className="flex items-center justify-between gap-3">
+                          <span className="text-sm font-medium">
+                            Agent 选择 Issue 仓库
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={
+                              githubConnection.issueRoutingEnabled ?? false
+                            }
                             disabled={
                               githubSaving || selectedProject.role !== 'owner'
                             }
                             onChange={(event) =>
-                              void saveGitHubRuleRepository(
-                                rule.key,
-                                event.target.value,
-                              )
+                              void saveGitHubRuleRepository({
+                                issueRoutingEnabled: event.target.checked,
+                              })
                             }
-                            className="h-10 w-full rounded-xl border border-ink/10 bg-card px-3 text-sm"
-                          >
-                            <option value="">关闭</option>
-                            {githubConnection.repositories
-                              .filter((repo) => repo.selected)
-                              .map((repo) => (
-                                <option key={repo.id} value={repo.id}>
-                                  {repo.fullName}
-                                </option>
-                              ))}
-                          </select>
-                          {rule.key === 'issueRepositoryId' &&
-                            githubConnection.issuePublications &&
-                            Boolean(
-                              githubConnection.issuePublications.pending ||
-                              githubConnection.issuePublications.uncertain,
-                            ) && (
-                              <p className="text-xs text-ink-faint">
-                                等待发送{' '}
-                                {githubConnection.issuePublications.pending} ·
-                                待核对{' '}
-                                {githubConnection.issuePublications.uncertain}
-                              </p>
-                            )}
-                        </div>
-                      ))}
+                            className="size-4"
+                          />
+                        </label>
+                        <p className="text-xs leading-5 text-ink-faint">
+                          Agent 从已连接的仓库中选择目标。Kanby
+                          将卡片标题、编号和链接发到该仓库。GitHub App 需要
+                          Issues 写入权限。
+                        </p>
+                        {githubConnection.issuePublications &&
+                          Boolean(
+                            githubConnection.issuePublications.pending ||
+                            githubConnection.issuePublications.uncertain,
+                          ) && (
+                            <p className="text-xs text-ink-faint">
+                              等待发送{' '}
+                              {githubConnection.issuePublications.pending} ·
+                              待核对{' '}
+                              {githubConnection.issuePublications.uncertain}
+                            </p>
+                          )}
+                      </div>
+                      <div className="mt-6 space-y-2 border-t border-ink/10 pt-5">
+                        <Label htmlFor="deliveryRepositoryId">
+                          Review 与验收试点仓库
+                        </Label>
+                        <select
+                          id="deliveryRepositoryId"
+                          value={githubConnection.deliveryRepositoryId ?? ''}
+                          disabled={
+                            githubSaving || selectedProject.role !== 'owner'
+                          }
+                          onChange={(event) =>
+                            void saveGitHubRuleRepository({
+                              deliveryRepositoryId: event.target.value || null,
+                            })
+                          }
+                          className="h-10 w-full rounded-xl border border-ink/10 bg-card px-3 text-sm"
+                        >
+                          <option value="">关闭</option>
+                          {githubConnection.repositories
+                            .filter((repo) => repo.selected)
+                            .map((repo) => (
+                              <option key={repo.id} value={repo.id}>
+                                {repo.fullName}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
                       {githubAutomation && (
                         <fieldset
                           disabled={selectedProject.role !== 'owner'}

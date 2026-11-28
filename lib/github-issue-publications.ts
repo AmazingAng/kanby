@@ -36,24 +36,125 @@ export type PublishedGitHubIssue = {
 };
 type Issue = PublishedGitHubIssue;
 
-export function enqueueGitHubIssue(
+const selectedRepositoryJoins = `
+  FROM github_project_repositories selected
+  JOIN github_repositories gr ON gr.id = selected.repository_id AND gr.active = 1
+  JOIN github_project_installations gpi ON gpi.project_id = selected.project_id AND gpi.installation_id = gr.installation_id
+`;
+
+async function publicationForTask(
   db: D1Database,
   projectId: string,
   taskId: string,
-  now: number,
 ) {
   return db
-    .prepare(`
-    INSERT INTO github_issue_publications (task_id, project_id, repository_id, marker, created_at, next_attempt_at)
-    SELECT t.id, t.project_id, config.repository_id, ?, ?, ?
-    FROM tasks t JOIN github_issue_repositories config ON config.project_id = t.project_id
+    .prepare(`SELECT gr.full_name AS repository, outbox.status, outbox.issue_number AS issueNumber, link.url
+    FROM github_issue_publications outbox JOIN github_repositories gr ON gr.id = outbox.repository_id
+    LEFT JOIN github_task_links link ON link.project_id = outbox.project_id AND link.task_id = outbox.task_id
+      AND link.repository_id = outbox.repository_id AND link.kind = 'issue' AND link.item_number = outbox.issue_number
+    WHERE outbox.project_id = ? AND outbox.task_id = ?
+      AND (outbox.route_token_id IS NOT NULL OR outbox.status <> 'pending')`)
+    .bind(projectId, taskId)
+    .first<{
+      repository: string;
+      status: string;
+      issueNumber: number | null;
+      url: string | null;
+    }>();
+}
+
+export async function agentGitHubIssueRouting(
+  projectId: string,
+  taskId: string,
+) {
+  const db = database();
+  const [repositories, publication] = await Promise.all([
+    db
+      .prepare(`SELECT gr.full_name AS repository, gr.default_branch AS defaultBranch, gr.private AS private
+      ${selectedRepositoryJoins} JOIN github_agent_issue_routing routing ON routing.project_id = selected.project_id
+      WHERE selected.project_id = ? ORDER BY gr.full_name LIMIT 500`)
+      .bind(projectId)
+      .all<{ repository: string; defaultBranch: string; private: number }>(),
+    publicationForTask(db, projectId, taskId),
+  ]);
+  return {
+    enabled: repositories.results.length > 0,
+    repositories: repositories.results.map((repo) => ({
+      ...repo,
+      private: Boolean(repo.private),
+    })),
+    publication,
+  };
+}
+
+export async function routeGitHubIssue(input: {
+  projectId: string;
+  taskId: string;
+  tokenId: string;
+  repository: string;
+}) {
+  const { projectId, taskId, tokenId, repository } = input;
+  const db = database();
+  const now = Date.now();
+  const allowed = await db
+    .prepare(`SELECT gr.id ${selectedRepositoryJoins}
+    JOIN github_agent_issue_routing routing ON routing.project_id = selected.project_id
+    WHERE selected.project_id = ? AND lower(gr.full_name) = lower(?)`)
+    .bind(projectId, repository)
+    .first<{ id: string }>();
+  if (!allowed) return { kind: 'repository_not_allowed' } as const;
+  const eligible = await db
+    .prepare(`SELECT 1 AS allowed FROM tasks t
+    JOIN task_agent_claims claim ON claim.task_id = t.id AND claim.project_id = t.project_id
     WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL AND t.status <> 'shipped'
-      AND t.turn_reason = 'developing' AND t.turn_kind IN ('member', 'agent')
+      AND (t.turn_reason IS NULL OR t.turn_reason = 'developing') AND claim.token_id = ? AND claim.lease_expires_at > ?`)
+    .bind(taskId, projectId, tokenId, now)
+    .first();
+  if (!eligible) return { kind: 'not_claimed_for_development' } as const;
+  const write = await db
+    .prepare(`
+    INSERT INTO github_issue_publications (task_id, project_id, repository_id, marker, created_at, next_attempt_at, route_token_id)
+    SELECT t.id, t.project_id, gr.id, ?, ?, ?, claim.token_id
+    FROM tasks t
+    JOIN github_agent_issue_routing routing ON routing.project_id = t.project_id
+    JOIN github_project_repositories selected ON selected.project_id = t.project_id AND selected.repository_id = ?
+    JOIN github_repositories gr ON gr.id = selected.repository_id AND gr.active = 1
+    JOIN github_project_installations gpi ON gpi.project_id = t.project_id AND gpi.installation_id = gr.installation_id
+    JOIN task_agent_claims claim ON claim.task_id = t.id AND claim.project_id = t.project_id
+    JOIN agent_tokens agent ON agent.id = claim.token_id AND agent.revoked_at IS NULL
+    WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL AND t.status <> 'shipped'
+      AND (t.turn_reason IS NULL OR t.turn_reason = 'developing') AND claim.token_id = ? AND claim.lease_expires_at > ?
       AND NOT EXISTS (SELECT 1 FROM github_task_links link WHERE link.task_id = t.id AND link.project_id = t.project_id AND link.kind = 'issue')
-    ON CONFLICT(task_id) DO UPDATE SET repository_id = excluded.repository_id, next_attempt_at = excluded.next_attempt_at, error = NULL
-    WHERE github_issue_publications.status = 'pending' AND github_issue_publications.repository_id <> excluded.repository_id
+    ON CONFLICT(task_id) DO UPDATE SET repository_id = excluded.repository_id, route_token_id = excluded.route_token_id,
+      next_attempt_at = excluded.next_attempt_at, error = NULL
+    WHERE github_issue_publications.status = 'pending' AND github_issue_publications.route_token_id IS NULL
   `)
-    .bind(crypto.randomUUID(), now, now, taskId, projectId);
+    .bind(
+      crypto.randomUUID(),
+      now,
+      now,
+      allowed.id,
+      taskId,
+      projectId,
+      tokenId,
+      Date.now(),
+    )
+    .run();
+  const linked = await db
+    .prepare(`SELECT gr.full_name AS repository, l.item_number AS issueNumber, l.url FROM github_task_links l
+    JOIN github_repositories gr ON gr.id = l.repository_id WHERE l.task_id = ? AND l.project_id = ? AND l.kind = 'issue'
+    ORDER BY l.updated_at DESC LIMIT 1`)
+    .bind(taskId, projectId)
+    .first<{ repository: string; issueNumber: number; url: string }>();
+  if (linked)
+    return { kind: 'ok', data: { ...linked, status: 'linked' } } as const;
+  if (Number(write.meta.changes) === 1)
+    await dispatchGitHubIssue(projectId, taskId);
+  const publication = await publicationForTask(db, projectId, taskId);
+  if (!publication) return { kind: 'not_claimed_for_development' } as const;
+  if (publication.repository.toLowerCase() !== repository.toLowerCase())
+    return { kind: 'repository_locked' } as const;
+  return { kind: 'ok', data: publication } as const;
 }
 
 async function savePublishedIssue(
@@ -163,7 +264,8 @@ async function sendPublication(
   const claim = await db
     .prepare(`UPDATE github_issue_publications SET status = 'sending', next_attempt_at = ?, error = NULL
     WHERE task_id = ? AND status = 'pending' AND next_attempt_at <= ?
-      AND EXISTS (SELECT 1 FROM github_issue_repositories config WHERE config.project_id = github_issue_publications.project_id AND config.repository_id = github_issue_publications.repository_id)
+      AND route_token_id IS NOT NULL
+      AND EXISTS (SELECT 1 FROM github_agent_issue_routing config WHERE config.project_id = github_issue_publications.project_id)
       AND EXISTS (SELECT 1 FROM github_project_repositories selected WHERE selected.project_id = github_issue_publications.project_id AND selected.repository_id = github_issue_publications.repository_id)
       AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = github_issue_publications.task_id AND t.project_id = github_issue_publications.project_id AND t.archived_at IS NULL AND t.status <> 'shipped')
       AND NOT EXISTS (SELECT 1 FROM github_task_links l WHERE l.task_id = github_issue_publications.task_id AND l.kind = 'issue')`)
@@ -292,7 +394,8 @@ export async function runGitHubIssuePublications(
     WHERE (? IS NULL OR outbox.project_id = ?) AND (? IS NULL OR outbox.task_id = ?)
       AND outbox.next_attempt_at <= ? AND outbox.status IN ('pending', 'sending', 'uncertain')
       AND (outbox.status <> 'pending' OR (t.archived_at IS NULL AND t.status <> 'shipped'
-        AND EXISTS (SELECT 1 FROM github_issue_repositories config WHERE config.project_id = outbox.project_id AND config.repository_id = outbox.repository_id)
+        AND outbox.route_token_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM github_agent_issue_routing config WHERE config.project_id = outbox.project_id)
         AND NOT EXISTS (SELECT 1 FROM github_task_links l WHERE l.task_id = outbox.task_id AND l.kind = 'issue')))
     ORDER BY outbox.next_attempt_at, outbox.task_id LIMIT 5
   `)

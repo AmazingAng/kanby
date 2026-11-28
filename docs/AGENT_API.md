@@ -60,6 +60,8 @@ Every successful Agent mutation is also written to the task's unified activity t
 
 When an Agent creates a pull request, it should add `Kanby-Task: <task ref>` as a standalone line in the PR body or use a `kanby/<task ref>-description` branch. When multiple Kanby projects share the repository, use `Kanby-Task: <project-slug>/KANBY-123` to name the project explicitly. Each PR appears separately alongside the card’s Issue. The explicit `link` action remains available as a fallback.
 
+Task detail includes `githubIssue.repositories` when the project owner enables Agent Issue routing. A developing Agent with the active claim can submit `issue.route` with the selected `owner/repo`, or use `kanby task issue <ref> --repo <owner/repo>`. The project enables the eligible repositories in Settings. Kanby creates and links a single Issue when no Issue is already linked. Read the card again for the current publication status after a queued response.
+
 For retryable mutations, send a stable `Idempotency-Key` header between 8 and 128 characters. A claim is a renewable 1–60 minute lease. GitHub links are accepted only for repositories selected in the corresponding Kanby project.
 
 Successful responses use `{ "ok": true, "data": ... }`. Errors use `{ "ok": false, "error": { "code": "...", "message": "..." } }`.

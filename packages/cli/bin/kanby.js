@@ -310,6 +310,7 @@ Usage:
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
   kanby task split <ref> <title> [<title> ...]
   kanby task claim <ref> [--lease 15]
+  kanby task issue <ref> --repo <owner/repo> [--json]
   kanby task heartbeat <ref> [--lease 15]
   kanby task progress <ref> <message>
   kanby task link <ref> <github-issue-or-pr-url>
@@ -724,6 +725,20 @@ async function main() {
       data,
       (result) =>
         `Created ${result.tasks.length} subtasks\n${result.tasks.map(taskLine).join('\n')}`,
+    );
+    return;
+  }
+  if (command === 'issue') {
+    const repository = option('repo', undefined);
+    if (typeof repository !== 'string' || !repository.trim())
+      throw new Error(
+        'issue requires --repo <owner/repo> from task get --json',
+      );
+    const data = await mutate(first, 'issue.route', { repository });
+    out(
+      data,
+      (item) =>
+        `${item.repository}${item.issueNumber ? `#${item.issueNumber}` : ''} · ${item.status}`,
     );
     return;
   }

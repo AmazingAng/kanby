@@ -6,6 +6,7 @@ import {
 import { getProjectRole } from '@/lib/db';
 import {
   projectGitHubSettings,
+  setAgentIssueRoutingEnabled,
   setGitHubRuleRepository,
   setProjectGitHubRepositories,
 } from '@/lib/github-db';
@@ -64,10 +65,7 @@ export async function PATCH(request: Request) {
       : null;
   const hasAutomation = body.automation !== undefined;
   const deliveryRepositoryId = body.deliveryRepositoryId;
-  const issueRepositoryId = body.issueRepositoryId;
-  const rules = [deliveryRepositoryId, issueRepositoryId].filter(
-    (value) => value !== undefined,
-  );
+  const issueRoutingEnabled = body.issueRoutingEnabled;
   const automation = hasAutomation
     ? parseGitHubAutomationSettings(body.automation)
     : null;
@@ -76,16 +74,23 @@ export async function PATCH(request: Request) {
     (body.repositoryIds !== undefined && !repositoryIds) ||
     (repositoryIds?.length ?? 0) > 500 ||
     (hasAutomation && !automation) ||
-    rules.some(
-      (value) =>
-        value !== null &&
-        (typeof value !== 'string' || !/^\d{1,39}$/.test(value)),
-    ) ||
+    (deliveryRepositoryId !== undefined &&
+      deliveryRepositoryId !== null &&
+      (typeof deliveryRepositoryId !== 'string' ||
+        !/^\d{1,39}$/.test(deliveryRepositoryId))) ||
+    (issueRoutingEnabled !== undefined &&
+      typeof issueRoutingEnabled !== 'boolean') ||
+    body.issueRepositoryId !== undefined ||
     (body.repositoryIds === undefined &&
       !hasAutomation &&
-      rules.length === 0) ||
-    rules.length > 1 ||
-    (rules.length > 0 && (body.repositoryIds !== undefined || hasAutomation))
+      deliveryRepositoryId === undefined &&
+      issueRoutingEnabled === undefined) ||
+    (issueRoutingEnabled !== undefined &&
+      (body.repositoryIds !== undefined ||
+        hasAutomation ||
+        deliveryRepositoryId !== undefined)) ||
+    (deliveryRepositoryId !== undefined &&
+      (body.repositoryIds !== undefined || hasAutomation))
   )
     return Response.json({ error: 'Invalid GitHub settings' }, { status: 400 });
   if ((await getProjectRole(projectId, user.id)) !== 'owner')
@@ -98,17 +103,18 @@ export async function PATCH(request: Request) {
   if (automation)
     await setProjectGitHubAutomation(projectId, user.id, automation);
   if (
-    rules.length === 1 &&
+    deliveryRepositoryId !== undefined &&
     !(await setGitHubRuleRepository(
       projectId,
-      rules[0] as string | null,
-      issueRepositoryId === undefined ? 'delivery' : 'issue',
+      deliveryRepositoryId as string | null,
     ))
   )
     return Response.json(
       { error: 'Select a connected repository first' },
       { status: 400 },
     );
+  if (typeof issueRoutingEnabled === 'boolean')
+    await setAgentIssueRoutingEnabled(projectId, issueRoutingEnabled);
   return Response.json({
     configured: true,
     connection: await projectGitHubSettings(projectId),

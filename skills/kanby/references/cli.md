@@ -33,6 +33,7 @@ If `kanby` is not installed and a Kanby checkout is available, run `node package
 | Renew claim       | `kanby task heartbeat <ref> [--lease 15] --json`                                                                                      |
 | Report checkpoint | `kanby task progress <ref> "<message>" --json`                                                                                        |
 | Link GitHub       | `kanby task link <ref> <issue-or-pr-url> --json`                                                                                      |
+| Route Issue       | `kanby task issue <ref> --repo <owner/repo> --json`                                                                                   |
 | Attach file       | `kanby task attach <ref> <file> [--name "..."] [--type <mime>] --json`                                                                |
 | List attachments  | `kanby task attachments <ref> --json`                                                                                                 |
 | Download file     | `kanby task download <attachment-id> [--output <path>] [--force]`                                                                     |

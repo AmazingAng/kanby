@@ -4,12 +4,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
-    name: 'GitHub Issue publish requires a development handoff',
-    file: 'lib/turns.ts',
-    from: "target !== null && reason === 'developing'",
-    to: "target !== null && reason === 'awaiting_review'",
+    name: 'GitHub Issue publication respects the Agent-selected repository',
+    file: 'lib/github-issue-publications.ts',
+    from: 'AND selected.repository_id = ?',
+    to: "AND selected.repository_id = '1' AND ? IS NOT NULL",
     test: 'tests/github-automation.test.ts',
-    testName: 'publishes one Issue on the first development handoff',
+    testName: 'lets a claimed Agent choose among connected repositories',
   },
   {
     name: 'GitHub Issue publication ignores markers from other authors',

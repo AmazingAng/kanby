@@ -162,6 +162,13 @@
       "when": 1795999200002,
       "tag": "0022_github_issue_publications",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1795999200003,
+      "tag": "0023_github_agent_issue_routing",
+      "breakpoints": true
     }
   ]
 }
