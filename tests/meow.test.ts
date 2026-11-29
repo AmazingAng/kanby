@@ -149,6 +149,40 @@ it('task delivery uses Meow once and never falls back after timeout', async () =
     },
   ]);
 });
+it('reuses the Meow idempotency key when retrying a queued submission notification', async () => {
+  const { sendTaskNotification } = await import('@/lib/notifications');
+  await saveMeowAccount('user-1', key);
+  const event = {
+    projectId: 'project-1',
+    projectSlug: 'project-one',
+    taskId: 'task-1',
+    taskRef: 'P-1',
+    taskTitle: 'Review',
+    kind: 'turn.changed' as const,
+    actorName: 'Agent',
+    recipients: [{ userId: 'user-1', name: 'Alice' }],
+    reasonLabel: '待验收',
+    note: null,
+  };
+  const mocked = vi.mocked(fetch);
+  mocked.mockClear();
+  mocked.mockRejectedValueOnce(new Error('provider response lost'));
+  mocked.mockResolvedValueOnce(
+    Response.json({ id: 'ntf_retry' }, { status: 201 }),
+  );
+  expect(await sendTaskNotification(event, 'submission-event')).toBe(false);
+  expect(await sendTaskNotification(event, 'submission-event')).toBe(true);
+  expect(await sendTaskNotification(event, 'submission-event')).toBe(true);
+  expect(
+    mocked.mock.calls.map(([, request]) =>
+      new Headers(request?.headers).get('Idempotency-Key'),
+    ),
+  ).toEqual([
+    'submission:submission-event:meow:user-1',
+    'submission:submission-event:meow:user-1',
+  ]);
+});
+
 it('settings API enforces browser ownership and same origin', async () => {
   const { GET, POST, DELETE } = await import('@/app/api/meow/route');
   const { createSessionToken, SESSION_COOKIE } = await import('@/lib/auth');

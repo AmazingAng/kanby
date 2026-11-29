@@ -1,6 +1,7 @@
 import { database } from '@/lib/db';
 import { notifyTaskEvent } from '@/lib/notifications';
 import { prepareTaskActivityStatement } from '@/lib/task-activity';
+import { pendingSubmissionSql } from '@/lib/task-submissions';
 import { TURN_REASON_LABELS } from '@/lib/task-turn';
 
 type GitHubDeliverySignal =
@@ -107,6 +108,7 @@ export async function applyGitHubDeliverySignal(event: DeliveryEvent) {
           turn_reason = ?, turn_note = ?, turn_since = ?, updated_at = MAX(updated_at + 1, ?)
         WHERE id = ? AND project_id = ? AND archived_at IS NULL AND status <> 'shipped'
           AND COALESCE(turn_since, 0) < ?
+          AND NOT ${pendingSubmissionSql}
           AND (turn_reason IS NULL OR turn_reason <> 'awaiting_acceptance')
           AND (turn_reason IS NOT ? OR turn_user_id IS NOT ?)
           AND EXISTS (SELECT 1 FROM project_members member WHERE member.project_id = tasks.project_id AND member.user_id = ?)

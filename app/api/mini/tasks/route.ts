@@ -8,6 +8,7 @@ import {
   updateAcceptanceCriterion,
   updateTask,
 } from '@/lib/db';
+import { TaskSubmissionError } from '@/lib/task-submissions';
 import { listTaskActivity, userActivityActor } from '@/lib/task-activity';
 import { listTurnQueue, postTaskComment, userCollabActor } from '@/lib/turns';
 import {
@@ -108,10 +109,7 @@ export async function POST(request: Request) {
         if (!result) throw new MiniError(404, '验收项不存在');
         return miniJson(result);
       }
-      if (
-        task.status !== 'building' ||
-        task.acceptanceCriteria.some((item) => !item.completed)
-      )
+      if (task.status !== 'building')
         throw new MiniError(409, '请先完成开发和全部验收项');
       const result = await updateTask(projectId, {
         id: task.id,
@@ -123,11 +121,17 @@ export async function POST(request: Request) {
         due: task.due,
         status: 'shipped',
         expectedUpdatedAt: expected,
+        requireCompleteChecklist: true,
         activity: { actor: userActivityActor(user) },
       });
       if (!result) throw new MiniError(409, '卡片或负责人已变化，请刷新');
       return miniJson({ task: result });
     } catch (error) {
+      if (error instanceof TaskSubmissionError)
+        return miniJson(
+          { error: error.message, code: error.code },
+          error.status,
+        );
       if (
         error instanceof TaskRevisionConflictError ||
         error instanceof AcceptanceCriterionRevisionConflictError

@@ -1,0 +1,818 @@
+import { database } from '@/lib/db';
+import type { ColumnId, TaskActivityActor } from '@/lib/db';
+import { recoverySnapshot } from '@/lib/recovery';
+import type { TaskNotification } from '@/lib/notifications';
+import { prepareTaskActivityStatement } from '@/lib/task-activity';
+import type { CollabActor } from '@/lib/turns';
+
+export class TaskSubmissionError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'TaskSubmissionError';
+  }
+}
+
+type SubmissionRow = {
+  id: string;
+  project_id: string;
+  task_id: string;
+  acceptor_user_id: string;
+  submitter_user_id: string;
+  submitter_token_id: string | null;
+  status: 'pending' | 'accepted' | 'returned';
+  snapshot: string | null;
+  evidence: string;
+  evidence_hash: string | null;
+  submitted_at: number;
+  submitter_name: string;
+};
+
+type ReviewTask = {
+  id: string;
+  title: string;
+  status: ColumnId;
+  updated_at: number;
+  snapshot: string;
+  task_number: number | null;
+  project_slug: string;
+};
+
+type DeliveryInputs = {
+  pullRequests: [string, number, string | null][];
+  attachments: string[];
+  evidence: string[];
+};
+
+export type TaskSubmission = {
+  id: string;
+  acceptorId: string;
+  state: 'pending' | 'stale';
+  historical: boolean;
+  evidence: string[];
+  submittedAt: number;
+};
+
+export const pendingSubmissionSql = `EXISTS (
+  SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id AND s.status = 'pending'
+)`;
+
+const versionMatchesSql = `s.snapshot IS NULL OR s.snapshot = (
+  SELECT snapshot FROM task_delivery_inputs WHERE task_id = s.task_id
+)`;
+
+const checklistCompleteSql = `NOT EXISTS (
+  SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
+)`;
+
+function conflict(): TaskSubmissionError {
+  return new TaskSubmissionError(
+    409,
+    'submission_conflict',
+    '卡片或交付已更新，请刷新后重试',
+  );
+}
+
+export function submissionPendingError() {
+  return new TaskSubmissionError(
+    409,
+    'submission_pending',
+    '卡片正在等待验收，请在卡片上通过或退回',
+  );
+}
+
+function staleError() {
+  return new TaskSubmissionError(
+    409,
+    'submission_stale',
+    '交付已变化，请让提交的 Agent 重新提交',
+  );
+}
+
+function notFound() {
+  return new TaskSubmissionError(404, 'not_found', '卡片不存在或已归档');
+}
+
+function getSubmission(db: D1Database, projectId: string, taskId: string) {
+  return db
+    .prepare(`SELECT s.*, COALESCE(a.name, u.name, 'Agent') AS submitter_name
+    FROM task_submissions s LEFT JOIN users u ON u.id = s.submitter_user_id
+    LEFT JOIN agent_tokens a ON a.id = s.submitter_token_id
+    WHERE s.project_id = ? AND s.task_id = ?`)
+    .bind(projectId, taskId)
+    .first<SubmissionRow>();
+}
+
+function getReviewTask(db: D1Database, projectId: string, taskId: string) {
+  return db
+    .prepare(`SELECT t.id, t.title, t.status, t.updated_at, t.task_number, p.slug AS project_slug, v.snapshot
+      FROM tasks t JOIN projects p ON p.id = t.project_id
+      JOIN task_delivery_inputs v ON v.task_id = t.id
+      WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL`)
+    .bind(taskId, projectId)
+    .first<ReviewTask>();
+}
+
+export const submissionColumn = `CASE WHEN t.turn_reason = 'awaiting_acceptance' THEN (
+  SELECT json_object('id', s.id, 'acceptorId', s.acceptor_user_id,
+    'state', CASE WHEN (${versionMatchesSql}) THEN 'pending' ELSE 'stale' END,
+    'historical', json(CASE WHEN s.snapshot IS NULL THEN 'true' ELSE 'false' END),
+    'evidence', (SELECT json_group_array(value) FROM (
+      SELECT value FROM json_each(s.evidence)
+      UNION SELECT value FROM json_each(json_extract(s.snapshot, '$.evidence'))
+      ORDER BY value
+    )), 'submittedAt', s.submitted_at)
+  FROM task_submissions s WHERE s.task_id = t.id AND s.status = 'pending'
+) END AS submission_json`;
+
+const eventExistsSql = 'EXISTS (SELECT 1 FROM task_events WHERE id = ?)';
+
+function enqueue(db: D1Database, eventId: string, event: TaskNotification) {
+  return db
+    .prepare(`INSERT INTO task_submission_outbox (event_id, task_id, payload, next_attempt_at)
+    SELECT ?, ?, ?, ? WHERE ${eventExistsSql}`)
+    .bind(eventId, event.taskId, JSON.stringify(event), Date.now(), eventId);
+}
+
+function reviewNotification(
+  task: Pick<ReviewTask, 'id' | 'title' | 'task_number' | 'project_slug'>,
+  projectId: string,
+  actorName: string,
+  recipient: { userId: string; name: string },
+  kind: TaskNotification['kind'],
+  reasonLabel: string | null,
+  note: string | null,
+): TaskNotification {
+  return {
+    projectId,
+    taskId: task.id,
+    projectSlug: task.project_slug,
+    taskRef:
+      task.task_number === null
+        ? task.id.slice(0, 8)
+        : `KANBY-${task.task_number}`,
+    taskTitle: task.title,
+    kind,
+    actorName,
+    recipients: [recipient],
+    reasonLabel,
+    note,
+  };
+}
+
+function submissionActor(actor: CollabActor) {
+  return {
+    actorId: actor.tokenId ?? actor.userId,
+    actorName: actor.agentName
+      ? `${actor.userName} 的 ${actor.agentName}`
+      : actor.userName,
+    actorLogin: actor.userLogin,
+    actorAvatarUrl: actor.avatarUrl,
+  };
+}
+
+async function hashEvidence(values: unknown) {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(JSON.stringify(values)),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+}
+
+export function parseDeliveryEvidence(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > 12) return null;
+  const evidence = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string' || item.length > 500) return null;
+    const entry = item.trim();
+    if (!entry) return null;
+    evidence.add(entry);
+  }
+  return [...evidence].sort();
+}
+
+export async function submitTaskForAcceptance(input: {
+  projectId: string;
+  taskId: string;
+  actor: CollabActor;
+  acceptorId: string;
+  note: string | null;
+  evidence: string[];
+  release: boolean;
+}) {
+  const db = database();
+  const { projectId, taskId } = input;
+  const [task, previous, reviewer] = await Promise.all([
+    getReviewTask(db, projectId, taskId),
+    getSubmission(db, projectId, taskId),
+    db
+      .prepare(`SELECT u.name FROM project_members pm JOIN users u ON u.id = pm.user_id
+      WHERE pm.project_id = ? AND pm.user_id = ?`)
+      .bind(projectId, input.acceptorId)
+      .first<{ name: string }>(),
+  ]);
+  if (!task) throw notFound();
+  if (task.status === 'shipped')
+    throw new TaskSubmissionError(
+      409,
+      'task_already_accepted',
+      '卡片已验收完成',
+    );
+  if (!reviewer)
+    throw new TaskSubmissionError(
+      400,
+      'invalid_acceptor',
+      '请指定项目里的验收人',
+    );
+  if (
+    previous?.status === 'pending' &&
+    previous.acceptor_user_id !== input.acceptorId
+  )
+    throw submissionPendingError();
+  const snapshot = JSON.parse(task.snapshot) as DeliveryInputs;
+  const evidence =
+    input.evidence.length === 0 && previous?.status === 'pending'
+      ? (JSON.parse(previous.evidence) as string[])
+      : input.evidence;
+  const merged = await db
+    .prepare(`SELECT 1 FROM github_task_links
+    WHERE task_id = ? AND project_id = ? AND kind = 'pull_request' AND state = 'merged' AND head_sha IS NOT NULL LIMIT 1`)
+    .bind(taskId, projectId)
+    .first();
+  if (
+    !merged &&
+    !snapshot.attachments.length &&
+    !snapshot.evidence.length &&
+    !evidence.length
+  )
+    throw new TaskSubmissionError(
+      409,
+      'delivery_evidence_required',
+      '请提供交付证据、上传产物或关联已合并的 PR',
+    );
+  if (snapshot.pullRequests.some(([, , head]) => !head))
+    throw new TaskSubmissionError(
+      409,
+      'delivery_head_unknown',
+      '请重新关联 PR，获取当前提交版本后再提交验收',
+    );
+  const evidenceHash = await hashEvidence([
+    evidence,
+    snapshot.attachments,
+    snapshot.evidence,
+  ]);
+  if (previous?.status === 'pending' && previous.snapshot === task.snapshot) {
+    if (
+      previous.evidence_hash === evidenceHash &&
+      previous.submitter_token_id === input.actor.tokenId
+    )
+      return { released: false };
+  }
+  if (
+    previous?.status === 'pending' &&
+    (previous.submitter_user_id !== input.actor.userId ||
+      (previous.submitter_token_id &&
+        previous.submitter_token_id !== input.actor.tokenId))
+  )
+    throw submissionPendingError();
+
+  const submissionId = crypto.randomUUID();
+  const now = Math.max(Date.now(), Number(task.updated_at) + 1);
+  const actor = submissionActor(input.actor);
+  const write = db
+    .prepare(`UPDATE tasks SET status = 'building',
+      position = CASE WHEN status = 'building' THEN position ELSE (
+        SELECT COALESCE(MAX(b.position), -1) + 1 FROM tasks b WHERE b.project_id = tasks.project_id
+          AND b.status = 'building' AND b.archived_at IS NULL) END,
+      turn_kind = 'member', turn_user_id = ?, turn_token_id = NULL, turn_reason = 'awaiting_acceptance',
+      turn_note = ?, turn_since = CASE WHEN ${pendingSubmissionSql} THEN COALESCE(turn_since, ?) ELSE ? END,
+      updated_at = ?
+    WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ? AND status <> 'shipped'
+      AND ? IS (SELECT s.id FROM task_submissions s WHERE s.task_id = tasks.id)
+      AND ? = (SELECT snapshot FROM task_delivery_inputs WHERE task_id = tasks.id)
+      AND NOT EXISTS (SELECT 1 FROM task_agent_claims WHERE task_id = tasks.id AND token_id <> ? AND lease_expires_at > ?)
+      AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)
+      AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)`)
+    .bind(
+      input.acceptorId,
+      input.note,
+      now,
+      now,
+      now,
+      taskId,
+      projectId,
+      task.updated_at,
+      previous?.id ?? null,
+      task.snapshot,
+      input.actor.tokenId,
+      Date.now(),
+      input.acceptorId,
+      input.actor.userId,
+    );
+  const releaseStatement = db
+    .prepare(`DELETE FROM task_agent_claims
+    WHERE task_id = ? AND project_id = ? AND token_id = ? AND ? = 1 AND ${eventExistsSql}`)
+    .bind(
+      taskId,
+      projectId,
+      input.actor.tokenId,
+      input.release ? 1 : 0,
+      submissionId,
+    );
+  const [result, , , released] = await db.batch([
+    write,
+    prepareTaskActivityStatement(
+      db,
+      {
+        id: submissionId,
+        projectId,
+        taskId,
+        source: 'agent',
+        ...actor,
+        kind: 'submission.submitted',
+        summary: `${actor.actorName} 提交给 ${reviewer.name} 验收`,
+        body: input.note,
+        metadata: {
+          submissionId,
+          acceptorId: input.acceptorId,
+          pullRequests: snapshot.pullRequests,
+          evidence: evidence,
+          evidenceHash,
+          previousSubmissionId: previous?.id ?? null,
+        },
+        createdAt: now,
+      },
+      { onlyIfPreviousStatementChanged: true },
+    ),
+    db
+      .prepare(`INSERT INTO task_submissions
+      (task_id, project_id, id, submitter_user_id, submitter_token_id, acceptor_user_id, status, snapshot, evidence, evidence_hash, submitted_at)
+      SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ? WHERE ${eventExistsSql}
+      ON CONFLICT(task_id) DO UPDATE SET id = excluded.id, submitter_user_id = excluded.submitter_user_id,
+        submitter_token_id = excluded.submitter_token_id, acceptor_user_id = excluded.acceptor_user_id,
+        status = excluded.status, snapshot = excluded.snapshot, evidence = excluded.evidence,
+        evidence_hash = excluded.evidence_hash, submitted_at = excluded.submitted_at`)
+      .bind(
+        taskId,
+        projectId,
+        submissionId,
+        input.actor.userId,
+        input.actor.tokenId,
+        input.acceptorId,
+        task.snapshot,
+        JSON.stringify(evidence),
+        evidenceHash,
+        now,
+        submissionId,
+      ),
+    releaseStatement,
+    db
+      .prepare(
+        `UPDATE projects SET updated_at = ? WHERE id = ? AND ${eventExistsSql}`,
+      )
+      .bind(now, projectId, submissionId),
+    db
+      .prepare(`UPDATE task_mentions SET resolved_at = ? WHERE project_id = ? AND task_id = ? AND target_user_id = ?
+      AND (target_token_id IS NULL OR target_token_id = ?) AND resolved_at IS NULL AND ${eventExistsSql}`)
+      .bind(
+        now,
+        projectId,
+        taskId,
+        input.actor.userId,
+        input.actor.tokenId,
+        submissionId,
+      ),
+    enqueue(
+      db,
+      submissionId,
+      reviewNotification(
+        task,
+        projectId,
+        actor.actorName,
+        { userId: input.acceptorId, name: reviewer.name },
+        'turn.changed',
+        '待验收',
+        input.note,
+      ),
+    ),
+  ]);
+  if (!result?.meta.changes) {
+    const current = await getSubmission(db, projectId, taskId);
+    if (
+      current?.status === 'pending' &&
+      current.snapshot === task.snapshot &&
+      current.evidence_hash === evidenceHash &&
+      current.acceptor_user_id === input.acceptorId &&
+      current.submitter_token_id === input.actor.tokenId
+    )
+      return { released: false };
+    throw conflict();
+  }
+  await dispatchTaskSubmissionNotifications();
+  return { released: Boolean(released?.meta.changes) };
+}
+
+export async function addTaskDeliveryEvidence(input: {
+  projectId: string;
+  taskId: string;
+  actor: CollabActor;
+  evidence: string;
+}) {
+  const db = database();
+  const now = Date.now();
+  const { projectId, taskId, evidence } = input;
+  const eventId = crypto.randomUUID();
+  const [result] = await db.batch([
+    db
+      .prepare(`INSERT INTO task_delivery_evidence (task_id, value) SELECT ?, ? WHERE EXISTS (
+      SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND archived_at IS NULL)
+      AND EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)
+      ON CONFLICT(task_id, value) DO NOTHING`)
+      .bind(taskId, evidence, taskId, projectId, projectId, input.actor.userId),
+    prepareTaskActivityStatement(
+      db,
+      {
+        id: eventId,
+        projectId,
+        taskId,
+        source: 'agent',
+        ...submissionActor(input.actor),
+        kind: 'submission.evidence_added',
+        summary: '补充了交付证据',
+        body: evidence,
+        createdAt: now,
+      },
+      { onlyIfPreviousStatementChanged: true },
+    ),
+  ]);
+  return { added: Boolean(result?.meta.changes) };
+}
+
+type Review = {
+  submission: SubmissionRow;
+  task: ReviewTask;
+  actor: TaskActivityActor;
+  takeover: boolean;
+};
+
+export async function prepareTaskReview(
+  db: D1Database,
+  projectId: string,
+  taskId: string,
+  actor: TaskActivityActor | undefined,
+  decision: 'approve' | 'request_changes',
+  required = false,
+): Promise<Review | null> {
+  const submission = await getSubmission(db, projectId, taskId);
+  if (submission?.status !== 'pending') {
+    if (required)
+      throw new TaskSubmissionError(
+        409,
+        'no_pending_submission',
+        '卡片没有待验收的提交',
+      );
+    return null;
+  }
+  const member =
+    actor &&
+    actor.source !== 'agent' &&
+    (await db
+      .prepare(
+        'SELECT role FROM project_members WHERE project_id = ? AND user_id = ?',
+      )
+      .bind(projectId, actor.actorId)
+      .first<{ role: string }>());
+  if (
+    !actor ||
+    !member ||
+    (member.role !== 'owner' && actor.actorId !== submission.acceptor_user_id)
+  )
+    throw new TaskSubmissionError(
+      403,
+      'requires_designated_acceptor',
+      '请由指定验收人或项目负责人处理',
+    );
+  const task = await getReviewTask(db, projectId, taskId);
+  if (!task) throw notFound();
+  if (decision === 'approve') {
+    if (submission.snapshot !== null && task.snapshot !== submission.snapshot)
+      throw staleError();
+    const incomplete = await db
+      .prepare(
+        'SELECT 1 FROM task_acceptance_items WHERE task_id = ? AND completed = 0 LIMIT 1',
+      )
+      .bind(taskId)
+      .first();
+    if (incomplete)
+      throw new TaskSubmissionError(
+        409,
+        'acceptance_incomplete',
+        '请先完成全部验收项',
+      );
+  }
+  return {
+    submission,
+    actor,
+    task,
+    takeover: actor.actorId !== submission.acceptor_user_id,
+  };
+}
+
+function reviewerSql(fresh: boolean) {
+  return `EXISTS (SELECT 1 FROM task_submissions s
+    JOIN project_members pm ON pm.project_id = s.project_id AND pm.user_id = ?
+    WHERE s.task_id = tasks.id AND s.id = ? AND s.status = 'pending'
+      AND (s.acceptor_user_id = pm.user_id OR pm.role = 'owner')
+      ${fresh ? `AND (${versionMatchesSql}) AND (${checklistCompleteSql})` : ''})`;
+}
+
+export function statusReviewGuard(status: ColumnId, review: Review | null) {
+  if (status === 'building') return { sql: '1', values: [] };
+  if (status === 'shipped' && review)
+    return {
+      sql: reviewerSql(true),
+      values: [review.actor.actorId, review.submission.id],
+    };
+  return {
+    sql: `(status = ? OR NOT ${pendingSubmissionSql})`,
+    values: [status],
+  };
+}
+
+export function finalizeTaskReview(
+  db: D1Database,
+  review: Review,
+  now: number,
+  reason?: string,
+) {
+  const { task, submission, actor, takeover } = review;
+  const projectId = submission.project_id;
+  const eventId = crypto.randomUUID();
+  const returned = reason !== undefined;
+  return [
+    prepareTaskActivityStatement(
+      db,
+      {
+        id: eventId,
+        projectId,
+        taskId: task.id,
+        source: 'user',
+        ...actor,
+        kind: returned ? 'submission.changes_requested' : 'submission.accepted',
+        summary: `${actor.actorName} ${takeover ? '接管验收并' : ''}${returned ? '退回了交付' : '通过了验收'}`,
+        body: reason ?? null,
+        metadata: { submissionId: submission.id, takeover },
+        createdAt: now,
+      },
+      { onlyIfPreviousStatementChanged: true },
+    ),
+    db
+      .prepare(`UPDATE task_submissions SET status = ?
+      WHERE task_id = ? AND id = ? AND ${eventExistsSql}`)
+      .bind(
+        returned ? 'returned' : 'accepted',
+        task.id,
+        submission.id,
+        eventId,
+      ),
+    db
+      .prepare(`UPDATE tasks SET turn_kind = CASE WHEN ? = 1 AND EXISTS (
+        SELECT 1 FROM agent_tokens a WHERE a.id = ? AND a.project_id = tasks.project_id AND a.revoked_at IS NULL
+          AND (a.expires_at IS NULL OR a.expires_at > ?)) THEN 'agent'
+        WHEN ? = 1 THEN 'member' END,
+      turn_user_id = ?, turn_token_id = CASE WHEN ? = 1 AND EXISTS (
+        SELECT 1 FROM agent_tokens a WHERE a.id = ? AND a.project_id = tasks.project_id AND a.revoked_at IS NULL
+          AND (a.expires_at IS NULL OR a.expires_at > ?)) THEN ? END,
+      turn_reason = ?, turn_note = ?, turn_since = ?
+      WHERE id = ? AND ${eventExistsSql}`)
+      .bind(
+        returned ? 1 : 0,
+        submission.submitter_token_id,
+        now,
+        returned ? 1 : 0,
+        returned ? submission.submitter_user_id : null,
+        returned ? 1 : 0,
+        submission.submitter_token_id,
+        now,
+        submission.submitter_token_id,
+        returned ? 'developing' : null,
+        reason ?? null,
+        returned ? now : null,
+        task.id,
+        eventId,
+      ),
+    ...(returned
+      ? [
+          enqueue(
+            db,
+            eventId,
+            reviewNotification(
+              task,
+              projectId,
+              actor.actorName,
+              {
+                userId: submission.submitter_user_id,
+                name: submission.submitter_name,
+              },
+              'turn.rejected',
+              null,
+              reason,
+            ),
+          ),
+        ]
+      : []),
+  ];
+}
+
+export async function requestTaskChanges(
+  projectId: string,
+  taskId: string,
+  actor: TaskActivityActor,
+  expectedUpdatedAt: number,
+  reason: string,
+) {
+  const db = database();
+  const review = await prepareTaskReview(
+    db,
+    projectId,
+    taskId,
+    actor,
+    'request_changes',
+    true,
+  );
+  if (!review) throw conflict();
+  const now = Math.max(Date.now(), review.task.updated_at + 1);
+  const [result] = await db.batch([
+    db
+      .prepare(`UPDATE tasks SET updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL
+      AND updated_at = ? AND status = 'building' AND ${reviewerSql(false)}`)
+      .bind(
+        now,
+        taskId,
+        projectId,
+        expectedUpdatedAt,
+        actor.actorId,
+        review.submission.id,
+      ),
+    ...finalizeTaskReview(db, review, now, reason),
+  ]);
+  if (!result?.meta.changes) throw conflict();
+  await dispatchTaskSubmissionNotifications();
+}
+
+async function queueStaleSubmissions(now: number) {
+  const db = database();
+  const rows = await db
+    .prepare(`SELECT s.*, t.title, t.task_number, p.slug AS project_slug,
+      COALESCE(a.name, u.name) AS recipient_name
+    FROM task_submissions s
+    JOIN tasks t ON t.id = s.task_id
+    JOIN projects p ON p.id = s.project_id
+    JOIN users u ON u.id = s.submitter_user_id
+    LEFT JOIN agent_tokens a ON a.id = s.submitter_token_id
+    WHERE s.status = 'pending' AND t.archived_at IS NULL AND NOT (${versionMatchesSql})
+      AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.id = 'stale:' || s.id)
+    ORDER BY s.submitted_at LIMIT 30`)
+    .all<
+      SubmissionRow & {
+        title: string;
+        task_number: number | null;
+        project_slug: string;
+        recipient_name: string;
+      }
+    >();
+  for (const row of rows.results) {
+    const eventId = `stale:${row.id}`;
+    const note = '交付内容已变化，请核对证据和 PR 版本后重新提交验收';
+    await db.batch([
+      db
+        .prepare(`INSERT OR IGNORE INTO task_events
+        (id, project_id, task_id, source, kind, actor_name, summary, body, metadata, created_at)
+        SELECT ?, s.project_id, s.task_id, 'system', 'submission.stale', 'Kanby', '交付已变化', ?, ?, ?
+        FROM task_submissions s JOIN tasks t ON t.id = s.task_id
+        WHERE s.task_id = ? AND s.id = ? AND s.status = 'pending' AND t.archived_at IS NULL
+          AND NOT (${versionMatchesSql})`)
+        .bind(
+          eventId,
+          note,
+          JSON.stringify({ submissionId: row.id }),
+          now,
+          row.task_id,
+          row.id,
+        ),
+      db
+        .prepare(`INSERT INTO task_mentions
+        (id, project_id, task_id, event_id, target_user_id, target_token_id, target_kind, created_by, created_at)
+        SELECT ?, s.project_id, s.task_id, ?, s.submitter_user_id, s.submitter_token_id,
+          CASE WHEN s.submitter_token_id IS NULL THEN 'member' ELSE 'agent' END,
+          'system', ? FROM task_submissions s
+        WHERE s.task_id = ? AND s.id = ? AND changes() > 0`)
+        .bind(eventId, eventId, now, row.task_id, row.id),
+      db
+        .prepare(`INSERT INTO task_submission_outbox (event_id, task_id, payload, next_attempt_at)
+        SELECT ?, ?, ?, ? WHERE changes() > 0`)
+        .bind(
+          eventId,
+          row.task_id,
+          JSON.stringify(
+            reviewNotification(
+              { ...row, id: row.task_id },
+              row.project_id,
+              'Kanby',
+              { userId: row.submitter_user_id, name: row.recipient_name },
+              'submission.stale',
+              null,
+              note,
+            ),
+          ),
+          now,
+        ),
+    ]);
+  }
+}
+
+export async function runTaskSubmissionNotifications(
+  options: { scan?: boolean } = {},
+) {
+  const db = database();
+  if (recoverySnapshot()) return;
+  const now = Date.now();
+  if (options.scan) await queueStaleSubmissions(now);
+  const due = await db
+    .prepare(`SELECT event_id, payload, attempts FROM task_submission_outbox
+    WHERE next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 30`)
+    .bind(now)
+    .all<{ event_id: string; payload: string; attempts: number }>();
+  const { sendTaskNotification } = await import('@/lib/notifications');
+  for (const row of due.results) {
+    const claimedUntil = now + 60_000;
+    const claim = await db
+      .prepare(`UPDATE task_submission_outbox SET attempts = attempts + 1, next_attempt_at = ?
+      WHERE event_id = ? AND next_attempt_at <= ? AND attempts = ?`)
+      .bind(claimedUntil, row.event_id, now, row.attempts)
+      .run();
+    if (!claim.meta.changes) continue;
+    const payload = JSON.parse(row.payload) as TaskNotification;
+    const permitted = await db
+      .prepare(`SELECT 1 FROM project_members pm
+      JOIN tasks t ON t.project_id = pm.project_id
+      JOIN task_submissions s ON s.task_id = t.id
+      JOIN task_events e ON e.id = ? AND e.task_id = t.id
+      WHERE pm.project_id = ? AND pm.user_id = ? AND t.id = ? AND t.archived_at IS NULL
+        AND s.id = json_extract(e.metadata, '$.submissionId')
+        AND s.status = CASE WHEN e.kind = 'submission.changes_requested' THEN 'returned' ELSE 'pending' END
+        AND (e.kind <> 'submission.stale' OR NOT (${versionMatchesSql}))`)
+      .bind(
+        row.event_id,
+        payload.projectId,
+        payload.recipients[0]?.userId,
+        payload.taskId,
+      )
+      .first();
+    let delivered = !permitted;
+    if (permitted) {
+      try {
+        delivered = await sendTaskNotification(payload, row.event_id);
+      } catch {
+        // Retain the durable row for the next scheduled retry.
+      }
+    }
+    if (delivered) {
+      await db
+        .prepare(
+          'DELETE FROM task_submission_outbox WHERE event_id = ? AND attempts = ?',
+        )
+        .bind(row.event_id, row.attempts + 1)
+        .run();
+    } else {
+      const delay = Math.min(24 * 60, 2 ** Math.min(row.attempts, 11)) * 60_000;
+      await db
+        .prepare(
+          'UPDATE task_submission_outbox SET next_attempt_at = ? WHERE event_id = ? AND attempts = ?',
+        )
+        .bind(now + delay, row.event_id, row.attempts + 1)
+        .run();
+    }
+  }
+}
+
+export async function dispatchTaskSubmissionNotifications() {
+  const work = runTaskSubmissionNotifications().catch(() =>
+    console.error('Kanby submission notification dispatch failed'),
+  );
+  const runtime = await import('cloudflare:workers');
+  if (typeof runtime.waitUntil === 'function') {
+    try {
+      runtime.waitUntil(work);
+      return;
+    } catch {
+      // Local invocation without a Worker execution context.
+    }
+  }
+  await work;
+}

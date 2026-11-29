@@ -319,7 +319,8 @@ Usage:
   kanby task attach <ref> <file> [--name <name>] [--type <mime>]  (10 MB/file, 10 per task)
   kanby task attachments <ref> [--json]
   kanby task download <attachment-id> [--output <path>] [--force]
-  kanby task complete <ref> [--message <summary>]
+  kanby task submit <ref> [--to owner|@login] [--note <text>] [--evidence <link-or-description> ...]
+  kanby task evidence add <ref> <link-or-description>
   kanby task archive <ref>
   kanby task release <ref>
 
@@ -703,7 +704,7 @@ async function main() {
     out(
       data,
       (item) =>
-        `${item.turn ? `${item.rejected ? 'Rejected acceptance; handed' : 'Handed'} ${item.task.ref} to ${item.turn.label} · ${item.turn.reasonLabel}` : `Cleared the turn on ${item.task.ref}`}${item.released ? ' (claim released)' : ''}`,
+        `${item.turn ? `${item.rejected ? 'Rejected acceptance; handed' : 'Handed'} ${item.task.ref} to ${item.turn.label} · ${item.turn.reasonLabel}` : `Cleared the turn on ${item.task.ref}`}${item.released ? ' (claim released)' : ''}${item.deprecated ? ' · Use task submit next time' : ''}`,
     );
     return;
   }
@@ -754,12 +755,51 @@ async function main() {
     );
     return;
   }
-  if (command === 'complete') {
-    const data = await mutate(first, 'complete', {
-      message: option('message', ''),
+  if (command === 'submit') {
+    const to = option('to', undefined);
+    const note = option('note', undefined);
+    if (to === true || note === true)
+      throw new Error('--to and --note require a value');
+    const evidence = args.flatMap((flag, index) => {
+      if (flag !== '--evidence') return [];
+      const value = args[index + 1];
+      if (!value || value.startsWith('--'))
+        throw new Error('--evidence requires a link or description');
+      return [value];
     });
-    out(data, (item) => `Completed ${taskLine(item)}`);
+    const data = await mutate(first, 'submit', {
+      to,
+      note,
+      evidence,
+      release: !has('keep-claim'),
+    });
+    out(
+      data,
+      (item) =>
+        `Submitted ${item.task.ref} for ${item.turn.label}'s acceptance`,
+    );
     return;
+  }
+  if (command === 'evidence') {
+    if (first !== 'add' || rest.length < 2)
+      throw new Error(
+        'Usage: kanby task evidence add <ref> <link-or-description>',
+      );
+    const [reference, ...description] = rest;
+    const data = await mutate(reference, 'evidence.add', {
+      evidence: description.join(' '),
+    });
+    out(data, (item) =>
+      item.added
+        ? `Evidence added to ${reference}`
+        : 'Evidence already recorded',
+    );
+    return;
+  }
+  if (command === 'complete') {
+    throw new Error(
+      'complete_removed: run kanby task submit <ref> --evidence <evidence> to request human acceptance',
+    );
   }
   if (command === 'archive') {
     const data = await mutate(first, 'archive');

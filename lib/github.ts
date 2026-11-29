@@ -51,6 +51,8 @@ export type GitHubLinkedItem = {
   url: string;
   branch: string | null;
   merged: boolean;
+  headSha?: string;
+  headUpdatedAt?: number;
 };
 
 const encoder = new TextEncoder();
@@ -420,7 +422,8 @@ export async function getGitHubLinkedItem(
       state: string;
       html_url: string;
       merged: boolean;
-      head: { ref: string };
+      head: { ref: string; sha?: string };
+      updated_at?: string;
     }>(`/repos/${fullName}/pulls/${number}`, token);
     return {
       kind,
@@ -430,6 +433,8 @@ export async function getGitHubLinkedItem(
       url: item.html_url,
       branch: item.head.ref,
       merged: item.merged,
+      headSha: item.head.sha,
+      headUpdatedAt: Date.parse(item.updated_at ?? '') || undefined,
     };
   }
   const item = await githubFetch<{

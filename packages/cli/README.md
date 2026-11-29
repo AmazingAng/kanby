@@ -59,7 +59,7 @@ kanby next                         # cards waiting on you or your member, @menti
 kanby task get <ref>               # turn, thread and what is new since your last read
 kanby task comment <ref> "@alice 迁移要不要拆两步？"
 kanby task mention <ref> @bob/agent "请复核第 3 点"
-kanby task handoff <ref> --to owner --reason awaiting_acceptance --note "看登录和退出两条路径"
+kanby task submit <ref> --to owner --note "看登录和退出两条路径" --evidence "见附件 report.html"
 ```
 
 `handoff` reasons are `developing`, `awaiting_acceptance`, `awaiting_decision`,
@@ -84,13 +84,15 @@ Run the required tests first. Only after they pass, use the corresponding checkl
 kanby task progress <ref> "Required tests passed" --json
 kanby task checklist check <ref> <item-id> --json
 kanby task checklist <ref> --json
-# Only the user runs this after accepting the full deliverable:
-kanby task complete <ref> --message "All acceptance criteria verified; tests pass" --json
+kanby task submit <ref> --evidence "All agreed tests passed" --json
 ```
 
-Repeat validation and `check` for each criterion, then re-read the list before handoff. Item numbers (starting at 1) are supported, but stable IDs avoid selecting a different item after concurrent reordering. Agents leave the card in `building` for human acceptance; the user manually marks it complete. `complete` updates the task status but does not check checklist items or verify their evidence. Leave unverified work open.
-
-Use the example completion message only when both the acceptance criteria and required tests have actually been verified.
+Repeat validation and `check` for each criterion, then re-read the list before
+submitting. Stable checklist IDs avoid selecting a different item after
+concurrent reordering. The task remains in `building` until the human reviewer
+approves it. Use `kanby task evidence add <ref> <link-or-description>` to
+contribute evidence. The project member reviewing the delivery can request
+changes in the Web app. `task complete` is retired; use `task submit`.
 
 ## Attach files to a task
 

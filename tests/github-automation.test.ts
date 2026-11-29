@@ -149,7 +149,7 @@ it('upgrades a database with an imported Issue whose only visible link was repla
     seedGitHub(legacy);
     const task = seedTask(legacy, { id: 'legacy-delivery-task' });
     legacy.sqlite
-      .prepare(`INSERT INTO github_task_links VALUES (?, 'project-1', '1', 'pull_request', 42,
+      .prepare(`INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,branch,url,title,state,ci_status,updated_at) VALUES (?, 'project-1', '1', 'pull_request', 42,
       'work', 'https://github.com/xapi-labs/kanby/pull/42', 'Legacy PR', 'open', 'failure', 1)`)
       .run(task.id);
     legacy.sqlite
@@ -925,7 +925,7 @@ describe('project GitHub automation', () => {
       )
       .run();
     database.sqlite
-      .prepare(`INSERT INTO github_task_links VALUES (?, 'project-1', '1', 'pull_request', 42,
+      .prepare(`INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,branch,url,title,state,ci_status,updated_at) VALUES (?, 'project-1', '1', 'pull_request', 42,
       'work', 'https://github.com/xapi-labs/kanby/pull/42', 'Non-default PR', 'open', NULL, 1)`)
       .run(task.id);
     const response = await signedWebhook(
@@ -953,7 +953,8 @@ describe('project GitHub automation', () => {
 
   it('removes only the selected URL from a card with an Issue and two PRs', async () => {
     const task = seedTask(database, { id: 'delivery-related-links' });
-    const add = database.sqlite.prepare(`INSERT INTO github_task_links VALUES
+    const add = database.sqlite
+      .prepare(`INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,branch,url,title,state,ci_status,updated_at) VALUES
       (?, 'project-1', '1', ?, ?, NULL, ?, 'Related item', 'open', NULL, 1)`);
     const originRepo = 'https://github.com/xapi-labs/kanby';
     add.run(task.id, 'issue', 2, `${originRepo}/issues/2`);

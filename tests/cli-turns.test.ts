@@ -111,12 +111,12 @@ describe('turn-based CLI commands', () => {
       '--to',
       'owner',
       '--reason',
-      'awaiting_acceptance',
+      'developing',
       '--note',
       '看登录流程',
     ]);
     expect(handoff.stderr).toBe('');
-    expect(handoff.stdout).toContain('Handed KANBY-7 to Alice · 待验收');
+    expect(handoff.stdout).toContain('Handed KANBY-7 to Alice · 开发中');
 
     const badReason = await runCli([
       'task',
@@ -154,11 +154,11 @@ describe('turn-based CLI commands', () => {
     const next = await runCli(['next']);
     expect(next.status).toBe(0);
     expect(next.stdout).toContain('Alice 的 codex');
-    expect(next.stdout).toMatch(/KANBY-7\t待验收\tAlice\twaiting \d+m\t1 new/);
+    expect(next.stdout).toMatch(/KANBY-7\t开发中\tAlice\twaiting \d+m\t1 new/);
     expect(next.stdout).toContain('Mentions:');
 
     const peek = await runCli(['task', 'get', 'KANBY-7', '--no-mark-read']);
-    expect(peek.stdout).toContain('Turn: Alice · 待验收 (awaiting_acceptance)');
+    expect(peek.stdout).toContain('Turn: Alice · 开发中 (developing)');
     expect(peek.stdout).toContain('第二步不对');
     const json = await runCli(['task', 'get', 'KANBY-7', '--json']);
     expect(

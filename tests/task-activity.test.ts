@@ -508,7 +508,12 @@ describe('unified task activity', () => {
         await patchAgentTask(
           agentRequest(
             token,
-            { id: task.id, action: 'complete', message: '时间线完成' },
+            {
+              id: task.id,
+              action: 'submit',
+              note: '时间线完成',
+              evidence: ['Test report'],
+            },
             'activity-complete-key',
           ),
         )
@@ -522,9 +527,9 @@ describe('unified task activity', () => {
       .all(task.id) as { kind: string; body: string | null }[];
     expect(events.map((event) => event.kind).sort()).toEqual([
       'agent.claimed',
-      'agent.completed',
       'agent.heartbeat',
       'agent.progress',
+      'submission.submitted',
     ]);
     expect(events.find((event) => event.kind === 'agent.progress')?.body).toBe(
       '正在实现任务时间线',

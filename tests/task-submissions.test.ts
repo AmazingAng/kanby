@@ -1,0 +1,476 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  PATCH as agentPatch,
+  POST as agentPost,
+} from '@/app/api/v1/tasks/route';
+import { PATCH as webPatch, PUT as webPut } from '@/app/api/tasks/route';
+import { POST as setTurn } from '@/app/api/task-turn/route';
+import { getTask } from '@/lib/db';
+import { updateLinkedTasksFromGitHub } from '@/lib/github-db';
+import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
+import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
+import { listTurnQueue } from '@/lib/turns';
+import {
+  applyMigrations,
+  createMigratedDatabase,
+  TestD1Database,
+} from './support/d1';
+import {
+  agentRequest,
+  configureEnvironment,
+  origin,
+  seedAgentToken,
+  seedProject,
+  seedTask,
+  sessionSecret,
+} from './support/fixtures';
+
+const projectId = 'project-1';
+const id = 'task-00000001';
+const evidence = 'https://example.test/delivery/42';
+
+describe('agent submission and human acceptance', () => {
+  let db: TestD1Database;
+  let token: string;
+  let sequence: number;
+
+  beforeEach(() => {
+    db = createMigratedDatabase();
+    configureEnvironment(db);
+    seedProject(db);
+    seedTask(db);
+    token = seedAgentToken(
+      db,
+      '212a52eb-f680-4372-b9a8-7a0f4e81a4be',
+      'e'.repeat(48),
+      'Agent',
+    );
+    for (const [id, login] of [
+      ['reviewer', 'bob'],
+      ['peer', 'carol'],
+    ]) {
+      db.sqlite
+        .prepare(
+          'INSERT INTO users (id, login, name, created_at, updated_at) VALUES (?, ?, ?, 1, 1)',
+        )
+        .run(id, login, login);
+      db.sqlite
+        .prepare("INSERT INTO project_members VALUES (?, ?, 'member', 1)")
+        .run(projectId, id);
+    }
+    sequence = 0;
+  });
+
+  afterEach(() => db.close());
+
+  function agent(action: string, data: Record<string, unknown> = {}) {
+    return agentPatch(
+      agentRequest(token, { action, id, ...data }, `test-submit-${++sequence}`),
+    );
+  }
+
+  async function human(
+    userId: string,
+    body: Record<string, unknown>,
+    method: 'PATCH' | 'PUT' = 'PATCH',
+  ) {
+    const session = await createSessionToken(
+      { id: userId, login: userId, name: userId, avatarUrl: null },
+      sessionSecret,
+    );
+    const request = new Request(`${origin}/api/tasks`, {
+      method,
+      headers: {
+        Cookie: `${SESSION_COOKIE}=${session}`,
+        Origin: origin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ id, projectId, ...body }),
+    });
+    return method === 'PATCH' ? webPatch(request) : webPut(request);
+  }
+
+  function task() {
+    return db.sqlite
+      .prepare(
+        'SELECT status, turn_reason, turn_user_id, turn_token_id, turn_since, updated_at FROM tasks WHERE id = ?',
+      )
+      .get(id) as {
+      status: string;
+      turn_reason: string | null;
+      turn_user_id: string | null;
+      turn_token_id: string | null;
+      turn_since: number | null;
+      updated_at: number;
+    };
+  }
+
+  it('blocks all Agent entry points to shipped', async () => {
+    const old = await agent('complete');
+    expect(old.status).toBe(410);
+    expect(await old.json()).toMatchObject({
+      error: { code: 'complete_removed' },
+    });
+    const edit = await agent('update', { status: 'shipped' });
+    const create = await agentPost(
+      new Request(`${origin}/api/v1/tasks`, {
+        method: 'POST',
+        body: JSON.stringify({ title: 'Bypass', status: 'shipped' }),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+    );
+    for (const response of [edit, create]) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        error: { code: 'requires_human_acceptance' },
+      });
+    }
+    expect(task().status).toBe('ideas');
+  });
+
+  it('requires evidence, leaves the card in the fixed reviewer queue, and only counts actual acceptance', async () => {
+    expect((await agent('submit', { to: '@bob' })).status).toBe(409);
+    const submitted = await agent('submit', {
+      evidence: [evidence],
+      to: '@bob',
+    });
+    expect(submitted.status).toBe(200);
+    expect(task()).toMatchObject({
+      status: 'building',
+      turn_user_id: 'reviewer',
+      turn_reason: 'awaiting_acceptance',
+    });
+    const since = task().turn_since;
+    expect(
+      (await listTurnQueue({ projectId, userId: 'reviewer' })).map(
+        (item) => item.taskId,
+      ),
+    ).toContain(id);
+    expect(
+      (await agent('submit', { evidence: [evidence], to: '@bob' })).status,
+    ).toBe(200);
+    expect(task().turn_since).toBe(since);
+    const denied = await human('peer', {
+      action: 'approve',
+      updatedAt: task().updated_at,
+    });
+    expect(denied.status).toBe(403);
+    expect(task().status).toBe('building');
+    const accepted = await human('reviewer', {
+      action: 'approve',
+      updatedAt: task().updated_at,
+    });
+    expect(accepted.status).toBe(200);
+    expect(task()).toMatchObject({ status: 'shipped', turn_reason: null });
+    expect(
+      (await listTurnQueue({ projectId, userId: 'reviewer' })).map(
+        (item) => item.taskId,
+      ),
+    ).not.toContain(id);
+  });
+
+  it('routes the old handoff through submission and returns the task to the submitting token with a reason', async () => {
+    const sent = await agent('handoff', {
+      reason: 'awaiting_acceptance',
+      evidence: [evidence],
+      to: '@bob',
+    });
+    expect(sent.status).toBe(200);
+    expect(await sent.json()).toMatchObject({
+      data: { deprecated: 'use submit' },
+    });
+    const returned = await human('reviewer', {
+      action: 'request_changes',
+      reason: 'Add test results',
+      updatedAt: task().updated_at,
+    });
+    expect(returned.status).toBe(200);
+    expect(task()).toMatchObject({
+      status: 'building',
+      turn_reason: 'developing',
+      turn_token_id: '212a52eb-f680-4372-b9a8-7a0f4e81a4be',
+    });
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT body FROM task_events WHERE kind = 'submission.changes_requested'",
+        )
+        .get(),
+    ).toMatchObject({ body: 'Add test results' });
+  });
+
+  it('keeps direct human completion available and rejects another member through edit and drag', async () => {
+    expect(
+      (await agent('submit', { evidence: [evidence], to: '@bob' })).status,
+    ).toBe(200);
+    const edit = {
+      title: 'Edit',
+      note: '',
+      tag: '产品',
+      ownerId: 'user-1',
+      status: 'shipped',
+      updatedAt: task().updated_at,
+    };
+    expect((await human('peer', edit, 'PUT')).status).toBe(403);
+    const items = [
+      { id, status: 'shipped', position: 0, updatedAt: task().updated_at },
+    ];
+    expect((await human('peer', { items })).status).toBe(403);
+    expect((await human('user-1', { items, movedTaskId: id })).status).toBe(
+      200,
+    );
+    expect(task().status).toBe('shipped');
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT metadata FROM task_events WHERE kind = 'submission.accepted'",
+        )
+        .get(),
+    ).toMatchObject({ metadata: expect.stringContaining('"takeover":true') });
+
+    const other = seedTask(db, { id: 'manual-card' });
+    expect((await human('peer', { ...edit, ...other }, 'PUT')).status).toBe(
+      200,
+    );
+  });
+  it('keeps the acceptor fixed and requires all acceptance criteria', async () => {
+    expect(
+      (await agent('submit', { evidence: [evidence], to: '@bob' })).status,
+    ).toBe(200);
+    const since = task().turn_since;
+    expect(
+      await (
+        await agent('handoff', { reason: 'developing', to: 'self' })
+      ).json(),
+    ).toMatchObject({ error: { code: 'submission_pending' } });
+    const session = await createSessionToken(
+      { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
+      sessionSecret,
+    );
+    const attemptedHandoff = await setTurn(
+      new Request(`${origin}/api/task-turn`, {
+        method: 'POST',
+        headers: {
+          Cookie: `${SESSION_COOKIE}=${session}`,
+          Origin: origin,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          projectId,
+          taskId: id,
+          to: { kind: 'member', userId: 'peer' },
+          reason: 'awaiting_acceptance',
+        }),
+      }),
+    );
+    expect(attemptedHandoff.status).toBe(409);
+    expect((await agent('archive')).status).toBe(409);
+    expect(task()).toMatchObject({
+      turn_user_id: 'reviewer',
+      turn_since: since,
+    });
+    expect(
+      (await agent('checklist.add', { body: 'Review delivery' })).status,
+    ).toBe(200);
+    const check = db.sqlite
+      .prepare('SELECT id FROM task_acceptance_items WHERE task_id = ?')
+      .get(id);
+    const incomplete = await human('reviewer', {
+      action: 'approve',
+      updatedAt: task().updated_at,
+    });
+    expect(await incomplete.json()).toMatchObject({
+      code: 'acceptance_incomplete',
+    });
+    expect(
+      (await agent('checklist.check', { criterionId: check?.id })).status,
+    ).toBe(200);
+    expect(
+      (
+        await human('reviewer', {
+          action: 'approve',
+          updatedAt: task().updated_at,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it('invalidates approval when a linked PR changes and queues exactly one reminder to the submitting Agent', async () => {
+    const tokenId = '212a52eb-f680-4372-b9a8-7a0f4e81a4be';
+    db.sqlite
+      .prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha, head_updated_at)
+      VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/a/b/pull/42', 'PR', 'merged', 1, ?, 100)`)
+      .run(id, projectId, 'a'.repeat(40));
+    expect((await agent('submit', { to: '@bob' })).status).toBe(200);
+    const before = (await getTask(projectId, id))?.submission;
+    const since = task().turn_since;
+    const update = (headSha: string, headUpdatedAt: number) =>
+      updateLinkedTasksFromGitHub({
+        projectIds: [projectId],
+        repositoryId: 'repo',
+        kind: 'pull_request',
+        number: 42,
+        title: 'PR',
+        state: 'merged',
+        url: 'https://github.com/a/b/pull/42',
+        headSha,
+        headUpdatedAt,
+        targetStatus: 'shipped',
+      });
+    await update('b'.repeat(40), 200);
+    await update('a'.repeat(40), 100);
+    expect(task()).toMatchObject({
+      status: 'building',
+      turn_user_id: 'reviewer',
+      turn_since: since,
+    });
+    expect((await getTask(projectId, id))?.submission).toMatchObject({
+      id: before?.id,
+      state: 'stale',
+    });
+    const refused = await human('reviewer', {
+      action: 'approve',
+      updatedAt: task().updated_at,
+    });
+    expect(await refused.json()).toMatchObject({ code: 'submission_stale' });
+    await runTaskSubmissionNotifications({ scan: true });
+    await runTaskSubmissionNotifications({ scan: true });
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'submission.stale'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+    expect(
+      await listTurnQueue({ projectId, userId: 'user-1', tokenId }),
+    ).toEqual([expect.objectContaining({ type: 'mention', taskId: id })]);
+    const oldRevision = task().updated_at;
+    expect((await agent('submit', { to: '@bob' })).status).toBe(200);
+    expect(task().turn_since).toBe(since);
+    const wrongVersion = await human('reviewer', {
+      items: [{ id, status: 'shipped', position: 0, updatedAt: oldRevision }],
+    });
+    expect(wrongVersion.status).toBe(409);
+    expect(
+      await listTurnQueue({ projectId, userId: 'user-1', tokenId }),
+    ).toEqual([]);
+    expect(
+      (
+        await human('reviewer', {
+          action: 'approve',
+          updatedAt: task().updated_at,
+        })
+      ).status,
+    ).toBe(200);
+    await update('c'.repeat(40), 300);
+    expect(task().status).toBe('shipped');
+  });
+
+  it('rechecks the delivery inside the approval batch', async () => {
+    expect(
+      (await agent('submit', { evidence: [evidence], to: '@bob' })).status,
+    ).toBe(200);
+    const originalBatch = db.batch.bind(db);
+    const race = vi
+      .spyOn(db, 'batch')
+      .mockImplementationOnce(async (statements) => {
+        db.sqlite
+          .prepare('INSERT INTO task_delivery_evidence VALUES (?, ?)')
+          .run(id, 'Late evidence');
+        return originalBatch(statements);
+      });
+    try {
+      expect(
+        (
+          await human('reviewer', {
+            action: 'approve',
+            updatedAt: task().updated_at,
+          })
+        ).status,
+      ).toBe(409);
+      expect(task().status).toBe('building');
+      expect(
+        db.sqlite
+          .prepare(
+            "SELECT id FROM task_events WHERE kind = 'submission.accepted'",
+          )
+          .get(),
+      ).toBeUndefined();
+    } finally {
+      race.mockRestore();
+    }
+  });
+
+  it('lets collaborators add evidence during acceptance and requires a new version before approval', async () => {
+    expect(
+      (await agent('submit', { evidence: [evidence], to: '@bob' })).status,
+    ).toBe(200);
+    const collaborator = seedAgentToken(
+      db,
+      '34422c38-1781-4389-825c-94c54d81c4ab',
+      'a'.repeat(48),
+      'Other Agent',
+    );
+    const comment = await agentPatch(
+      agentRequest(
+        collaborator,
+        { id, action: 'comment', body: 'Retested' },
+        'peer-comment',
+      ),
+    );
+    expect(comment.status).toBe(200);
+    const add = await agentPatch(
+      agentRequest(
+        collaborator,
+        { id, action: 'evidence.add', evidence: 'Verified report' },
+        'peer-evidence',
+      ),
+    );
+    expect(add.status).toBe(200);
+    expect((await getTask(projectId, id))?.submission?.state).toBe('stale');
+    expect((await agent('submit', { to: '@bob' })).status).toBe(200);
+    expect((await getTask(projectId, id))?.submission?.evidence).toEqual([
+      'Verified report',
+      evidence,
+    ]);
+  });
+
+  it('backfills only active historical acceptance and keeps its original wait', async () => {
+    db.close();
+    db = new TestD1Database();
+    applyMigrations(db, 27);
+    configureEnvironment(db);
+    seedProject(db);
+    for (const taskId of [id, 'archived', 'already-accepted'])
+      seedTask(db, { id: taskId });
+    db.sqlite
+      .exec(`UPDATE tasks SET turn_kind = 'member', turn_user_id = 'user-1',
+      turn_reason = 'awaiting_acceptance', turn_since = 100;
+      UPDATE tasks SET archived_at = 99 WHERE id = 'archived';
+      UPDATE tasks SET status = 'shipped' WHERE id = 'already-accepted';`);
+    const migration = await import('node:fs/promises').then((fs) =>
+      fs.readFile('drizzle/0028_task_submissions.sql', 'utf8'),
+    );
+    db.exec(migration);
+    expect(
+      db.sqlite
+        .prepare('SELECT task_id, snapshot, submitted_at FROM task_submissions')
+        .all(),
+    ).toEqual([{ task_id: id, snapshot: null, submitted_at: 100 }]);
+    expect(task()).toMatchObject({ status: 'building', turn_since: 100 });
+    expect(
+      (
+        await human('user-1', {
+          action: 'approve',
+          updatedAt: task().updated_at,
+        })
+      ).status,
+    ).toBe(200);
+  });
+});

@@ -82,9 +82,9 @@ Finishing an agent's current work session, passing local tests, opening or mergi
 1. Re-read the task and its current checklist when the CLI supports one. Validate each agreed criterion and record supporting evidence in a meaningful progress update. Check only verified checklist items, using IDs from a fresh list because display numbers can change.
 2. Re-read the checklist when supported. If a criterion fails, remains unverified, or changed concurrently, report the remaining work. Do not remove, rewrite, or check an item just to make completion possible.
 3. Even when all criteria pass, report the evidence and hand the card to a person for acceptance, saying exactly what to check:
-   `kanby task handoff <ref> --to owner --reason awaiting_acceptance --note "<what to check, which attachments>" --json`.
-   Use `--to @login` when someone other than your member accepts. Do not call `kanby task complete`; the person marks the card complete. The handoff releases your claim and leaves the card in `building`; do not merely write "待验收" in progress and release.
-4. If acceptance is rejected, the card comes back to you (or your member) with `developing`/`blocked` and a note: read it with `task get` before continuing.
+   `kanby task submit <ref> --to owner --note "<what to check>" --evidence "<artifact URL or verification results>" --json`.
+   The card owner is the default reviewer. Use `--to @login` to assign another member. An attachment or a linked merged PR can also supply delivery evidence. Submission releases your claim by default and keeps the card in `building` until a person approves it.
+4. Read the reason with `task get` when a reviewer returns the card. If Kanby marks the delivery stale after evidence or a PR head changes, review the changed material and submit again.
 
 Archive only when the user asks to remove a task from the active board: `kanby task archive <ref> --json`. Archiving is recoverable; Agent Tokens cannot permanently delete tasks. When handing unfinished work to a teammate or their agent, use `handoff --to @login[/agent] --reason developing --note "<done, remaining, risks, attachments>"`. If abandoning work, release the claim instead of marking the task complete.
 
