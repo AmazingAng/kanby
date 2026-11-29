@@ -36,7 +36,7 @@
     "test:mutations": "node tools/mutants.mjs",
     "lint": "oxlint",
     "format": "oxfmt",
-    "format:check": "oxfmt --check README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md .github app components/gateway-app.tsx components/github-issue-approval.tsx components/home-page.tsx components/kanban-app.tsx components/kanby-shell.tsx components/settings-app.tsx components/mini-account.tsx components/weixin-settings.tsx miniprogram components/team-metrics.tsx db docs drizzle lib proxy.ts packages tests tools vite.config.ts vitest.config.ts package.json",
+    "format:check": "oxfmt --check README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md .github app components/gateway-app.tsx components/github-issue-approval.tsx components/home-page.tsx components/kanban-app.tsx components/kanby-shell.tsx components/settings-app.tsx components/mini-account.tsx components/weixin-settings.tsx components/meow-settings.tsx miniprogram components/team-metrics.tsx db docs drizzle lib proxy.ts packages tests tools vite.config.ts vitest.config.ts package.json",
     "gauntlet": "bash tools/gauntlet.sh",
     "cli": "kanby",
     "cli:pack:check": "npm pack --workspace @kanby/cli --dry-run",
@@ -46,7 +46,8 @@
     "test:recovery": "vitest run tests/recovery-preview.test.ts --coverage --coverage.include=lib/recovery.ts --coverage.include=tools/recovery-preview.mjs --coverage.thresholds.lines=100 --coverage.thresholds.statements=100 --coverage.thresholds.functions=100 --coverage.thresholds.branches=100",
     "test:github-delivery": "vitest run tests/github-automation.test.ts --coverage --coverage.include=lib/github-delivery.ts --coverage.thresholds.lines=100 --coverage.thresholds.statements=90 --coverage.thresholds.functions=100 --coverage.thresholds.branches=85",
     "test:github-publication": "vitest run tests/github-automation.test.ts --coverage --coverage.include=lib/github-issue-publications.ts --coverage.thresholds.lines=95 --coverage.thresholds.statements=95 --coverage.thresholds.functions=100 --coverage.thresholds.branches=85",
-    "test:mini": "vitest run tests/weixin-mini.test.ts tests/weixin-mini-client.test.ts --coverage --coverage.include=lib/weixin-mini.ts --coverage.include=app/api/mini/**/route.ts --coverage.thresholds.lines=100 --coverage.thresholds.statements=100 --coverage.thresholds.functions=100 --coverage.thresholds.branches=100"
+    "test:mini": "vitest run tests/weixin-mini.test.ts tests/weixin-mini-client.test.ts --coverage --coverage.include=lib/weixin-mini.ts --coverage.include=app/api/mini/**/route.ts --coverage.thresholds.lines=100 --coverage.thresholds.statements=100 --coverage.thresholds.functions=100 --coverage.thresholds.branches=100",
+    "test:meow": "vitest run tests/meow.test.ts --coverage --coverage.include=lib/meow.ts --coverage.include=app/api/meow/route.ts --coverage.thresholds.lines=90 --coverage.thresholds.statements=90 --coverage.thresholds.functions=100 --coverage.thresholds.branches=85"
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",

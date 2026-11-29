@@ -8,6 +8,7 @@ import {
   isJsonContentType,
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
+import { meowEnabled, meowUsers } from '@/lib/meow';
 import { getWeixinAccount, weixinEnabled } from '@/lib/weixin';
 import {
   getWeixinReportPreferences,
@@ -20,6 +21,7 @@ const reportError = (error: string, status: number) =>
   Response.json({ error }, { status, headers });
 
 async function canReceive(userId: string) {
+  if ((await meowUsers([userId])).has(userId)) return meowEnabled();
   return (
     weixinEnabled() && (await getWeixinAccount(userId))?.status === 'active'
   );
@@ -66,7 +68,7 @@ export async function PUT(request: Request) {
   if (!connected) {
     const current = await getWeixinReportPreferences(projectId, user.id);
     if ((daily && !current.daily) || (weekly && !current.weekly))
-      return reportError('请先连接微信并激活通知', 409);
+      return reportError('请先连接 Meow，或激活原微信通知', 409);
   }
   const preferences = await setWeixinReportPreferences(projectId, user.id, {
     daily,

@@ -1,4 +1,5 @@
 import { database } from '@/lib/db';
+import { meowEnabled, meowUsers, sendMeowText } from '@/lib/meow';
 import { sessionReport } from '@/lib/interaction-sessions-report';
 import { publicOrigin } from '@/lib/notifications';
 import { recoverySnapshot } from '@/lib/recovery';
@@ -99,10 +100,10 @@ async function reportSection(projectId: string, day: string, weekly: boolean) {
 }
 
 const availableRecipient = `EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=p.project_id AND m.user_id=p.user_id)
-  AND EXISTS (SELECT 1 FROM weixin_accounts w WHERE w.user_id=p.user_id AND w.status='active' AND w.context_token_enc IS NOT NULL)`;
+  AND (EXISTS (SELECT 1 FROM meow_accounts a WHERE a.user_id=p.user_id AND a.key_enc IS NOT NULL) OR EXISTS (SELECT 1 FROM weixin_accounts w WHERE w.user_id=p.user_id AND w.status='active' AND w.context_token_enc IS NOT NULL))`;
 
 export async function runWeixinReports(now = Date.now()) {
-  if (recoverySnapshot() || !weixinEnabled()) return;
+  if (recoverySnapshot() || (!weixinEnabled() && !meowEnabled())) return;
   const parts = Object.fromEntries(
     dateTime.formatToParts(now).map(({ type, value }) => [type, value]),
   );
@@ -151,9 +152,23 @@ export async function runWeixinReports(now = Date.now()) {
         `打开 ${publicOrigin()}/${encodeURIComponent(recipient.slug)}/board`,
       ].join('\n\n');
       // Claim before the external send. A transport timeout cannot confirm whether WeChat accepted the message.
-      const error = await sendWeixinText(userId, text).catch(
-        () => 'transport error',
-      );
+      const configured = (await meowUsers([userId])).has(userId);
+      const error = await (
+        configured
+          ? sendMeowText(
+              userId,
+              text,
+              {
+                workspace: recipient.name.slice(0, 200),
+                workspace_id: projectId,
+                session: `交付简报 ${day}`,
+                session_id: `report:${projectId}:${day}`,
+              },
+              'result',
+              `kanby-report:${projectId}:${userId}:${day}`,
+            )
+          : sendWeixinText(userId, text)
+      ).catch(() => 'transport error');
       await db
         .prepare(
           `UPDATE weixin_report_preferences SET last_status=? WHERE project_id=? AND user_id=? AND last_day=?`,

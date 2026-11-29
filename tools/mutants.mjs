@@ -4,6 +4,30 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Meow rejects management credentials',
+    file: 'lib/meow.ts',
+    from: 'if (!/^meow_[A-Za-z0-9_-]{16,256}$/.test(key))',
+    to: 'if (false)',
+    test: 'tests/meow.test.ts',
+    testName: 'rejects management tokens without fetching',
+  },
+  {
+    name: 'Meow credential ciphertext is bound to its member',
+    file: 'lib/meow.ts',
+    from: "additionalData: encoder.encode('kanby-meow:' + row.user_id)",
+    to: "additionalData: encoder.encode('kanby-meow:user-1')",
+    test: 'tests/meow.test.ts',
+    testName: 'cannot decrypt a credential copied to another member',
+  },
+  {
+    name: 'Meow uncertain sends never fall back to personal webhooks',
+    file: 'lib/notifications.ts',
+    from: '!configuredMeow.has(channel.user_id) &&',
+    to: 'true &&',
+    test: 'tests/meow.test.ts',
+    testName: 'task delivery uses Meow once and never falls back after timeout',
+  },
+  {
     name: 'GitHub public Issue rejects Agent routing before queueing',
     file: 'lib/github-issue-publications.ts',
     from: 'if (allowed.private !== 1)',

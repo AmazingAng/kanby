@@ -1191,3 +1191,17 @@ export const miniLimits = sqliteTable(
   },
   (table) => [index('idx_mini_limits_expiry').on(table.expiresAt)],
 );
+
+// Meow owns delivery channels; Kanby stores only each member's encrypted sender key.
+export const meowAccounts = sqliteTable('meow_accounts', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  connectionId: text('connection_id').notNull(),
+  pendingId: text('pending_id'),
+  keyEnc: text('key_enc'),
+  keyHint: text('key_hint').notNull().default(''),
+  serverUrl: text('server_url').notNull(),
+  lastError: text('last_error'),
+  updatedAt: integer('updated_at').notNull(),
+});

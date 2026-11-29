@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 
 import { database, ensureSchema } from '@/lib/db';
 import { recoverySnapshot } from '@/lib/recovery';
+import { meowUsers, sendMeowText } from '@/lib/meow';
 
 export type NotificationKind = 'feishu' | 'wecom';
 export type NotificationEventKind =
@@ -331,7 +332,7 @@ async function recordDelivery(
       channel.id,
       event.taskId,
       event.kind,
-      error ? 'failed' : 'sent',
+      error ? 'failed' : channel.kind === 'meow' ? 'accepted' : 'sent',
       error,
       Date.now(),
     )
@@ -344,10 +345,37 @@ export async function sendTaskNotification(event: TaskNotification) {
   const recipientIds = [
     ...new Set(event.recipients.map((item) => item.userId)),
   ];
+  const configuredMeow = await meowUsers(recipientIds);
+  await Promise.all(
+    [...configuredMeow].map(async (userId) => {
+      const names = event.recipients
+        .filter((r) => r.userId === userId)
+        .map((r) => r.name);
+      const error = await sendMeowText(
+        userId,
+        notificationText(event, names),
+        {
+          workspace: event.projectSlug ?? event.projectId,
+          workspace_id: event.projectId,
+          session: `${event.taskRef} ${event.taskTitle}`.slice(0, 200),
+          session_id: event.taskId,
+        },
+        'attention',
+      );
+      await recordDelivery(
+        { id: `meow:${userId}`, kind: 'meow' },
+        event,
+        error,
+      );
+    }),
+  );
+  // Members configured for Meow never fall back after an ambiguous send.
   // WeChat (hosted iLink binding) is each member's preferred channel; their
   // personal Feishu/WeCom bots are only a fallback when WeChat cannot deliver.
   const { activeWeixinUsers, sendWeixinText } = await import('@/lib/weixin');
-  const weixinUsers = await activeWeixinUsers(recipientIds);
+  const weixinUsers = await activeWeixinUsers(
+    recipientIds.filter((id) => !configuredMeow.has(id)),
+  );
   const deliveredByWeixin = new Set<string>();
   await Promise.all(
     [...weixinUsers].map(async (userId) => {
@@ -381,7 +409,9 @@ export async function sendTaskNotification(event: TaskNotification) {
     channels.results
       .filter(
         (channel) =>
-          !channel.user_id || !deliveredByWeixin.has(channel.user_id),
+          !channel.user_id ||
+          (!configuredMeow.has(channel.user_id) &&
+            !deliveredByWeixin.has(channel.user_id)),
       )
       .map(async (channel) => {
         const names = channel.user_id

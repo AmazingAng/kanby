@@ -178,3 +178,32 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change. Security issues
 ## License
 
 Kanby’s server and web application are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). The `@kanby/cli` workspace package remains MIT licensed under [`packages/cli/LICENSE`](packages/cli/LICENSE).
+
+### Meow notification channel
+
+Meow can own each member's notification destinations (WeChat iLINK, its iPhone
+app, or both). Apply migration `0027_meow_accounts.sql` before deploying this
+version. Configure `MEOW_SERVER_URL` with the operator-selected HTTPS root
+(default `https://api.meow.blue`) and set the Worker secret `MEOW_CREDENTIAL_KEY`
+to base64 of 32 random bytes. This key is independent of Meow's server encryption
+key. Retain it with backups; changing it requires reconnecting sender keys.
+No production configuration or migration is performed by the code change itself.
+
+In Settings → Notification channels, connect a Meow **send-only Device Key**.
+CLI-only Meow users can run `meow weixin create-key Kanby` in their own terminal
+to create a dedicated sender key. Never supply a Meow management token or paste
+credentials into an agent chat. Keys are encrypted per member and never returned
+by the settings API. A changed operator origin requires reconnecting keys;
+redirects never forward credentials.
+
+Migration from direct iLINK: expand **原微信连接（迁移时解绑）**, disconnect the
+old bot, bind WeChat in Meow, then connect the Meow sender key here and submit a
+test. No bot token is imported. Task notifications carry `source: Kanby`, explicit
+`attention`, project/task context and a card link. Existing report subscriptions
+use Meow with `result` once connected. Recipients configured for Meow are excluded
+from direct iLINK/personal webhook fallback even on uncertain sends. Existing
+project-wide webhooks remain independent. Legacy direct users continue until migrated.
+
+Task delivery records say `accepted` when Meow acknowledges enqueueing, which
+is not proof of WeChat display. Existing report `last_status=sent` similarly means
+API acceptance. No automatic resend occurs after ambiguous HTTP outcomes.
