@@ -4,6 +4,31 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'GitHub public Issue rejects Agent routing before queueing',
+    file: 'lib/github-issue-publications.ts',
+    from: 'if (allowed.private !== 1)',
+    to: 'if (false)',
+    test: 'tests/github-automation.test.ts',
+    testName: 'rejects Agent routing to a selected public repository',
+  },
+  {
+    name: 'GitHub public Issue checks live visibility after queueing',
+    file: 'lib/github-issue-publications.ts',
+    from: 'Number(repositoryIsPrivate)',
+    to: '1',
+    test: 'tests/github-automation.test.ts',
+    testName: 'blocks a queued private route',
+  },
+  {
+    name: 'GitHub public Issue consent is bound to the previewed content',
+    file: 'lib/github-public-issue-approval.ts',
+    from: 'if (draft.title !== input.title || draft.cardUrl !== input.cardUrl)',
+    to: 'if (false)',
+    test: 'tests/github-automation.test.ts',
+    testName:
+      'allows a project owner to approve only the previewed Issue content',
+  },
+  {
     name: 'GitHub Issue publication respects the Agent-selected repository',
     file: 'lib/github-issue-publications.ts',
     from: 'AND selected.repository_id = ?',

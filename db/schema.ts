@@ -337,6 +337,10 @@ export const githubIssuePublications = sqliteTable(
     issueNumber: integer('issue_number'),
     error: text('error'),
     routeTokenId: text('route_token_id'),
+    approvedBy: text('approved_by'),
+    approvedTitle: text('approved_title'),
+    approvedCardUrl: text('approved_card_url'),
+    approvedAt: integer('approved_at'),
   },
   (table) => [
     index('idx_github_issue_publications_due').on(

@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { zhCN } from 'date-fns/locale/zh-CN';
 import { taskLoginReturnTo } from '@/lib/task-deep-link';
 import { KanbyIcon } from '@/components/kanby-icon';
+import { GitHubIssueApproval } from '@/components/github-issue-approval';
 import {
   closestCorners,
   closestCenter,
@@ -4453,6 +4454,21 @@ export function KanbanApp({
                         先在设置中启用仓库 <ArrowUpRight className="size-3" />
                       </Link>
                     )}
+                    {githubConnected &&
+                      activeProject?.role === 'owner' &&
+                      editedTask &&
+                      !editedTask.archivedAt &&
+                      editedTask.status !== 'shipped' &&
+                      !(
+                        editedTask.githubLinks ??
+                        (editedTask.githubLink ? [editedTask.githubLink] : [])
+                      ).some((link) => link.kind === 'issue') && (
+                        <GitHubIssueApproval
+                          key={editedTask.id}
+                          projectId={activeProject.id}
+                          taskId={editedTask.id}
+                        />
+                      )}
                   </div>
                 )}
               </div>

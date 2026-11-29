@@ -90,7 +90,11 @@ type GitHubConnection = {
   automation: GitHubAutomation;
   deliveryRepositoryId?: string | null;
   issueRoutingEnabled?: boolean;
-  issuePublications?: { pending: number; uncertain: number } | null;
+  issuePublications?: {
+    pending: number;
+    uncertain: number;
+    blocked?: number;
+  } | null;
 };
 
 type GitHubDiagnostics = {
@@ -1022,20 +1026,23 @@ export function SettingsApp() {
                           />
                         </label>
                         <p className="text-xs leading-5 text-ink-faint">
-                          Agent 从已连接的仓库中选择目标。Kanby
-                          将卡片标题、编号和链接发到该仓库。GitHub App 需要
-                          Issues 写入权限。
+                          Agent
+                          可以自主选择已连接的私有仓库。公开仓库需要项目负责人在卡片上确认发布内容。GitHub
+                          App 需要 Issues 写入权限。
                         </p>
                         {githubConnection.issuePublications &&
                           Boolean(
                             githubConnection.issuePublications.pending ||
-                            githubConnection.issuePublications.uncertain,
+                            githubConnection.issuePublications.uncertain ||
+                            githubConnection.issuePublications.blocked,
                           ) && (
                             <p className="text-xs text-ink-faint">
                               等待发送{' '}
                               {githubConnection.issuePublications.pending} ·
                               待核对{' '}
                               {githubConnection.issuePublications.uncertain}
+                              {' · 待处理 '}
+                              {githubConnection.issuePublications.blocked ?? 0}
                             </p>
                           )}
                       </div>

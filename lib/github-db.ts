@@ -268,10 +268,11 @@ export async function projectGitHubSettings(projectId: string) {
       .first<{ project_id: string }>(),
     db
       .prepare(`SELECT COUNT(*) FILTER (WHERE status IN ('pending', 'sending')) AS pending,
-      COUNT(*) FILTER (WHERE status = 'uncertain') AS uncertain
-      FROM github_issue_publications WHERE project_id = ? AND status <> 'done' AND (route_token_id IS NOT NULL OR status <> 'pending')`)
+      COUNT(*) FILTER (WHERE status = 'uncertain') AS uncertain,
+      COUNT(*) FILTER (WHERE status = 'blocked') AS blocked
+      FROM github_issue_publications WHERE project_id = ? AND status <> 'done' AND (route_token_id IS NOT NULL OR approved_by IS NOT NULL OR status <> 'pending')`)
       .bind(projectId)
-      .first<{ pending: number; uncertain: number }>(),
+      .first<{ pending: number; uncertain: number; blocked: number }>(),
   ]);
   return {
     installationId: installation.installation_id,
