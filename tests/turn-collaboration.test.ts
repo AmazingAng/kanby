@@ -15,6 +15,7 @@ import { GET as turnsGET } from '@/app/api/turns/route';
 import { GET as nextGET } from '@/app/api/v1/next/route';
 import { GET as tasksGET, PATCH } from '@/app/api/v1/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
+import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import {
   maskWebhookUrl,
   validateWebhookUrl,
@@ -346,9 +347,7 @@ describe('handoff', () => {
 
     const sent = sentBodies();
     expect(
-      database.sqlite
-        .prepare('SELECT attempts FROM task_submission_outbox')
-        .all(),
+      database.sqlite.prepare('SELECT attempts FROM task_event_outbox').all(),
       JSON.stringify(vi.mocked(console.error).mock.calls),
     ).toEqual([]);
     expect(sent.map((item) => item.url).sort()).toEqual(
@@ -372,6 +371,131 @@ describe('handoff', () => {
       data: Array<{ turn: { user: { login: string } } }>;
     };
     expect(tasks.data[0]!.turn.user.login).toBe('alice');
+  });
+
+  it('retries a failed channel without resending to a successful channel', async () => {
+    seedChannel(database, 'alice-bot', 'user-1', 'wecom', wecomUrl);
+    seedChannel(database, 'project-bot', null, 'feishu', feishuUrl);
+    fetchMock.mockImplementation(async (url: string) =>
+      url === wecomUrl
+        ? new Response(null, { status: 503 })
+        : Response.json({ code: 0 }),
+    );
+    const response = await patch(bobToken, {
+      id: 'task-00000001',
+      action: 'comment',
+      body: '@alice Review notes',
+    });
+    expect(response.status).toBe(200);
+    const [{ event_id }] = database.sqlite
+      .prepare('SELECT event_id, attempts FROM task_event_outbox')
+      .all() as { event_id: string }[];
+    expect(
+      database.sqlite
+        .prepare(
+          'SELECT kind, correlation_id, event_version FROM task_events WHERE id=?',
+        )
+        .get(event_id),
+    ).toEqual({
+      kind: 'comment.created',
+      correlation_id: event_id,
+      event_version: 1,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    database.sqlite
+      .prepare('UPDATE task_event_outbox SET next_attempt_at=0')
+      .run();
+    fetchMock
+      .mockClear()
+      .mockImplementation(async () => Response.json({ errcode: 0 }));
+    await Promise.all([
+      runTaskSubmissionNotifications(),
+      runTaskSubmissionNotifications(),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(wecomUrl);
+    expect(
+      database.sqlite.prepare('SELECT event_id FROM task_event_outbox').all(),
+    ).toEqual([]);
+  });
+
+  it('rolls back the turn and event if its outbox insert fails', async () => {
+    database.sqlite
+      .exec(`CREATE TRIGGER forced_outbox_failure BEFORE INSERT ON task_event_outbox
+      BEGIN SELECT RAISE(ABORT, 'test outbox rollback'); END;`);
+    await expect(
+      patch(bobToken, {
+        id: 'task-00000001',
+        action: 'handoff',
+        to: '@alice',
+        reason: 'awaiting_review',
+      }),
+    ).rejects.toThrow('test outbox rollback');
+    expect(
+      database.sqlite.prepare('SELECT turn_user_id FROM tasks').get(),
+    ).toEqual({ turn_user_id: null });
+    expect(database.sqlite.prepare('SELECT id FROM task_events').all()).toEqual(
+      [],
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('discards delayed delivery to a removed member even with a project channel', async () => {
+    seedChannel(database, 'project-bot', null, 'feishu', feishuUrl);
+    fetchMock.mockRejectedValue(new TypeError('network down'));
+    expect(
+      (
+        await patch(bobToken, {
+          id: 'task-00000001',
+          action: 'comment',
+          body: '@alice Old notes',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      database.sqlite.prepare('SELECT attempts FROM task_event_outbox').get(),
+    ).toEqual({ attempts: 1 });
+    database.sqlite
+      .prepare("DELETE FROM project_members WHERE user_id='user-1'")
+      .run();
+    database.sqlite
+      .prepare('UPDATE task_event_outbox SET next_attempt_at=0')
+      .run();
+    fetchMock.mockClear();
+    await runTaskSubmissionNotifications();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      database.sqlite.prepare('SELECT attempts FROM task_event_outbox').all(),
+    ).toEqual([]);
+  });
+
+  it('drains an already queued notification from before the outbox upgrade', async () => {
+    seedChannel(database, 'alice-bot', 'user-1', 'wecom', wecomUrl);
+    fetchMock.mockRejectedValue(new TypeError('network down'));
+    expect(
+      (
+        await patch(bobToken, {
+          id: 'task-00000001',
+          action: 'submit',
+          to: '@alice',
+          evidence: ['Verified handoff'],
+        })
+      ).status,
+    ).toBe(200);
+    database.sqlite
+      .exec(`INSERT INTO task_submission_outbox (event_id, task_id, payload, next_attempt_at)
+      SELECT event_id, task_id, payload, 0 FROM task_event_outbox;
+      DELETE FROM task_event_outbox;`);
+    fetchMock
+      .mockClear()
+      .mockImplementation(async () => Response.json({ errcode: 0 }));
+    await runTaskSubmissionNotifications();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      database.sqlite
+        .prepare('SELECT event_id FROM task_submission_outbox')
+        .all(),
+    ).toEqual([]);
   });
 
   it('records a failed return notification without blocking the committed decision', async () => {
@@ -416,9 +540,7 @@ describe('handoff', () => {
         .all(),
     ).toEqual([{ status: 'failed', error: 'TypeError' }]);
     expect(
-      database.sqlite
-        .prepare('SELECT attempts FROM task_submission_outbox')
-        .get(),
+      database.sqlite.prepare('SELECT attempts FROM task_event_outbox').get(),
     ).toEqual({ attempts: 1 });
   });
 

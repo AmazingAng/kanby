@@ -566,6 +566,7 @@ describe('agent submission and human acceptance', () => {
       '0029_github_completion_submission.sql',
       '0030_task_archive_reason.sql',
       '0031_acceptance_verifiers.sql',
+      '0032_task_event_outbox.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

@@ -640,9 +640,13 @@ export const taskEvents = sqliteTable(
     body: text('body'),
     metadata: text('metadata'),
     dedupeKey: text('dedupe_key'),
+    eventVersion: integer('event_version').notNull().default(1),
+    correlationId: text('correlation_id'),
+    legacyAgentUpdateId: text('legacy_agent_update_id'),
     createdAt: integer('created_at').notNull(),
   },
   (table) => [
+    uniqueIndex('idx_task_events_agent_update').on(table.legacyAgentUpdateId),
     index('idx_task_events_task_created').on(table.taskId, table.createdAt),
     index('idx_task_events_project_created').on(
       table.projectId,
@@ -651,6 +655,52 @@ export const taskEvents = sqliteTable(
     uniqueIndex('idx_task_events_project_dedupe').on(
       table.projectId,
       table.dedupeKey,
+    ),
+  ],
+);
+
+export const taskEventOutbox = sqliteTable(
+  'task_event_outbox',
+  {
+    eventId: text('event_id')
+      .primaryKey()
+      .notNull()
+      .references(() => taskEvents.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    payload: text('payload').notNull(),
+    reviewGuard: integer('review_guard').notNull().default(0),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: integer('next_attempt_at').notNull(),
+  },
+  (table) => [
+    index('idx_task_event_outbox_due').on(table.nextAttemptAt),
+    check(
+      'task_event_outbox_review_guard',
+      sql`${table.reviewGuard} IN (0, 1)`,
+    ),
+  ],
+);
+
+export const taskEventReconciliation = sqliteTable(
+  'task_event_reconciliation',
+  {
+    source: text('source').primaryKey().notNull(),
+    cursor: integer('cursor').notNull().default(0),
+  },
+);
+
+export const taskEventReconciliationLog = sqliteTable(
+  'task_event_reconciliation_log',
+  {
+    sourceId: text('source_id').primaryKey().notNull(),
+    disposition: text('disposition').notNull(),
+  },
+  (table) => [
+    check(
+      'task_event_reconciliation_disposition',
+      sql`${table.disposition} IN ('existing', 'backfilled', 'coalesced', 'orphaned')`,
     ),
   ],
 );
@@ -1053,6 +1103,10 @@ export const createGitHubIndexesSql = [
 // no task title, description, comments or credentials.
 export const metricCoverage = sqliteTable('metric_coverage', {
   id: integer('id').primaryKey(),
+  startedAt: integer('started_at').notNull(),
+});
+export const deliveryMetricCoverage = sqliteTable('delivery_metric_coverage', {
+  metric: text('metric').primaryKey().notNull(),
   startedAt: integer('started_at').notNull(),
 });
 export const taskMetricEvents = sqliteTable(

@@ -447,10 +447,11 @@ export async function sendTaskNotification(
             !deliveredByWeixin.has(channel.user_id)),
       )
       .map(async (channel) => {
-        if (await alreadySent(channel.id)) return true;
-        const names = channel.user_id
+        const userId = channel.user_id;
+        if (await alreadySent(channel.id)) return { userId, sent: true };
+        const names = userId
           ? event.recipients
-              .filter((recipient) => recipient.userId === channel.user_id)
+              .filter((recipient) => recipient.userId === userId)
               .map((recipient) => recipient.name)
           : event.recipients.map((recipient) => recipient.name);
         const error = await deliver(channel, notificationText(event, names));
@@ -462,32 +463,20 @@ export async function sendTaskNotification(
         ).catch((logError: unknown) =>
           console.error('Kanby notification log failed', logError),
         );
-        return !error;
+        return { userId, sent: !error };
       }),
   );
-  if (configuredMeow.size > 0) return meowResults.every(Boolean);
+  const fallbackRecipients = new Set(
+    results.filter((result) => result.sent).map((result) => result.userId),
+  );
   return (
-    deliveredByWeixin.size > 0 ||
-    results.some(Boolean) ||
-    (weixinUsers.size === 0 && results.length === 0)
+    meowResults.every(Boolean) &&
+    results.every((result) => result.sent) &&
+    [...weixinUsers].every(
+      (userId) =>
+        deliveredByWeixin.has(userId) ||
+        fallbackRecipients.has(userId) ||
+        fallbackRecipients.has(null),
+    )
   );
-}
-
-/** Best effort: never throws and, when the runtime allows, runs after the response. */
-export async function notifyTaskEvent(event: TaskNotification) {
-  const task = sendTaskNotification(event).catch((error: unknown) =>
-    console.error('Kanby notification dispatch failed', error),
-  );
-  const runtime = (await import('cloudflare:workers')) as {
-    waitUntil?: (promise: Promise<unknown>) => void;
-  };
-  if (typeof runtime.waitUntil === 'function') {
-    try {
-      runtime.waitUntil(task);
-      return;
-    } catch {
-      // Outside a request context; fall through and wait inline.
-    }
-  }
-  await task;
 }

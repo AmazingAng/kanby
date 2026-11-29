@@ -24,6 +24,30 @@ const mutations = [
     to: 'false',
     test: 'tests/task-commands.test.ts',
   },
+  {
+    name: 'outbox rechecks current recipient membership',
+    file: 'lib/task-event-outbox.ts',
+    from: 'JOIN project_members pm ON pm.project_id = e.project_id',
+    to: 'JOIN (SELECT id AS user_id FROM users) pm ON true',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'discards delayed delivery to a removed member',
+  },
+  {
+    name: 'outbox is atomic with the turn update',
+    file: 'lib/turns.ts',
+    from: '...(notification ? [notification] : []),',
+    to: '...[],',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'rolls back the turn and event',
+  },
+  {
+    name: 'legacy reconciliation keeps existing events',
+    file: 'lib/task-event-reconciliation.ts',
+    from: "AND (CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.message') END) = c.message",
+    to: 'AND 0',
+    test: 'tests/task-event-reconciliation.test.ts',
+    testName: 'repairs missing Agent history',
+  },
 
   {
     name: 'typed machine criteria gate delivery submission',

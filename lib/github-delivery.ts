@@ -1,7 +1,10 @@
 import { database } from '@/lib/db';
-import { notifyTaskEvent } from '@/lib/notifications';
+import { prepareTaskEventNotification } from '@/lib/task-event-outbox';
 import { prepareTaskActivityStatement } from '@/lib/task-activity';
-import { pendingSubmissionSql } from '@/lib/task-submissions';
+import {
+  dispatchTaskEventNotifications,
+  pendingSubmissionSql,
+} from '@/lib/task-submissions';
 import { TURN_REASON_LABELS } from '@/lib/task-turn';
 
 type GitHubDeliverySignal =
@@ -57,6 +60,7 @@ export async function applyGitHubDeliverySignal(event: DeliveryEvent) {
 
   const reason =
     event.signal.kind === 'review' ? 'awaiting_review' : 'developing';
+  let enqueued = false;
   for (const task of tasks.results) {
     const userId = task.assigned_id;
     const reviewerId =
@@ -65,6 +69,7 @@ export async function applyGitHubDeliverySignal(event: DeliveryEvent) {
     const note = `GitHub PR #${event.number} · ${TURN_REASON_LABELS[reason]}`;
     const dedupeKey = `github:${event.deliveryId}:${task.id}:turn`;
     const now = Date.now();
+    const eventId = crypto.randomUUID();
     const [handoff] = await db.batch([
       db
         .prepare(`
@@ -109,9 +114,11 @@ export async function applyGitHubDeliverySignal(event: DeliveryEvent) {
       prepareTaskActivityStatement(
         db,
         {
+          id: eventId,
           projectId: task.project_id,
           taskId: task.id,
           source: 'github',
+          correlationId: event.deliveryId,
           kind: `github.turn.${reason}`,
           actorId: event.actorLogin,
           actorName: event.actorLogin,
@@ -129,23 +136,28 @@ export async function applyGitHubDeliverySignal(event: DeliveryEvent) {
           'UPDATE projects SET updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND changes() > 0',
         )
         .bind(now, task.project_id),
+      prepareTaskEventNotification(
+        db,
+        eventId,
+        {
+          projectId: task.project_id,
+          projectSlug: task.slug,
+          taskId: task.id,
+          taskRef:
+            task.task_number === null
+              ? task.id.slice(0, 8)
+              : `KANBY-${task.task_number}`,
+          taskTitle: task.title,
+          kind: 'turn.changed',
+          actorName: event.actorLogin,
+          recipients: [{ userId, name: task.assigned_name }],
+          reasonLabel: TURN_REASON_LABELS[reason],
+          note,
+        },
+        { availableAt: now },
+      ),
     ]);
-    if (handoff.meta.changes) {
-      await notifyTaskEvent({
-        projectId: task.project_id,
-        projectSlug: task.slug,
-        taskId: task.id,
-        taskRef:
-          task.task_number === null
-            ? task.id.slice(0, 8)
-            : `KANBY-${task.task_number}`,
-        taskTitle: task.title,
-        kind: 'turn.changed',
-        actorName: event.actorLogin,
-        recipients: [{ userId, name: task.assigned_name }],
-        reasonLabel: TURN_REASON_LABELS[reason],
-        note,
-      });
-    }
+    enqueued ||= Boolean(handoff.meta.changes);
   }
+  if (enqueued) await dispatchTaskEventNotifications();
 }

@@ -13,8 +13,11 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
   const db = database();
   const now = Date.now();
   const coverage = await db
-    .prepare('SELECT started_at FROM metric_coverage WHERE id=1')
-    .first<{ started_at: number }>();
+    // The task-state and membership journals share their original baseline.
+    .prepare(`SELECT started_at,
+      (SELECT started_at FROM delivery_metric_coverage WHERE metric = 'delivery_acceptance') AS acceptance_started_at
+      FROM metric_coverage WHERE id=1`)
+    .first<{ started_at: number; acceptance_started_at: number | null }>();
   if (!coverage) throw new Error('Metric collection baseline is missing');
   // One SQLite read snapshot for both histories. Never silently truncate a report.
   const result = await db
@@ -84,7 +87,7 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
         active: Boolean(r.active),
       });
   }
-  return calculateTeamMetrics({
+  const report = calculateTeamMetrics({
     period,
     events,
     members,
@@ -92,4 +95,12 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
     coverageFrom: coverage.started_at,
     now,
   });
+  return {
+    ...report,
+    metricCoverage: {
+      taskStatus: report.coverage.from,
+      teamMembership: report.coverage.from,
+      deliveryAcceptance: coverage.acceptance_started_at,
+    },
+  };
 }

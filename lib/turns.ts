@@ -14,17 +14,17 @@ import {
 } from '@/lib/task-turn';
 
 export * from '@/lib/task-turn';
-import {
-  notifyTaskEvent,
-  type NotificationEventKind,
-} from '@/lib/notifications';
+import { prepareTaskEventNotification } from '@/lib/task-event-outbox';
 import { recoverySnapshot } from '@/lib/recovery';
 import {
+  mapTaskActivity,
   prepareTaskActivityStatement,
-  type TaskActivityEvent,
+  TASK_EVENT_COLUMNS,
+  type TaskActivityRow,
 } from '@/lib/task-activity';
 
 import {
+  dispatchTaskEventNotifications,
   pendingSubmissionSql,
   submissionPendingError,
 } from '@/lib/task-submissions';
@@ -341,6 +341,29 @@ export async function setTaskTurn(input: {
       : null,
     to: target ? { ...target, reason, label: targetLabelText } : null,
   };
+  const notification =
+    target &&
+    targetLabelText &&
+    reason &&
+    !(input.actor.source === 'user' && input.actor.userId === target.userId)
+      ? prepareTaskEventNotification(
+          db,
+          eventId,
+          {
+            projectId: input.projectId,
+            projectSlug: context.project_slug,
+            taskId: input.taskId,
+            taskRef: taskRef(context),
+            taskTitle: context.title,
+            kind,
+            actorName,
+            recipients: [{ userId: target.userId, name: targetLabelText }],
+            reasonLabel: TURN_REASON_LABELS[reason],
+            note,
+          },
+          { availableAt: now },
+        )
+      : null;
   const [change] = await db.batch([
     db
       .prepare(
@@ -379,29 +402,11 @@ export async function setTaskTurn(input: {
       now,
       true,
     ),
+    ...(notification ? [notification] : []),
   ]);
   if (!change?.meta.changes) throw submissionPendingError();
   const turn = await getTaskTurn(input.projectId, input.taskId);
-  if (
-    target &&
-    turn &&
-    !(input.actor.source === 'user' && input.actor.userId === target.userId)
-  ) {
-    await notifyTaskEvent({
-      projectId: input.projectId,
-      projectSlug: context.project_slug,
-      taskId: input.taskId,
-      taskRef: taskRef(context),
-      taskTitle: context.title,
-      kind: (rejected
-        ? 'turn.rejected'
-        : 'turn.changed') satisfies NotificationEventKind,
-      actorName,
-      recipients: [{ userId: target.userId, name: turn.label }],
-      reasonLabel: turn.reasonLabel,
-      note,
-    });
-  }
+  if (notification) await dispatchTaskEventNotifications();
   return { turn, eventId, rejected, previous };
 }
 
@@ -475,14 +480,6 @@ export async function postTaskComment(input: {
         ),
     );
   }
-  await db.batch(statements);
-  const event = await db
-    .prepare(
-      `SELECT id, task_id, source, kind, actor_id, actor_name, actor_login, actor_avatar_url, summary, body, metadata, created_at
-       FROM task_events WHERE id = ? AND project_id = ?`,
-    )
-    .bind(eventId, input.projectId)
-    .first<Record<string, unknown>>();
   const recipients = mentions
     .filter(
       (mention) =>
@@ -492,48 +489,35 @@ export async function postTaskComment(input: {
     )
     .map((mention) => ({ userId: mention.userId, name: targetLabel(mention) }));
   if (recipients.length)
-    await notifyTaskEvent({
-      projectId: input.projectId,
-      projectSlug: context.project_slug,
-      taskId: input.taskId,
-      taskRef: taskRef(context),
-      taskTitle: context.title,
-      kind: 'mention',
-      actorName,
-      recipients,
-      reasonLabel: null,
-      note: input.body,
-    });
-  return { event: event ? mapEventRow(event) : null, mentions };
-}
-
-function mapEventRow(row: Record<string, unknown>): TaskActivityEvent {
-  let metadata: Record<string, unknown> | null = null;
-  if (typeof row.metadata === 'string') {
-    try {
-      const parsed = JSON.parse(row.metadata) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
-        metadata = parsed as Record<string, unknown>;
-    } catch {
-      metadata = null;
-    }
-  }
-  return {
-    id: String(row.id),
-    taskId: String(row.task_id),
-    source: row.source as TaskActivityEvent['source'],
-    kind: String(row.kind),
-    actor: {
-      id: (row.actor_id as string | null) ?? null,
-      name: String(row.actor_name),
-      login: (row.actor_login as string | null) ?? null,
-      avatarUrl: (row.actor_avatar_url as string | null) ?? null,
-    },
-    summary: String(row.summary),
-    body: (row.body as string | null) ?? null,
-    metadata,
-    createdAt: Number(row.created_at),
-  };
+    statements.push(
+      prepareTaskEventNotification(
+        db,
+        eventId,
+        {
+          projectId: input.projectId,
+          projectSlug: context.project_slug,
+          taskId: input.taskId,
+          taskRef: taskRef(context),
+          taskTitle: context.title,
+          kind: 'mention',
+          actorName,
+          recipients,
+          reasonLabel: null,
+          note: input.body,
+        },
+        { availableAt: now },
+      ),
+    );
+  await db.batch(statements);
+  const event = await db
+    .prepare(
+      `SELECT ${TASK_EVENT_COLUMNS}
+       FROM task_events WHERE id = ? AND project_id = ?`,
+    )
+    .bind(eventId, input.projectId)
+    .first<TaskActivityRow>();
+  if (recipients.length) await dispatchTaskEventNotifications();
+  return { event: event ? mapTaskActivity(event) : null, mentions };
 }
 
 // --- Agent reading: thread, unread and cursors ------------------------------
@@ -603,9 +587,6 @@ export async function markTaskRead(
     .run();
 }
 
-const EVENT_COLUMNS =
-  'id, task_id, source, kind, actor_id, actor_name, actor_login, actor_avatar_url, summary, body, metadata, created_at';
-
 function clampLimit(value: number | undefined, fallback: number) {
   return Math.min(Math.max(Math.trunc(value ?? fallback) || fallback, 1), 50);
 }
@@ -636,7 +617,7 @@ export async function agentTaskThread(input: {
   const [recent, unread] = await Promise.all([
     db
       .prepare(
-        `SELECT ${EVENT_COLUMNS} FROM task_events
+        `SELECT ${TASK_EVENT_COLUMNS} FROM task_events
          WHERE project_id = ? AND task_id = ? AND kind IN (SELECT value FROM json_each(?))
            AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
          ORDER BY created_at DESC, id DESC LIMIT ?`,
@@ -651,10 +632,10 @@ export async function agentTaskThread(input: {
         input.threadCursor?.id ?? '',
         threadLimit + 1,
       )
-      .all<Record<string, unknown>>(),
+      .all<TaskActivityRow>(),
     db
       .prepare(
-        `SELECT ${EVENT_COLUMNS} FROM task_events
+        `SELECT ${TASK_EVENT_COLUMNS} FROM task_events
          WHERE project_id = ? AND task_id = ? AND kind IN (SELECT value FROM json_each(?))
            AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
            AND NOT (source = 'agent' AND actor_id = ?)
@@ -671,7 +652,7 @@ export async function agentTaskThread(input: {
         input.readerId,
         unreadLimit + 1,
       )
-      .all<Record<string, unknown>>(),
+      .all<TaskActivityRow>(),
   ]);
   const threadRows = recent.results.slice(0, threadLimit);
   const unreadRows = unread.results.slice(0, unreadLimit);
@@ -686,7 +667,7 @@ export async function agentTaskThread(input: {
   return {
     lastRead: cursor ? formatEventPosition(cursor) : null,
     lastReadAt: cursor?.createdAt ?? null,
-    thread: threadRows.map(mapEventRow).reverse(),
+    thread: threadRows.map(mapTaskActivity).reverse(),
     threadNextCursor:
       recent.results.length > threadLimit && oldestThread
         ? formatEventPosition({
@@ -694,7 +675,7 @@ export async function agentTaskThread(input: {
             id: String(oldestThread.id),
           })
         : null,
-    unread: unreadRows.map(mapEventRow),
+    unread: unreadRows.map(mapTaskActivity),
     unreadHasMore: unread.results.length > unreadLimit,
     unreadNextCursor:
       unread.results.length > unreadLimit && unreadEnd
