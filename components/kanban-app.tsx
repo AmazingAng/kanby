@@ -213,8 +213,8 @@ type GitHubActivity = {
 type GitHubAutomation = {
   issueTaskCreation: boolean;
   autoLinkPullRequests: boolean;
-  pullRequestOpenStatus: ColumnId | null;
-  completionStatus: ColumnId | null;
+  pullRequestOpenStatus: Exclude<ColumnId, 'shipped'> | null;
+  completionStatus: Exclude<ColumnId, 'shipped'> | 'submit' | null;
   showCiFailures: boolean;
 };
 

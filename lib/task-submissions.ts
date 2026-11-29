@@ -29,6 +29,7 @@ type SubmissionRow = {
   evidence_hash: string | null;
   submitted_at: number;
   submitter_name: string;
+  version_matches: number;
 };
 
 type ReviewTask = {
@@ -60,8 +61,16 @@ export const pendingSubmissionSql = `EXISTS (
   SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id AND s.status = 'pending'
 )`;
 
-const versionMatchesSql = `s.snapshot IS NULL OR s.snapshot = (
-  SELECT snapshot FROM task_delivery_inputs WHERE task_id = s.task_id
+const versionMatchesSql = `s.snapshot IS NULL OR (
+  s.snapshot = (SELECT snapshot FROM task_delivery_inputs WHERE task_id = s.task_id)
+  AND NOT EXISTS (
+    SELECT 1 FROM task_events e WHERE e.id = s.id AND e.source = 'github'
+      AND json_extract(e.metadata, '$.github.kind') = 'issue'
+      AND NOT EXISTS (SELECT 1 FROM github_task_links link
+        WHERE link.task_id = s.task_id AND link.project_id = s.project_id AND link.kind = 'issue'
+          AND link.repository_id = json_extract(e.metadata, '$.github.repositoryId')
+          AND link.item_number = json_extract(e.metadata, '$.github.number') AND link.state = 'closed')
+  )
 )`;
 
 const checklistCompleteSql = `NOT EXISTS (
@@ -88,7 +97,7 @@ function staleError() {
   return new TaskSubmissionError(
     409,
     'submission_stale',
-    '交付已变化，请让提交的 Agent 重新提交',
+    '交付已变化，请核对后重新提交',
   );
 }
 
@@ -98,7 +107,7 @@ function notFound() {
 
 function getSubmission(db: D1Database, projectId: string, taskId: string) {
   return db
-    .prepare(`SELECT s.*, COALESCE(a.name, u.name, 'Agent') AS submitter_name
+    .prepare(`SELECT s.*, COALESCE(a.name, u.name, 'Agent') AS submitter_name, (${versionMatchesSql}) AS version_matches
     FROM task_submissions s LEFT JOIN users u ON u.id = s.submitter_user_id
     LEFT JOIN agent_tokens a ON a.id = s.submitter_token_id
     WHERE s.project_id = ? AND s.task_id = ?`)
@@ -196,15 +205,70 @@ export function parseDeliveryEvidence(value: unknown): string[] | null {
   return [...evidence].sort();
 }
 
-export async function submitTaskForAcceptance(input: {
+type SubmissionInput = {
   projectId: string;
   taskId: string;
-  actor: CollabActor;
   acceptorId: string;
   note: string | null;
   evidence: string[];
   release: boolean;
-}) {
+};
+
+type GitHubSubmission = {
+  repositoryId: string;
+  kind: 'issue' | 'pull_request';
+  number: number;
+  occurredAt: number;
+  issueUpdatedAt?: number;
+  dedupeKey: string;
+};
+
+type SubmissionSource = {
+  source: 'agent' | 'github';
+  actor: Pick<
+    TaskActivityActor,
+    'actorId' | 'actorName' | 'actorAvatarUrl' | 'actorLogin'
+  >;
+  submitter: { userId: string; tokenId: string | null };
+  github?: GitHubSubmission;
+};
+
+export function submitTaskForAcceptance(
+  input: SubmissionInput & { actor: CollabActor },
+) {
+  return submitTask(input, {
+    source: 'agent',
+    actor: submissionActor(input.actor),
+    submitter: { userId: input.actor.userId, tokenId: input.actor.tokenId },
+  });
+}
+
+export async function submitGitHubTaskForAcceptance(
+  input: Omit<SubmissionInput, 'release'> &
+    Omit<SubmissionSource, 'source' | 'github'> & { github: GitHubSubmission },
+) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await submitTask(
+        { ...input, release: false },
+        {
+          source: 'github',
+          actor: input.actor,
+          submitter: input.submitter,
+          github: input.github,
+        },
+      );
+      return;
+    } catch (error) {
+      if (!(error instanceof TaskSubmissionError)) throw error;
+      if (error.code !== 'submission_conflict') return;
+      if (attempt === 1) throw error;
+    }
+  }
+}
+
+async function submitTask(input: SubmissionInput, source: SubmissionSource) {
+  const { actor, submitter, github } = source;
   const db = database();
   const { projectId, taskId } = input;
   const [task, previous, reviewer] = await Promise.all([
@@ -217,6 +281,7 @@ export async function submitTaskForAcceptance(input: {
       .first<{ name: string }>(),
   ]);
   if (!task) throw notFound();
+  if (github && previous?.status === 'pending') return { released: false };
   if (task.status === 'shipped')
     throw new TaskSubmissionError(
       409,
@@ -269,21 +334,49 @@ export async function submitTaskForAcceptance(input: {
   if (previous?.status === 'pending' && previous.snapshot === task.snapshot) {
     if (
       previous.evidence_hash === evidenceHash &&
-      previous.submitter_token_id === input.actor.tokenId
+      previous.submitter_token_id === submitter.tokenId
     )
       return { released: false };
   }
   if (
     previous?.status === 'pending' &&
-    (previous.submitter_user_id !== input.actor.userId ||
+    (previous.submitter_user_id !== submitter.userId ||
       (previous.submitter_token_id &&
-        previous.submitter_token_id !== input.actor.tokenId))
+        previous.submitter_token_id !== submitter.tokenId))
   )
     throw submissionPendingError();
 
   const submissionId = crypto.randomUUID();
   const now = Math.max(Date.now(), Number(task.updated_at) + 1);
-  const actor = submissionActor(input.actor);
+  const githubGuard = github
+    ? `AND tasks.owner_id = ?
+    AND (turn_reason IS NULL OR turn_reason <> 'awaiting_acceptance')
+    AND COALESCE(turn_since, 0) <= ?
+    AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.project_id = tasks.project_id AND e.dedupe_key = ?)
+    AND NOT EXISTS (SELECT 1 FROM task_events e
+      WHERE e.project_id = tasks.project_id AND e.task_id = tasks.id
+        AND e.kind IN ('turn.changed', 'turn.rejected', 'submission.changes_requested')
+        AND e.source IN ('user', 'agent') AND e.created_at >= ?)
+    AND NOT EXISTS (SELECT 1 FROM github_automation_settings a WHERE a.project_id = tasks.project_id
+      AND (a.completion_status IS NULL OR a.completion_status NOT IN ('submit', 'shipped')))
+    AND EXISTS (SELECT 1 FROM github_task_links l JOIN github_project_repositories selected
+      ON selected.project_id = l.project_id AND selected.repository_id = l.repository_id
+      WHERE l.task_id = tasks.id AND l.project_id = tasks.project_id AND l.repository_id = ?
+        AND l.kind = ? AND l.item_number = ? AND l.state = ?
+        AND (l.kind <> 'issue' OR l.issue_updated_at IS ?))
+    AND (? <> 'issue' OR NOT EXISTS (SELECT 1 FROM github_issue_publications p
+      WHERE p.task_id = tasks.id AND p.project_id = tasks.project_id
+        AND p.repository_id = ? AND p.issue_number = ? AND p.status = 'done'))
+    AND NOT EXISTS (SELECT 1 FROM github_delivery_repositories pilot
+      JOIN github_project_repositories selected ON selected.project_id = pilot.project_id AND selected.repository_id = pilot.repository_id
+      WHERE pilot.project_id = tasks.project_id AND EXISTS (SELECT 1 FROM github_task_links pl
+        WHERE pl.task_id = tasks.id AND pl.repository_id = pilot.repository_id AND pl.kind = 'pull_request')
+      AND (? = 'issue' OR NOT EXISTS (SELECT 1 FROM github_task_links pl
+        JOIN github_delivery_default_merges m ON m.repository_id = pl.repository_id AND m.item_number = pl.item_number
+        WHERE pl.task_id = tasks.id AND pl.repository_id = pilot.repository_id AND pl.kind = 'pull_request')))
+    AND NOT EXISTS (SELECT 1 FROM github_task_links l WHERE l.task_id = tasks.id
+      AND l.project_id = tasks.project_id AND l.kind = 'pull_request' AND l.state <> 'merged')`
+    : '';
   const write = db
     .prepare(`UPDATE tasks SET status = 'building',
       position = CASE WHEN status = 'building' THEN position ELSE (
@@ -295,9 +388,11 @@ export async function submitTaskForAcceptance(input: {
     WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ? AND status <> 'shipped'
       AND ? IS (SELECT s.id FROM task_submissions s WHERE s.task_id = tasks.id)
       AND ? = (SELECT snapshot FROM task_delivery_inputs WHERE task_id = tasks.id)
-      AND NOT EXISTS (SELECT 1 FROM task_agent_claims WHERE task_id = tasks.id AND token_id <> ? AND lease_expires_at > ?)
+      AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM task_agent_claims
+        WHERE task_id = tasks.id AND token_id <> ? AND lease_expires_at > ?))
       AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)
-      AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)`)
+      AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)
+      ${githubGuard}`)
     .bind(
       input.acceptorId,
       input.note,
@@ -309,10 +404,28 @@ export async function submitTaskForAcceptance(input: {
       task.updated_at,
       previous?.id ?? null,
       task.snapshot,
-      input.actor.tokenId,
+      github ? null : submitter.tokenId,
+      submitter.tokenId,
       Date.now(),
       input.acceptorId,
-      input.actor.userId,
+      submitter.userId,
+      ...(github
+        ? [
+            input.acceptorId,
+            github.occurredAt,
+            github.dedupeKey,
+            github.occurredAt,
+            github.repositoryId,
+            github.kind,
+            github.number,
+            github.kind === 'issue' ? 'closed' : 'merged',
+            github.issueUpdatedAt ?? null,
+            github.kind,
+            github.repositoryId,
+            github.number,
+            github.kind,
+          ]
+        : []),
     );
   const releaseStatement = db
     .prepare(`DELETE FROM task_agent_claims
@@ -320,7 +433,7 @@ export async function submitTaskForAcceptance(input: {
     .bind(
       taskId,
       projectId,
-      input.actor.tokenId,
+      submitter.tokenId,
       input.release ? 1 : 0,
       submissionId,
     );
@@ -332,7 +445,7 @@ export async function submitTaskForAcceptance(input: {
         id: submissionId,
         projectId,
         taskId,
-        source: 'agent',
+        source: source.source,
         ...actor,
         kind: 'submission.submitted',
         summary: `${actor.actorName} 提交给 ${reviewer.name} 验收`,
@@ -341,10 +454,20 @@ export async function submitTaskForAcceptance(input: {
           submissionId,
           acceptorId: input.acceptorId,
           pullRequests: snapshot.pullRequests,
-          evidence: evidence,
+          evidence,
           evidenceHash,
           previousSubmissionId: previous?.id ?? null,
+          ...(github
+            ? {
+                github: {
+                  repositoryId: github.repositoryId,
+                  kind: github.kind,
+                  number: github.number,
+                },
+              }
+            : {}),
         },
+        dedupeKey: github?.dedupeKey,
         createdAt: now,
       },
       { onlyIfPreviousStatementChanged: true },
@@ -361,8 +484,8 @@ export async function submitTaskForAcceptance(input: {
         taskId,
         projectId,
         submissionId,
-        input.actor.userId,
-        input.actor.tokenId,
+        submitter.userId,
+        submitter.tokenId,
         input.acceptorId,
         task.snapshot,
         JSON.stringify(evidence),
@@ -376,17 +499,21 @@ export async function submitTaskForAcceptance(input: {
         `UPDATE projects SET updated_at = ? WHERE id = ? AND ${eventExistsSql}`,
       )
       .bind(now, projectId, submissionId),
-    db
-      .prepare(`UPDATE task_mentions SET resolved_at = ? WHERE project_id = ? AND task_id = ? AND target_user_id = ?
+    ...(github
+      ? []
+      : [
+          db
+            .prepare(`UPDATE task_mentions SET resolved_at = ? WHERE project_id = ? AND task_id = ? AND target_user_id = ?
       AND (target_token_id IS NULL OR target_token_id = ?) AND resolved_at IS NULL AND ${eventExistsSql}`)
-      .bind(
-        now,
-        projectId,
-        taskId,
-        input.actor.userId,
-        input.actor.tokenId,
-        submissionId,
-      ),
+            .bind(
+              now,
+              projectId,
+              taskId,
+              submitter.userId,
+              submitter.tokenId,
+              submissionId,
+            ),
+        ]),
     enqueue(
       db,
       submissionId,
@@ -402,13 +529,22 @@ export async function submitTaskForAcceptance(input: {
     ),
   ]);
   if (!result?.meta.changes) {
+    if (github) {
+      const currentTask = await getReviewTask(db, projectId, taskId);
+      if (
+        !currentTask ||
+        (currentTask.updated_at === task.updated_at &&
+          currentTask.snapshot === task.snapshot)
+      )
+        return { released: false };
+    }
     const current = await getSubmission(db, projectId, taskId);
     if (
       current?.status === 'pending' &&
       current.snapshot === task.snapshot &&
       current.evidence_hash === evidenceHash &&
       current.acceptor_user_id === input.acceptorId &&
-      current.submitter_token_id === input.actor.tokenId
+      current.submitter_token_id === submitter.tokenId
     )
       return { released: false };
     throw conflict();
@@ -500,7 +636,10 @@ export async function prepareTaskReview(
   const task = await getReviewTask(db, projectId, taskId);
   if (!task) throw notFound();
   if (decision === 'approve') {
-    if (submission.snapshot !== null && task.snapshot !== submission.snapshot)
+    if (
+      !submission.version_matches ||
+      (submission.snapshot !== null && task.snapshot !== submission.snapshot)
+    )
       throw staleError();
     const incomplete = await db
       .prepare(

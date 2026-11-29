@@ -14,6 +14,7 @@ import {
   getGitHubAppConfig,
   listPullRequestCommitMessages,
 } from '@/lib/github';
+import { applyGitHubCompletion } from '@/lib/github-completion';
 import { applyGitHubDeliverySignal } from '@/lib/github-delivery';
 import {
   reconcileOpenedGitHubIssue,
@@ -129,6 +130,11 @@ export async function processGitHubWebhook(
                 item.merged === true)
             ? ('completed' as const)
             : undefined;
+      const issueUpdatedAt =
+        kind === 'issue'
+          ? Date.parse(text(item.updated_at) || text(item.closed_at)) ||
+            undefined
+          : undefined;
       await updateLinkedTasksFromGitHub({
         projectIds: projects,
         repositoryId,
@@ -144,20 +150,38 @@ export async function processGitHubWebhook(
             ? text(object(item.head).sha) || undefined
             : undefined,
         headUpdatedAt: Date.parse(text(item.updated_at)) || undefined,
+        issueUpdatedAt,
         activity: { deliveryId, action, actorLogin, actorAvatarUrl, summary },
       });
-      if (kind === 'pull_request' && !onlyProjectId) {
-        const merged = action === 'closed' && item.merged === true;
-        const reviewer = number(object(payload.requested_reviewer).id);
-        const eventAt = Date.parse(
-          text(merged ? item.merged_at : item.updated_at),
+      if (automationTrigger === 'completed' && !onlyProjectId) {
+        const author =
+          kind === 'pull_request' ? number(object(item.user).id) : 0;
+        const occurredAt = Date.parse(
+          text(kind === 'pull_request' ? item.merged_at : item.closed_at),
         );
-        const base = text(object(item.base).ref);
-        if (
-          Number.isFinite(eventAt) &&
-          eventAt > 0 &&
-          ((merged && base) || (action === 'review_requested' && reviewer))
-        ) {
+        await applyGitHubCompletion({
+          repositoryId,
+          projectIds: projects,
+          kind,
+          number: itemNumber,
+          url: targetUrl,
+          occurredAt: occurredAt > 0 ? occurredAt : undefined,
+          issueUpdatedAt,
+          base: text(object(item.base).ref) || undefined,
+          authorId: author ? String(author) : undefined,
+          actorLogin,
+          actorAvatarUrl,
+        });
+      }
+
+      if (
+        kind === 'pull_request' &&
+        action === 'review_requested' &&
+        !onlyProjectId
+      ) {
+        const reviewer = number(object(payload.requested_reviewer).id);
+        const eventAt = Date.parse(text(item.updated_at));
+        if (eventAt > 0 && reviewer) {
           await applyGitHubDeliverySignal({
             repositoryId,
             projectIds: projects,
@@ -167,9 +191,7 @@ export async function processGitHubWebhook(
             eventAt,
             actorLogin,
             actorAvatarUrl,
-            signal: merged
-              ? { kind: 'merge', base }
-              : { kind: 'review', userId: String(reviewer) },
+            signal: { kind: 'review', userId: String(reviewer) },
           });
         }
       }

@@ -53,6 +53,7 @@ export type GitHubLinkedItem = {
   merged: boolean;
   headSha?: string;
   headUpdatedAt?: number;
+  issueUpdatedAt?: number;
 };
 
 const encoder = new TextEncoder();
@@ -443,6 +444,7 @@ export async function getGitHubLinkedItem(
     state: string;
     html_url: string;
     pull_request?: object;
+    updated_at?: string;
   }>(`/repos/${fullName}/issues/${number}`, token);
   if (item.pull_request) throw new Error('Expected a GitHub Issue');
   return {
@@ -453,6 +455,7 @@ export async function getGitHubLinkedItem(
     url: item.html_url,
     branch: null,
     merged: false,
+    issueUpdatedAt: Date.parse(item.updated_at ?? '') || undefined,
   };
 }
 

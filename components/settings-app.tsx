@@ -75,8 +75,8 @@ type GitHubActivity = {
 type GitHubAutomation = {
   issueTaskCreation: boolean;
   autoLinkPullRequests: boolean;
-  pullRequestOpenStatus: 'ideas' | 'building' | 'shipped' | null;
-  completionStatus: 'ideas' | 'building' | 'shipped' | null;
+  pullRequestOpenStatus: 'ideas' | 'building' | null;
+  completionStatus: 'ideas' | 'building' | 'submit' | null;
   showCiFailures: boolean;
 };
 
@@ -1197,12 +1197,11 @@ export function SettingsApp() {
                                 <option value="off">只记录</option>
                                 <option value="ideas">待开始</option>
                                 <option value="building">进行中</option>
-                                <option value="shipped">已完成</option>
                               </select>
                             </label>
                             <label
                               htmlFor="github-rule-completion"
-                              aria-label="PR 合并或 Issue 关闭后的任务状态"
+                              aria-label="PR 合并或 Issue 关闭后的操作"
                               className="flex items-center justify-between gap-4 py-3.5"
                             >
                               <span>
@@ -1210,7 +1209,7 @@ export function SettingsApp() {
                                   PR 合并 / Issue 关闭后
                                 </span>
                                 <span className="mt-0.5 block text-xs text-ink-faint">
-                                  未合并的关闭 PR 不触发
+                                  提交验收后，负责人通过时才计入完成量
                                 </span>
                               </span>
                               <select
@@ -1237,7 +1236,7 @@ export function SettingsApp() {
                                 <option value="off">只记录</option>
                                 <option value="ideas">待开始</option>
                                 <option value="building">进行中</option>
-                                <option value="shipped">已完成</option>
+                                <option value="submit">提交验收</option>
                               </select>
                             </label>
                             <label

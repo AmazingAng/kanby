@@ -279,6 +279,7 @@ export const githubTaskLinks = sqliteTable(
     ciStatus: text('ci_status'),
     headSha: text('head_sha'),
     headUpdatedAt: integer('head_updated_at'),
+    issueUpdatedAt: integer('issue_updated_at'),
     updatedAt: integer('updated_at').notNull(),
   },
   (table) => [
@@ -445,7 +446,7 @@ export const githubAutomationSettings = sqliteTable(
       .notNull()
       .default(1),
     pullRequestOpenStatus: text('pull_request_open_status').default('building'),
-    completionStatus: text('completion_status').default('shipped'),
+    completionStatus: text('completion_status').default('submit'),
     showCiFailures: integer('show_ci_failures').notNull().default(1),
     updatedBy: text('updated_by').notNull(),
     updatedAt: integer('updated_at').notNull(),
@@ -948,7 +949,7 @@ export const createGitHubAutomationSettingsTableSql = `
     issue_task_creation INTEGER NOT NULL DEFAULT 1,
     auto_link_pull_requests INTEGER NOT NULL DEFAULT 1,
     pull_request_open_status TEXT DEFAULT 'building',
-    completion_status TEXT DEFAULT 'shipped',
+    completion_status TEXT DEFAULT 'submit',
     show_ci_failures INTEGER NOT NULL DEFAULT 1,
     updated_by TEXT NOT NULL,
     updated_at INTEGER NOT NULL

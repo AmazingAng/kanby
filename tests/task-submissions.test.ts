@@ -320,7 +320,6 @@ describe('agent submission and human acceptance', () => {
         url: 'https://github.com/a/b/pull/42',
         headSha,
         headUpdatedAt,
-        targetStatus: 'shipped',
       });
     await update('b'.repeat(40), 200);
     await update('a'.repeat(40), 100);

@@ -1171,6 +1171,8 @@ describe('mini board and scoped detail regressions', () => {
     const prepare = db.prepare.bind(db);
     const spy = vi.spyOn(db, 'prepare').mockImplementation((query) => {
       const statement = prepare(query);
+      // The initial task row also projects submission evidence via correlated SQL.
+      if (query.startsWith('SELECT t.id, t.task_number')) return statement;
       const table =
         /FROM (task_agent_claims|task_attachments|task_acceptance_items|task_assignees|github_task_links)\b/.exec(
           query,
