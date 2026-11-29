@@ -23,6 +23,12 @@ import {
   type StoredArchiveReason,
 } from '@/lib/task-archive';
 
+import {
+  CriterionVerificationError,
+  type CriterionVerifier,
+  type CriterionConfiguration,
+} from '@/lib/acceptance-verification';
+
 export type ColumnId = 'ideas' | 'building' | 'shipped';
 export type TaskTag = '产品' | '设计' | '代码' | '增长';
 export type ProjectRole = 'owner' | 'member';
@@ -68,6 +74,10 @@ export type TaskAcceptanceCriterionRecord = {
   id: string;
   body: string;
   completed: boolean;
+  verifier?: CriterionVerifier;
+  workflow?: string;
+  evidence?: string;
+  verifiedBy?: string;
   position: number;
   createdAt: number;
   updatedAt: number;
@@ -160,6 +170,10 @@ type TaskAcceptanceCriterionRow = {
   task_id: string;
   body: string;
   completed: number;
+  verifier: CriterionVerifier | null;
+  workflow: string | null;
+  evidence: string | null;
+  verified_by: string | null;
   position: number;
   created_at: number;
   updated_at: number;
@@ -240,6 +254,10 @@ function mapAcceptanceCriterion(
     id: row.id,
     body: row.body,
     completed: Boolean(row.completed),
+    ...(row.verifier ? { verifier: row.verifier } : {}),
+    ...(row.workflow ? { workflow: row.workflow } : {}),
+    ...(row.evidence ? { evidence: row.evidence } : {}),
+    ...(row.verified_by ? { verifiedBy: row.verified_by } : {}),
     position: Number(row.position),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -664,7 +682,7 @@ export async function listTasks(
       .all<TaskAttachmentRow>(),
     db
       .prepare(
-        'SELECT id, task_id, body, completed, position, created_at, updated_at FROM task_acceptance_items WHERE project_id = ? ORDER BY task_id, position, created_at, id',
+        'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE project_id = ? ORDER BY task_id, position, created_at, id',
       )
       .bind(projectId)
       .all<TaskAcceptanceCriterionRow>(),
@@ -976,7 +994,7 @@ async function acceptanceResult(projectId: string, taskId: string) {
       .first<{ updated_at: number }>(),
     db
       .prepare(
-        'SELECT id, task_id, body, completed, position, created_at, updated_at FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
+        'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
       )
       .bind(taskId, projectId)
       .all<TaskAcceptanceCriterionRow>(),
@@ -1017,15 +1035,39 @@ async function diagnoseAcceptanceConflict(
   throw new TaskRevisionConflictError(Number(task.updated_at));
 }
 
+async function pendingCriterionReview(
+  db: D1Database,
+  projectId: string,
+  taskId: string,
+) {
+  return db
+    .prepare(
+      "SELECT acceptor_user_id FROM task_submissions WHERE project_id = ? AND task_id = ? AND status = 'pending'",
+    )
+    .bind(projectId, taskId)
+    .first<{ acceptor_user_id: string }>();
+}
+
+function criterionContractLocked() {
+  return new CriterionVerificationError(
+    409,
+    'acceptance_contract_locked',
+    '请先退回验收，再修改验收条件',
+  );
+}
+
 export async function createAcceptanceCriterion(
   projectId: string,
   taskId: string,
   body: string,
   expectedTaskUpdatedAt: number,
   actor: TaskActivityActor,
+  configuration?: CriterionConfiguration,
 ) {
   await ensureSchema();
   const db = database();
+  if (configuration && (await pendingCriterionReview(db, projectId, taskId)))
+    throw criterionContractLocked();
   const id = crypto.randomUUID();
   const now = Math.max(Date.now(), expectedTaskUpdatedAt + 1);
   const position = await db
@@ -1039,8 +1081,8 @@ export async function createAcceptanceCriterion(
     db
       .prepare(
         `INSERT INTO task_acceptance_items
-         (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at)
-         SELECT ?, ?, ?, ?, 0, ?, ?, ?, ?
+         (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at, verifier, workflow)
+         SELECT ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?
          WHERE EXISTS (
            SELECT 1 FROM tasks
            WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ?
@@ -1057,6 +1099,8 @@ export async function createAcceptanceCriterion(
         actor.actorId,
         now,
         now,
+        configuration?.verifier ?? null,
+        configuration?.workflow ?? null,
         taskId,
         projectId,
         expectedTaskUpdatedAt,
@@ -1130,6 +1174,8 @@ export async function updateAcceptanceCriterion(
     id: string;
     body?: string;
     completed?: boolean;
+    configuration?: CriterionConfiguration;
+    evidence?: string;
     expectedUpdatedAt: number;
     expectedTaskUpdatedAt: number;
   },
@@ -1139,10 +1185,20 @@ export async function updateAcceptanceCriterion(
   const db = database();
   const current = await db
     .prepare(
-      'SELECT body, completed FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
+      'SELECT body, completed, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
     )
     .bind(input.id, taskId, projectId)
-    .first<{ body: string; completed: number }>();
+    .first<
+      Pick<
+        TaskAcceptanceCriterionRow,
+        | 'body'
+        | 'completed'
+        | 'verifier'
+        | 'workflow'
+        | 'evidence'
+        | 'verified_by'
+      >
+    >();
   if (!current) return null;
   const now = Math.max(
     Date.now(),
@@ -1150,13 +1206,85 @@ export async function updateAcceptanceCriterion(
     input.expectedTaskUpdatedAt + 1,
   );
   const nextBody = input.body ?? current.body;
-  const nextCompleted = input.completed ?? Boolean(current.completed);
+  const verifier = input.configuration?.verifier ?? current.verifier;
+  const workflow = input.configuration
+    ? (input.configuration.workflow ?? null)
+    : current.workflow;
+  const contractChanged =
+    nextBody !== current.body ||
+    verifier !== current.verifier ||
+    workflow !== current.workflow;
+  const pending =
+    verifier || current.verifier
+      ? await pendingCriterionReview(db, projectId, taskId)
+      : null;
+  if (pending && contractChanged) throw criterionContractLocked();
+  const checking =
+    input.completed !== undefined || input.evidence !== undefined;
+  if (checking && verifier) {
+    const source = actor.source ?? 'user';
+    if (
+      verifier === 'ci' ||
+      (verifier === 'human' ? source !== 'user' : source !== 'agent')
+    )
+      throw new CriterionVerificationError(
+        403,
+        'wrong_criterion_verifier',
+        '该验收项需要指定的验证人',
+      );
+    if (
+      verifier === 'human' &&
+      pending &&
+      pending.acceptor_user_id !== actor.actorId &&
+      (await getProjectRole(projectId, actor.actorId)) !== 'owner'
+    )
+      throw new CriterionVerificationError(
+        403,
+        'requires_designated_acceptor',
+        '请由指定验收人或项目负责人处理',
+      );
+    if (
+      input.evidence !== undefined &&
+      input.completed !== true &&
+      (contractChanged || !current.completed)
+    )
+      throw new CriterionVerificationError(
+        400,
+        'criterion_check_required',
+        '记录证据时请同时通过此验收项',
+      );
+    if (
+      (input.completed === true || Boolean(current.completed)) &&
+      input.completed !== false &&
+      !(input.evidence ?? (!contractChanged && current.evidence))
+    )
+      throw new CriterionVerificationError(
+        400,
+        'criterion_evidence_required',
+        '请填写此验收项的验证证据',
+      );
+  }
+  const nextCompleted =
+    input.completed ??
+    (!contractChanged || !verifier ? Boolean(current.completed) : false);
+  const evidence = nextCompleted
+    ? (input.evidence ?? (contractChanged ? null : current.evidence))
+    : null;
+  const verifiedBy =
+    nextCompleted && verifier
+      ? checking
+        ? actor.actorId
+        : current.verified_by
+      : null;
   const completionChanged = Boolean(current.completed) !== nextCompleted;
   const { prepareTaskActivityStatement } = await import('@/lib/task-activity');
   const results = await db.batch([
     db
       .prepare(
-        `UPDATE task_acceptance_items SET body = ?, completed = ?, updated_at = ?
+        `UPDATE task_acceptance_items SET body = ?, completed = ?, updated_at = ?, verifier = ?, workflow = ?, evidence = ?, verified_by = ?,
+         ci_head_sha = CASE WHEN ? THEN NULL ELSE ci_head_sha END,
+         ci_repository_id = CASE WHEN ? THEN NULL ELSE ci_repository_id END,
+         ci_updated_at = CASE WHEN ? THEN NULL ELSE ci_updated_at END
          WHERE id = ? AND task_id = ? AND project_id = ? AND updated_at = ?
            AND EXISTS (
              SELECT 1 FROM tasks
@@ -1167,6 +1295,13 @@ export async function updateAcceptanceCriterion(
         nextBody,
         nextCompleted ? 1 : 0,
         now,
+        verifier,
+        workflow,
+        evidence,
+        verifiedBy,
+        Number(contractChanged),
+        Number(contractChanged),
+        Number(contractChanged),
         input.id,
         taskId,
         projectId,
@@ -1217,6 +1352,9 @@ export async function updateAcceptanceCriterion(
           ? `${actor.actorName}${nextCompleted ? '完成' : '重新打开'}了验收条件`
           : `${actor.actorName} 修改了验收条件`,
         body: nextBody,
+        ...(verifier
+          ? { metadata: { criterionId: input.id, verifier, evidence } }
+          : {}),
         createdAt: now,
       },
       { onlyIfTaskUpdatedAt: now },
@@ -1241,11 +1379,13 @@ export async function deleteAcceptanceCriterion(
   const db = database();
   const current = await db
     .prepare(
-      'SELECT body FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
+      'SELECT body, verifier FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
     )
     .bind(input.id, taskId, projectId)
-    .first<{ body: string }>();
+    .first<Pick<TaskAcceptanceCriterionRow, 'body' | 'verifier'>>();
   if (!current) return null;
+  if (current.verifier && (await pendingCriterionReview(db, projectId, taskId)))
+    throw criterionContractLocked();
   const now = Math.max(
     Date.now(),
     input.expectedUpdatedAt + 1,
@@ -1807,7 +1947,7 @@ async function hydrateTask(
         .all<TaskAttachmentRow>(),
       db
         .prepare(
-          'SELECT id, task_id, body, completed, position, created_at, updated_at FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
+          'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
         )
         .bind(task.id, projectId)
         .all<TaskAcceptanceCriterionRow>(),

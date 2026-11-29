@@ -13,6 +13,12 @@ import {
   type StoredArchiveReason,
 } from '@/lib/task-archive';
 import { KanbyIcon } from '@/components/kanby-icon';
+import {
+  criterionConfiguration,
+  criterionVerifiers,
+  criterionVerifierLabels,
+  type CriterionVerifier,
+} from '@/lib/acceptance-verification';
 import type { TaskSubmission } from '@/lib/task-submissions';
 import { GitHubIssueApproval } from '@/components/github-issue-approval';
 import {
@@ -196,6 +202,9 @@ type TaskAcceptanceCriterion = {
   id: string;
   body: string;
   completed: boolean;
+  verifier?: CriterionVerifier;
+  workflow?: string;
+  evidence?: string;
   position: number;
   createdAt: number;
   updatedAt: number;
@@ -1208,6 +1217,12 @@ export function KanbanApp({
   const [splitTitles, setSplitTitles] = useState('');
   const [taskSplitting, setTaskSplitting] = useState(false);
   const [subtaskStatusSaving, setSubtaskStatusSaving] = useState('');
+  const [criterionVerifier, setCriterionVerifier] =
+    useState<CriterionVerifier>('human');
+  const [criterionWorkflow, setCriterionWorkflow] = useState('');
+  const [criterionProof, setCriterionProof] = useState<Record<string, string>>(
+    {},
+  );
   const [acceptanceDraft, setAcceptanceDraft] = useState('');
   const [acceptanceSaving, setAcceptanceSaving] = useState('');
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(
@@ -1866,6 +1881,9 @@ export function KanbanApp({
     setGithubLinkUrl('');
     setSplitTitles('');
     setAcceptanceDraft('');
+    setCriterionVerifier('human');
+    setCriterionWorkflow('');
+    setCriterionProof({});
     setNoteEditing(false);
     setDuePickerOpen(false);
     if (isDemo) {
@@ -1960,6 +1978,14 @@ export function KanbanApp({
   async function addAcceptanceCriterion() {
     const body = acceptanceDraft.trim();
     if (!taskDraft || !body || acceptanceSaving) return;
+    const configuration = criterionConfiguration(
+      criterionVerifier,
+      criterionVerifier === 'ci' ? criterionWorkflow.trim() : undefined,
+    );
+    if (!configuration) {
+      setSyncError('GitHub CI 验收需要数字 Workflow ID。');
+      return;
+    }
     if (body.length > 240) {
       setSyncError('单条验收条件不能超过 240 个字符。');
       return;
@@ -1980,6 +2006,7 @@ export function KanbanApp({
           id: `acceptance-${crypto.randomUUID()}`,
           body,
           completed: false,
+          ...configuration,
           position: editedTask?.acceptanceCriteria?.length ?? 0,
           createdAt: now,
           updatedAt: now,
@@ -1997,6 +2024,7 @@ export function KanbanApp({
             projectId: activeProjectId,
             taskId: taskDraft.id,
             body,
+            ...configuration,
             taskUpdatedAt,
           }),
         });
@@ -2025,7 +2053,7 @@ export function KanbanApp({
 
   async function updateAcceptanceItem(
     item: TaskAcceptanceCriterion,
-    changes: { body?: string; completed?: boolean },
+    changes: { body?: string; completed?: boolean; evidence?: string },
   ) {
     if (!taskDraft || acceptanceSaving) return;
     const body = changes.body?.trim();
@@ -2072,6 +2100,9 @@ export function KanbanApp({
             ...(body !== undefined ? { body } : {}),
             ...(changes.completed !== undefined
               ? { completed: changes.completed }
+              : {}),
+            ...(changes.evidence !== undefined
+              ? { evidence: changes.evidence }
               : {}),
             updatedAt: item.updatedAt,
             taskUpdatedAt,
@@ -4230,117 +4261,220 @@ export function KanbanApp({
                   ) : (
                     <div className="space-y-1.5">
                       {editedTask?.acceptanceCriteria?.map((item) => (
-                        <div
-                          key={item.id}
-                          className={cn(
-                            'group flex items-center gap-2 rounded-xl border border-transparent bg-card px-3 py-2 transition-colors focus-within:border-ink/15',
-                            item.completed && 'bg-acid/10',
-                          )}
-                        >
-                          <Checkbox
-                            checked={item.completed}
-                            disabled={Boolean(acceptanceSaving)}
-                            onCheckedChange={(checked) =>
-                              void updateAcceptanceItem(item, {
-                                completed: checked,
-                              })
-                            }
-                            className="size-5 rounded-md data-checked:border-acid data-checked:bg-acid data-checked:text-ink"
-                            aria-label={
-                              item.completed
-                                ? `取消完成：${item.body}`
-                                : `完成：${item.body}`
-                            }
-                          />
-                          <Input
-                            key={`${item.id}:${item.updatedAt}`}
-                            defaultValue={item.body}
-                            disabled={acceptanceSaving === item.id}
-                            maxLength={240}
-                            onBlur={(event) => {
-                              const body = event.currentTarget.value.trim();
-                              if (!body) {
-                                event.currentTarget.value = item.body;
-                                return;
-                              }
-                              void updateAcceptanceItem(item, { body });
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault();
-                                event.currentTarget.blur();
-                              }
-                              if (event.key === 'Escape') {
-                                event.currentTarget.value = item.body;
-                                event.currentTarget.blur();
-                              }
-                            }}
+                        <div key={item.id} className="rounded-xl bg-card">
+                          <div
                             className={cn(
-                              'h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0',
-                              item.completed &&
-                                'text-ink-faint line-through decoration-ink/30',
+                              'group flex items-center gap-2 rounded-xl border border-transparent bg-card px-3 py-2 transition-colors focus-within:border-ink/15',
+                              item.completed && 'bg-acid/10',
                             )}
-                            aria-label="验收条件"
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            disabled={Boolean(acceptanceSaving)}
-                            onClick={() => void removeAcceptanceItem(item)}
-                            className="shrink-0 rounded-full text-ink-faint opacity-60 hover:text-[#9d3026] group-hover:opacity-100"
-                            aria-label={`删除验收条件：${item.body}`}
                           >
-                            {acceptanceSaving === item.id ? (
-                              <LoaderCircle className="animate-spin" />
-                            ) : (
-                              <Trash2 />
-                            )}
-                          </Button>
+                            <Checkbox
+                              checked={item.completed}
+                              disabled={
+                                Boolean(acceptanceSaving) ||
+                                item.verifier === 'agent' ||
+                                item.verifier === 'ci' ||
+                                (item.verifier === 'human' &&
+                                  !item.completed &&
+                                  !(criterionProof[item.id] ?? '').trim()) ||
+                                (item.verifier === 'human' &&
+                                  Boolean(editedTask.submission) &&
+                                  auth?.user?.id !==
+                                    editedTask.submission?.acceptorId &&
+                                  activeProject?.role !== 'owner')
+                              }
+                              onCheckedChange={(checked) =>
+                                void updateAcceptanceItem(item, {
+                                  completed: checked,
+                                  ...(checked && item.verifier === 'human'
+                                    ? {
+                                        evidence:
+                                          criterionProof[item.id]?.trim(),
+                                      }
+                                    : {}),
+                                })
+                              }
+                              className="size-5 rounded-md data-checked:border-acid data-checked:bg-acid data-checked:text-ink"
+                              aria-label={
+                                item.completed
+                                  ? `取消完成：${item.body}`
+                                  : `完成：${item.body}`
+                              }
+                            />
+                            <Input
+                              key={`${item.id}:${item.updatedAt}`}
+                              defaultValue={item.body}
+                              disabled={
+                                acceptanceSaving === item.id ||
+                                Boolean(item.verifier && editedTask.submission)
+                              }
+                              maxLength={240}
+                              onBlur={(event) => {
+                                const body = event.currentTarget.value.trim();
+                                if (!body) {
+                                  event.currentTarget.value = item.body;
+                                  return;
+                                }
+                                void updateAcceptanceItem(item, { body });
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') {
+                                  event.preventDefault();
+                                  event.currentTarget.blur();
+                                }
+                                if (event.key === 'Escape') {
+                                  event.currentTarget.value = item.body;
+                                  event.currentTarget.blur();
+                                }
+                              }}
+                              className={cn(
+                                'h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0',
+                                item.completed &&
+                                  'text-ink-faint line-through decoration-ink/30',
+                              )}
+                              aria-label="验收条件"
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              disabled={
+                                Boolean(acceptanceSaving) ||
+                                Boolean(item.verifier && editedTask.submission)
+                              }
+                              onClick={() => void removeAcceptanceItem(item)}
+                              className="shrink-0 rounded-full text-ink-faint opacity-60 hover:text-[#9d3026] group-hover:opacity-100"
+                              aria-label={`删除验收条件：${item.body}`}
+                            >
+                              {acceptanceSaving === item.id ? (
+                                <LoaderCircle className="animate-spin" />
+                              ) : (
+                                <Trash2 />
+                              )}
+                            </Button>
+                          </div>
+                          {item.verifier && (
+                            <div className="flex flex-wrap items-center gap-2 px-3 pb-2 text-[11px] text-ink-subtle">
+                              <span className="rounded-full bg-ink/5 px-2 py-0.5">
+                                {criterionVerifierLabels[item.verifier]}
+                              </span>
+                              {item.workflow && (
+                                <span>Workflow {item.workflow}</span>
+                              )}
+                              {item.evidence &&
+                                (/^https?:\/\/[^\s]+$/i.test(item.evidence) ? (
+                                  <a
+                                    href={item.evidence}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="break-all underline"
+                                  >
+                                    查看证据
+                                  </a>
+                                ) : (
+                                  <span className="break-all">
+                                    {item.evidence}
+                                  </span>
+                                ))}
+                              {item.verifier === 'human' &&
+                                !item.completed &&
+                                (!editedTask.submission ||
+                                  auth?.user?.id ===
+                                    editedTask.submission.acceptorId ||
+                                  activeProject?.role === 'owner') && (
+                                  <Input
+                                    className="h-7 w-full sm:w-48"
+                                    maxLength={1000}
+                                    placeholder="验证结果或链接"
+                                    aria-label={`验证证据：${item.body}`}
+                                    value={criterionProof[item.id] ?? ''}
+                                    onChange={(event) =>
+                                      setCriterionProof((current) => ({
+                                        ...current,
+                                        [item.id]: event.target.value,
+                                      }))
+                                    }
+                                  />
+                                )}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
                   )}
-                  <div className="flex gap-2 border-t border-ink/10 pt-3">
-                    <Input
-                      value={acceptanceDraft}
-                      onChange={(event) =>
-                        setAcceptanceDraft(event.target.value)
-                      }
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault();
-                          void addAcceptanceCriterion();
+                  {!editedTask?.submission && (
+                    <div className="flex flex-wrap items-center gap-2 border-t border-ink/10 pt-3">
+                      <select
+                        className="h-10 rounded-xl border border-ink/15 bg-card px-2 text-xs"
+                        aria-label="验收验证人"
+                        value={criterionVerifier}
+                        onChange={(event) =>
+                          setCriterionVerifier(
+                            event.target.value as CriterionVerifier,
+                          )
                         }
-                      }}
-                      disabled={
-                        Boolean(acceptanceSaving) ||
-                        (editedTask?.acceptanceCriteria?.length ?? 0) >= 20
-                      }
-                      maxLength={240}
-                      placeholder="例如：移动端可完成整个流程"
-                      className="h-10 rounded-xl border-ink/15 bg-card px-3 text-xs focus-visible:ring-0"
-                      aria-label="新增验收条件"
-                    />
-                    <Button
-                      type="button"
-                      size="icon"
-                      disabled={
-                        !acceptanceDraft.trim() ||
-                        Boolean(acceptanceSaving) ||
-                        (editedTask?.acceptanceCriteria?.length ?? 0) >= 20
-                      }
-                      onClick={() => void addAcceptanceCriterion()}
-                      className="size-10 shrink-0 rounded-xl bg-ink text-background"
-                      aria-label="添加验收条件"
-                    >
-                      {acceptanceSaving === 'new' ? (
-                        <LoaderCircle className="animate-spin" />
-                      ) : (
-                        <Plus />
+                      >
+                        {criterionVerifiers.map((value) => (
+                          <option key={value} value={value}>
+                            {criterionVerifierLabels[value]}
+                          </option>
+                        ))}
+                      </select>
+                      {criterionVerifier === 'ci' && (
+                        <Input
+                          className="h-10 w-32 text-xs"
+                          inputMode="numeric"
+                          maxLength={16}
+                          placeholder="Workflow ID"
+                          aria-label="GitHub Workflow ID"
+                          value={criterionWorkflow}
+                          onChange={(event) =>
+                            setCriterionWorkflow(event.target.value)
+                          }
+                        />
                       )}
-                    </Button>
-                  </div>
+                      <Input
+                        value={acceptanceDraft}
+                        onChange={(event) =>
+                          setAcceptanceDraft(event.target.value)
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            void addAcceptanceCriterion();
+                          }
+                        }}
+                        disabled={
+                          Boolean(acceptanceSaving) ||
+                          (editedTask?.acceptanceCriteria?.length ?? 0) >= 20
+                        }
+                        maxLength={240}
+                        placeholder="例如：移动端可完成整个流程"
+                        className="h-10 min-w-36 flex-1 rounded-xl border-ink/15 bg-card px-3 text-xs focus-visible:ring-0"
+                        aria-label="新增验收条件"
+                      />
+                      <Button
+                        type="button"
+                        size="icon"
+                        disabled={
+                          !acceptanceDraft.trim() ||
+                          (criterionVerifier === 'ci' &&
+                            !criterionWorkflow.trim()) ||
+                          Boolean(acceptanceSaving) ||
+                          (editedTask?.acceptanceCriteria?.length ?? 0) >= 20
+                        }
+                        onClick={() => void addAcceptanceCriterion()}
+                        className="size-10 shrink-0 rounded-xl bg-ink text-background"
+                        aria-label="添加验收条件"
+                      >
+                        {acceptanceSaving === 'new' ? (
+                          <LoaderCircle className="animate-spin" />
+                        ) : (
+                          <Plus />
+                        )}
+                      </Button>
+                    </div>
+                  )}
                 </section>
                 {editedTask?.parent ? (
                   <section className="rounded-2xl border border-child-border bg-child-surface p-4">

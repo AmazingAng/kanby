@@ -91,7 +91,7 @@
           <view class="section-header"><view class="section-label">验收清单</view><text class="section-count">{{task.completedCount}} / {{task.totalCount}}</text></view>
           <view wx:if="{{!task.totalCount}}" class="muted">暂无验收项</view>
           <view class="checklist">
-            <button size="mini" wx:for="{{task.acceptanceCriteria}}" wx:key="id" class="criterion {{item.completed ? 'criterion-completed' : ''}}" data-id="{{item.id}}" disabled="{{busy || !detailReady}}" bindtap="check"><view class="check-box {{item.completed ? 'check-box-checked' : ''}}">{{item.completed ? '✓' : ''}}</view><text class="criterion-text">{{item.body}}</text></button>
+            <button size="mini" wx:for="{{task.acceptanceCriteria}}" wx:key="id" class="criterion {{item.completed ? 'criterion-completed' : ''}}" data-id="{{item.id}}" disabled="{{busy || !detailReady || item.verifier === 'agent' || item.verifier === 'ci'}}" bindtap="check"><view class="check-box {{item.completed ? 'check-box-checked' : ''}}">{{item.completed ? '✓' : ''}}</view><text class="criterion-text">{{item.body}}{{item.verifierLabel ? ' · ' + item.verifierLabel : ''}}{{item.evidence ? '\n' + item.evidence : ''}}</text></button>
           </view>
           <button size="mini" wx:if="{{task.status === 'building'}}" class="primary accept-button" disabled="{{busy || !detailReady || task.completedCount !== task.totalCount}}" bindtap="accept">确认验收完成<text>↗</text></button>
           <view wx:if="{{task.status === 'building' && task.completedCount !== task.totalCount}}" class="caption">检查并勾选全部验收项后，即可确认完成</view>

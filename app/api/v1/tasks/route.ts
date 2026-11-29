@@ -71,6 +71,12 @@ import {
 } from '@/lib/task-submissions';
 import type { AgentIdentity } from '@/lib/agent';
 
+import {
+  criterionConfiguration,
+  criterionEvidence,
+  CriterionVerificationError,
+} from '@/lib/acceptance-verification';
+
 export const dynamic = 'force-dynamic';
 
 const tags = new Set<TaskTag>(['产品', '设计', '代码', '增长']);
@@ -701,6 +707,33 @@ export async function PATCH(request: Request) {
         },
       };
     } else if (checklistActions.has(action)) {
+      const configuration = criterionConfiguration(
+        body.verifier,
+        body.workflow,
+      );
+      const evidence = criterionEvidence(body.evidence);
+      if (configuration === null || evidence === null)
+        return reject(
+          'invalid_verification',
+          'Provide a supported verifier, workflow ID for CI, and nonempty evidence',
+          400,
+        );
+      if (
+        configuration &&
+        action !== 'checklist.add' &&
+        action !== 'checklist.edit'
+      )
+        return reject(
+          'invalid_verification',
+          'Set the verifier when adding or editing a criterion',
+          400,
+        );
+      if (evidence !== undefined && action !== 'checklist.check')
+        return reject(
+          'invalid_verification',
+          'Attach verification evidence when checking the item',
+          400,
+        );
       const actor = {
         source: 'agent' as const,
         actorId: auth.tokenId,
@@ -723,6 +756,7 @@ export async function PATCH(request: Request) {
           criterionBody,
           task.updatedAt,
           actor,
+          configuration,
         );
         if (!result) return reject('not_found', 'Task no longer exists', 404);
         response = { ok: true, data: result };
@@ -776,6 +810,8 @@ export async function PATCH(request: Request) {
             {
               id: criterion.id,
               body: criterionBody,
+              configuration,
+              evidence,
               completed:
                 action === 'checklist.check'
                   ? true
@@ -951,7 +987,10 @@ export async function PATCH(request: Request) {
       );
     }
   } catch (error) {
-    if (error instanceof TaskSubmissionError)
+    if (
+      error instanceof TaskSubmissionError ||
+      error instanceof CriterionVerificationError
+    )
       return reject(error.code, error.message, error.status);
     if (
       error instanceof TaskRevisionConflictError ||

@@ -224,6 +224,9 @@ describe('task archive and permanent deletion', () => {
       )
       .run(archived.id);
     database.exec(readFileSync('drizzle/0030_task_archive_reason.sql', 'utf8'));
+    database.exec(
+      readFileSync('drizzle/0031_acceptance_verifiers.sql', 'utf8'),
+    );
     expect((await listTasks('project-1'))[0]).toMatchObject({
       id: active.id,
       status: 'ideas',

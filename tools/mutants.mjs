@@ -4,6 +4,23 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'typed machine criteria gate delivery submission',
+    file: 'lib/task-submissions.ts',
+    from: 'snapshot.checks?.some(([, completed, evidence]) => !completed || !evidence)',
+    to: 'false',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'binds typed verifier checks',
+  },
+  {
+    name: 'CI verification joins the exact linked PR head',
+    file: 'lib/github-acceptance.ts',
+    from: "AND l.repository_id = ? AND l.kind = 'pull_request' AND l.head_sha = ?",
+    to: "AND l.repository_id = ? AND l.kind = 'pull_request' AND (? IS NOT NULL)",
+    test: 'tests/github-automation.test.ts',
+    testName: 'verifies CI criteria only',
+  },
+
+  {
     name: 'GitHub completion deduplicates PR merge independently of webhook ID',
     file: 'lib/task-submissions.ts',
     from: 'e.dedupe_key = ?)',

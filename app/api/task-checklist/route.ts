@@ -18,6 +18,12 @@ import {
 } from '@/lib/request-limits';
 import { userActivityActor } from '@/lib/task-activity';
 
+import {
+  criterionConfiguration,
+  criterionEvidence,
+  CriterionVerificationError,
+} from '@/lib/acceptance-verification';
+
 export const dynamic = 'force-dynamic';
 
 const MAX_REQUEST_BODY = 8 * 1024;
@@ -79,6 +85,11 @@ function hasOnlyKeys(body: Record<string, unknown>, allowed: string[]) {
 }
 
 function conflictResponse(error: unknown) {
+  if (error instanceof CriterionVerificationError)
+    return Response.json(
+      { error: error.message, code: error.code },
+      { status: error.status },
+    );
   if (error instanceof AcceptanceCriterionRevisionConflictError)
     return Response.json(
       {
@@ -108,6 +119,10 @@ export async function POST(request: Request) {
   const parsed = await authorizedJsonBody(request);
   if (!parsed.ok) return parsed.response;
   const ids = identity(parsed.body);
+  const configuration = criterionConfiguration(
+    parsed.body.verifier,
+    parsed.body.workflow,
+  );
   const body =
     typeof parsed.body.body === 'string' ? parsed.body.body.trim() : '';
   if (
@@ -117,7 +132,10 @@ export async function POST(request: Request) {
       'taskId',
       'body',
       'taskUpdatedAt',
+      'verifier',
+      'workflow',
     ]) ||
+    configuration === null ||
     !body ||
     body.length > 240
   )
@@ -134,6 +152,7 @@ export async function POST(request: Request) {
       body,
       ids.taskUpdatedAt,
       userActivityActor(parsed.user),
+      configuration,
     );
     if (!result)
       return Response.json({ error: 'Task not found' }, { status: 404 });
@@ -147,6 +166,11 @@ export async function PATCH(request: Request) {
   const parsed = await authorizedJsonBody(request);
   if (!parsed.ok) return parsed.response;
   const ids = identity(parsed.body);
+  const configuration = criterionConfiguration(
+    parsed.body.verifier,
+    parsed.body.workflow,
+  );
+  const evidence = criterionEvidence(parsed.body.evidence);
   const id = typeof parsed.body.id === 'string' ? parsed.body.id : '';
   const updatedAt = Number(parsed.body.updatedAt);
   const hasBody = Object.prototype.hasOwnProperty.call(parsed.body, 'body');
@@ -172,12 +196,17 @@ export async function PATCH(request: Request) {
       'completed',
       'updatedAt',
       'taskUpdatedAt',
+      'verifier',
+      'workflow',
+      'evidence',
     ]) ||
     !id ||
     id.length > 80 ||
     !Number.isSafeInteger(updatedAt) ||
     updatedAt < 1 ||
-    (!hasBody && !hasCompleted) ||
+    configuration === null ||
+    evidence === null ||
+    (!hasBody && !hasCompleted && !configuration && evidence === undefined) ||
     (hasBody && (!body || body.length > 240)) ||
     (hasCompleted && completed === undefined)
   )
@@ -195,6 +224,8 @@ export async function PATCH(request: Request) {
         id,
         body,
         completed,
+        configuration,
+        evidence,
         expectedUpdatedAt: updatedAt,
         expectedTaskUpdatedAt: ids.taskUpdatedAt,
       },

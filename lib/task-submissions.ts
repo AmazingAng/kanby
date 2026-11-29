@@ -46,6 +46,7 @@ type DeliveryInputs = {
   pullRequests: [string, number, string | null][];
   attachments: string[];
   evidence: string[];
+  checks?: [string, number, string | null, string | null][];
 };
 
 export type TaskSubmission = {
@@ -75,6 +76,10 @@ const versionMatchesSql = `s.snapshot IS NULL OR (
 
 const checklistCompleteSql = `NOT EXISTS (
   SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
+)`;
+
+const uncheckedTypedCriterionSql = `EXISTS (
+  SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.verifier IS NOT NULL AND c.completed = 0
 )`;
 
 function conflict(): TaskSubmissionError {
@@ -300,6 +305,14 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
   )
     throw submissionPendingError();
   const snapshot = JSON.parse(task.snapshot) as DeliveryInputs;
+  if (
+    snapshot.checks?.some(([, completed, evidence]) => !completed || !evidence)
+  )
+    throw new TaskSubmissionError(
+      409,
+      'delivery_checks_incomplete',
+      '请先通过全部 Agent 和 CI 验收项并记录证据',
+    );
   const evidence =
     input.evidence.length === 0 && previous?.status === 'pending'
       ? (JSON.parse(previous.evidence) as string[])
@@ -313,6 +326,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     !merged &&
     !snapshot.attachments.length &&
     !snapshot.evidence.length &&
+    !snapshot.checks?.length &&
     !evidence.length
   )
     throw new TaskSubmissionError(
@@ -330,6 +344,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     evidence,
     snapshot.attachments,
     snapshot.evidence,
+    ...(snapshot.checks ? [snapshot.checks] : []),
   ]);
   if (previous?.status === 'pending' && previous.snapshot === task.snapshot) {
     if (
@@ -612,6 +627,20 @@ export async function prepareTaskReview(
         'no_pending_submission',
         '卡片没有待验收的提交',
       );
+    if (
+      decision === 'approve' &&
+      (await db
+        .prepare(
+          'SELECT 1 FROM task_acceptance_items WHERE task_id = ? AND project_id = ? AND verifier IS NOT NULL AND completed = 0 LIMIT 1',
+        )
+        .bind(taskId, projectId)
+        .first())
+    )
+      throw new TaskSubmissionError(
+        409,
+        'acceptance_incomplete',
+        '请先完成全部指定验证人的验收项',
+      );
     return null;
   }
   const member =
@@ -678,7 +707,7 @@ export function statusReviewGuard(status: ColumnId, review: Review | null) {
       values: [review.actor.actorId, review.submission.id],
     };
   return {
-    sql: `(status = ? OR NOT ${pendingSubmissionSql})`,
+    sql: `(status = ? OR (NOT ${pendingSubmissionSql}${status === 'shipped' ? ` AND NOT ${uncheckedTypedCriterionSql}` : ''}))`,
     values: [status],
   };
 }

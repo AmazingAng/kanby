@@ -64,7 +64,9 @@ it('hydrates one resolved Agent card without reading unrelated tasks or their re
         .prepare('INSERT INTO task_assignees VALUES (?,?,?,?,?)')
         .run('project-1', id, 'user-1', 0, 1);
       db.sqlite
-        .prepare('INSERT INTO task_acceptance_items VALUES (?,?,?,?,?,?,?,?,?)')
+        .prepare(
+          'INSERT INTO task_acceptance_items (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
+        )
         .run(
           `check-${index}`,
           'project-1',

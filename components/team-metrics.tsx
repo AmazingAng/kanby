@@ -440,6 +440,15 @@ export function TeamMetricsDialog({
                 （{report.team.cycleSampleSize}{' '}
                 项有完整开始记录；不代表实际工时）。
               </p>
+              {report.team.acceptanceSampleSize !== undefined && (
+                <p>
+                  交付到验收中位数：
+                  {report.team.medianAcceptanceHours == null
+                    ? '暂无数据'
+                    : `${report.team.medianAcceptanceHours.toFixed(1)} 小时`}
+                  （{report.team.acceptanceSampleSize} 项有提交及人工验收记录）
+                </p>
+              )}
             </div>
           </>
         )}

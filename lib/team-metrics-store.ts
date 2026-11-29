@@ -2,6 +2,7 @@ import { database } from '@/lib/db';
 import {
   calculateTeamMetrics,
   type MetricEvent,
+  type AcceptanceSample,
   type MemberEvent,
   type MetricPeriod,
   type MetricState,
@@ -23,6 +24,14 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
     UNION ALL
     SELECT 'member' AS category, sequence, user_id AS entity, occurred_at, NULL AS kind, NULL AS state, name, active
     FROM member_metric_events WHERE project_id=? AND occurred_at<?
+    UNION ALL
+    SELECT 'acceptance' AS category, 0 AS sequence, approved.task_id AS entity, approved.created_at AS occurred_at,
+      NULL AS kind, NULL AS state, NULL AS name, submitted.created_at AS active
+    FROM task_events approved JOIN task_events submitted
+      ON submitted.id = json_extract(approved.metadata, '$.submissionId')
+      AND submitted.project_id = approved.project_id AND submitted.task_id = approved.task_id
+    WHERE approved.project_id=? AND approved.kind='submission.accepted' AND approved.source='user'
+      AND submitted.kind='submission.submitted' AND approved.created_at BETWEEN ? AND ?
     ORDER BY occurred_at, sequence LIMIT 50001
   `)
     .bind(
@@ -30,6 +39,9 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
       Math.min(now, period.end),
       projectId,
       Math.min(now, period.end),
+      projectId,
+      period.start,
+      Math.min(now, period.end) - 1,
     )
     .all<{
       category: string;
@@ -46,7 +58,8 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
       'Project history exceeds the report limit; no partial metrics were returned.',
     );
   const events: MetricEvent[] = [],
-    members: MemberEvent[] = [];
+    members: MemberEvent[] = [],
+    acceptances: AcceptanceSample[] = [];
   for (const r of result.results) {
     if (r.category === 'task')
       events.push({
@@ -55,6 +68,12 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
         at: r.occurred_at,
         kind: r.kind,
         state: JSON.parse(r.state) as MetricState,
+      });
+    else if (r.category === 'acceptance')
+      acceptances.push({
+        taskId: r.entity,
+        acceptedAt: r.occurred_at,
+        submittedAt: r.active,
       });
     else
       members.push({
@@ -69,6 +88,7 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
     period,
     events,
     members,
+    acceptances,
     coverageFrom: coverage.started_at,
     now,
   });
