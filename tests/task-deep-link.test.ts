@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { GET as startOAuth } from '@/app/api/auth/github/route';
 import { GET as callback } from '@/app/api/auth/github/callback/route';
-import { taskLoginReturnTo } from '@/lib/task-deep-link';
+import { archiveLinkFromParams, taskLoginReturnTo } from '@/lib/task-deep-link';
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import { configureEnvironment, origin } from './support/fixtures';
 
@@ -53,8 +53,29 @@ it('keeps arbitrary task references as one local query value', () => {
   expect(taskLoginReturnTo(undefined, 'KANBY-144')).toBe('/?task=KANBY-144');
 });
 
+it('preserves an archive confirmation and accepts only allowed reason values', () => {
+  expect(
+    archiveLinkFromParams(new URLSearchParams('reason=duplicate')),
+  ).toBeNull();
+  expect(
+    archiveLinkFromParams(new URLSearchParams('archive=1&reason=unknown')),
+  ).toEqual({});
+  const archive = archiveLinkFromParams(
+    new URLSearchParams('archive=1&reason=duplicate'),
+  );
+  expect(archive).toEqual({ reason: 'duplicate' });
+  expect(taskLoginReturnTo('xapi', 'task-0001', archive)).toBe(
+    '/xapi/board?task=task-0001&archive=1&reason=duplicate',
+  );
+  expect(taskLoginReturnTo('xapi', 'task-0001', {})).toBe(
+    '/xapi/board?task=task-0001&archive=1',
+  );
+});
+
 it('returns to the exact task after the complete OAuth route exchange', async () => {
-  const returnTo = taskLoginReturnTo('xapi', 'KANBY-144');
+  const returnTo = taskLoginReturnTo('xapi', 'full-task-id', {
+    reason: 'duplicate',
+  });
   const started = await startOAuth(
     new Request(
       `${origin}/api/auth/github?returnTo=${encodeURIComponent(returnTo)}`,
@@ -97,6 +118,6 @@ it('returns to the exact task after the complete OAuth route exchange', async ()
   );
   expect(response.status).toBe(302);
   expect(response.headers.get('location')).toBe(
-    `${origin}/xapi/board?task=KANBY-144`,
+    `${origin}/xapi/board?task=full-task-id&archive=1&reason=duplicate`,
   );
 });

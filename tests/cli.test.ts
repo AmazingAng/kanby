@@ -299,49 +299,66 @@ describe('Kanby CLI credential contract', () => {
     });
   });
 
-  it('archives a task through the Agent API', async () => {
-    let receivedBody: unknown;
-    let server: Server | undefined;
-    const port = await new Promise<number>((resolve) => {
-      server = createServer((request, response) => {
-        let body = '';
-        request.setEncoding('utf8');
-        request.on('data', (chunk) => (body += chunk));
-        request.on('end', () => {
-          receivedBody = JSON.parse(body);
-          response.writeHead(200, { 'Content-Type': 'application/json' });
-          response.end(
-            JSON.stringify({
-              ok: true,
-              data: {
-                ref: 'KANBY-1',
-                status: 'shipped',
-                owner: { login: 'alice' },
-                title: 'Archived task',
-                archivedAt: 1_700_000_000_001,
-              },
-            }),
-          );
-        });
-      }).listen(0, '127.0.0.1', () => {
-        const address = server!.address();
-        resolve(typeof address === 'object' && address ? address.port : 0);
-      });
+  it('prints an archive confirmation link and only reads from the Agent API', async () => {
+    const calls: { url?: string; method?: string }[] = [];
+    const server = createServer((request, response) => {
+      calls.push({ url: request.url, method: request.method });
+      const data =
+        request.url === '/api/v1/projects'
+          ? [{ id: 'project-1', slug: 'xapi', role: 'agent' }]
+          : { id: 'task-00000001', ref: 'KANBY-1', status: 'shipped' };
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ ok: true, data }));
     });
-
-    const result = await runCli(['task', 'archive', 'KANBY-1'], {
-      ...process.env,
-      XDG_CONFIG_HOME: temporaryConfigRoot(),
-      KANBY_TOKEN: `kby_${'s'.repeat(48)}`,
-      KANBY_URL: `http://127.0.0.1:${port}`,
-    });
-    await new Promise<void>((resolve, reject) =>
-      server!.close((error) => (error ? reject(error) : resolve())),
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
     );
-
-    expect(result.status).toBe(0);
-    expect(receivedBody).toEqual({ id: 'KANBY-1', action: 'archive' });
-    expect(result.stdout).toContain('Archived KANBY-1');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string')
+        throw new Error('No listener');
+      const url = `http://127.0.0.1:${address.port}`;
+      const config = {
+        ...process.env,
+        XDG_CONFIG_HOME: temporaryConfigRoot(),
+        KANBY_TOKEN: `kby_${'s'.repeat(48)}`,
+        KANBY_URL: url,
+      };
+      const explicit = await runCli(
+        ['task', 'archive', 'KANBY-1', '--reason', 'duplicate', '--json'],
+        config,
+      );
+      expect(explicit.status).toBe(0);
+      expect(JSON.parse(explicit.stdout)).toEqual({
+        state: 'requires_confirmation',
+        ref: 'KANBY-1',
+        reason: 'duplicate',
+        url: `${url}/xapi/board?task=task-00000001&archive=1&reason=duplicate`,
+      });
+      const defaults = await runCli(
+        ['task', 'archive', 'KANBY-1', '--json'],
+        config,
+      );
+      expect(defaults.status).toBe(0);
+      expect(JSON.parse(defaults.stdout)).toMatchObject({ reason: 'accepted' });
+      const invalid = await runCli(
+        ['task', 'archive', 'KANBY-1', '--reason', 'unknown', '--json'],
+        config,
+      );
+      expect(invalid.status).not.toBe(0);
+      expect(calls).toHaveLength(4);
+      expect(
+        calls.filter(({ url }) => url?.startsWith('/api/v1/tasks')),
+      ).toEqual(
+        Array(2).fill({
+          url: '/api/v1/tasks?id=KANBY-1&markRead=0',
+          method: 'GET',
+        }),
+      );
+      expect(calls.every(({ method }) => method === 'GET')).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('sends one quoted positional argument per child for task split', async () => {

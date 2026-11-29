@@ -22,7 +22,6 @@ import {
   deleteAcceptanceCriterion,
   getTaskById,
   listTasks,
-  setTaskArchived,
   splitTask,
   TaskClaimConflictError,
   TaskHierarchyError,
@@ -129,13 +128,9 @@ async function authenticated(
   );
 }
 
-async function taskByReference(
-  projectId: string,
-  reference: string,
-  includeArchived = false,
-) {
+async function taskByReference(projectId: string, reference: string) {
   const id = await resolveAgentTask(projectId, reference);
-  return id ? getTaskById(projectId, id, includeArchived) : null;
+  return id ? getTaskById(projectId, id) : null;
 }
 
 function idempotencyKey(request: Request) {
@@ -395,6 +390,12 @@ export async function PATCH(request: Request) {
   const body = parsed.body;
   const action = typeof body.action === 'string' ? body.action : 'update';
   const reference = typeof body.id === 'string' ? body.id.trim() : '';
+  if (action === 'archive')
+    return fail(
+      'requires_human_archive',
+      'Run kanby task archive <ref> to prepare a human confirmation link',
+      403,
+    );
   if (action === 'complete')
     return fail(
       'complete_removed',
@@ -409,11 +410,7 @@ export async function PATCH(request: Request) {
     );
   if (!reference)
     return fail('invalid_task', 'Task id or ref is required', 400);
-  const task = await taskByReference(
-    auth.projectId,
-    reference,
-    action === 'archive',
-  );
+  const task = await taskByReference(auth.projectId, reference);
   if (!task)
     return fail(
       'not_found',
@@ -423,7 +420,7 @@ export async function PATCH(request: Request) {
   if (
     // Claims guard code work and card structure only. Progress, comments,
     // handoffs and attachments stay open so reviewers can always speak.
-    (['update', 'link', 'split', 'archive'].includes(action) ||
+    (['update', 'link', 'split'].includes(action) ||
       action === 'submit' ||
       (action === 'handoff' && body.reason === 'awaiting_acceptance') ||
       checklistActions.has(action)) &&
@@ -799,22 +796,6 @@ export async function PATCH(request: Request) {
           response = { ok: true, data: result };
         }
       }
-    } else if (action === 'archive') {
-      const archived = await setTaskArchived(
-        auth.projectId,
-        task.id,
-        true,
-        task.updatedAt,
-        {
-          source: 'agent',
-          actorId: auth.tokenId,
-          actorName: auth.agentName,
-          actorLogin: auth.userLogin,
-          actorAvatarUrl: auth.userAvatarUrl,
-        },
-      );
-      if (!archived) return reject('not_found', 'Task no longer exists', 404);
-      response = { ok: true, data: publicTask(archived) };
     } else if (action === 'issue.route') {
       const repository =
         typeof body.repository === 'string' ? body.repository.trim() : '';
@@ -965,7 +946,7 @@ export async function PATCH(request: Request) {
     } else {
       return reject(
         'invalid_action',
-        'Action must be update, split, claim, heartbeat, progress, comment, handoff, submit, evidence.add, release, link, issue.route, archive, or checklist.*',
+        'Action must be update, split, claim, heartbeat, progress, comment, handoff, submit, evidence.add, release, link, issue.route, or checklist.*',
         400,
       );
     }

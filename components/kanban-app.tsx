@@ -4,7 +4,14 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { zhCN } from 'date-fns/locale/zh-CN';
-import { taskLoginReturnTo } from '@/lib/task-deep-link';
+import { archiveLinkFromParams, taskLoginReturnTo } from '@/lib/task-deep-link';
+import {
+  archiveReasons,
+  archiveReasonLabels,
+  isArchiveReason,
+  type ArchiveReason,
+  type StoredArchiveReason,
+} from '@/lib/task-archive';
 import { KanbyIcon } from '@/components/kanby-icon';
 import type { TaskSubmission } from '@/lib/task-submissions';
 import { GitHubIssueApproval } from '@/components/github-issue-approval';
@@ -78,6 +85,14 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import {
   Popover,
@@ -154,6 +169,7 @@ type Task = {
   position: number;
   updatedAt: number;
   archivedAt?: number;
+  archiveReason?: StoredArchiveReason;
   parent?: {
     id: string;
     title: string;
@@ -1140,12 +1156,16 @@ export function KanbanApp({
   const [memberFilter, setMemberFilter] = useState('all');
   const [turnQueue, setTurnQueue] = useState<TurnQueueEntry[]>([]);
   const [boardView, setBoardView] = useState<'turns' | 'board' | null>(null);
-  const [initialTaskReference] = useState<string | null>(() =>
-    typeof window === 'undefined'
-      ? null
-      : new URLSearchParams(window.location.search).get('task'),
-  );
-  const pendingDeepLink = useRef(initialTaskReference);
+  const [initialTaskLink] = useState(() => {
+    const params = new URLSearchParams(
+      typeof window === 'undefined' ? '' : window.location.search,
+    );
+    return {
+      reference: params.get('task'),
+      archive: archiveLinkFromParams(params),
+    };
+  });
+  const pendingDeepLink = useRef(initialTaskLink.reference);
   const [composer, setComposer] = useState<ColumnId | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null);
@@ -1156,6 +1176,12 @@ export function KanbanApp({
   const [duePickerOpen, setDuePickerOpen] = useState(false);
   const [taskSaving, setTaskSaving] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveTarget, setArchiveTarget] = useState<{
+    task: Task;
+    projectId: string | null;
+  } | null>(null);
+  const [archiveReason, setArchiveReason] = useState<ArchiveReason | ''>('');
+  const [archiveError, setArchiveError] = useState('');
   const [archivedTasks, setArchivedTasks] = useState<Task[]>([]);
   const [taskLifecycleSaving, setTaskLifecycleSaving] = useState(false);
   const [lastSavedFingerprint, setLastSavedFingerprint] = useState('');
@@ -1850,10 +1876,29 @@ export function KanbanApp({
     setTaskDraft(draft);
   }
 
+  function beginArchive(task: Task, suggested?: ArchiveReason) {
+    if (taskLifecycleSaving || dragging.current) return;
+    const defaultReason = task.status === 'shipped' ? 'accepted' : '';
+    const reason =
+      suggested === 'accepted' && task.status !== 'shipped'
+        ? ''
+        : (suggested ?? defaultReason);
+    setArchiveTarget({ task, projectId: activeProjectId });
+    setArchiveReason(reason);
+    setArchiveError('');
+  }
+
   const openDeepLinkedTask = useEffectEvent(() => {
     const reference = pendingDeepLink.current;
     if (!reference || tasks.length === 0) return;
     pendingDeepLink.current = null;
+    if (initialTaskLink.archive && !isDemo) {
+      // CLI links use the full task ID, since only one card may be confirmed.
+      if (!initialProjectSlug || !activeProjectId) return;
+      const task = tasks.find((candidate) => candidate.id === reference);
+      if (task) beginArchive(task, initialTaskLink.archive.reason);
+      return;
+    }
     const match = /^KANBY-(\d+)$/i.exec(reference);
     const task = tasks.find((candidate) =>
       match
@@ -2445,98 +2490,71 @@ export function KanbanApp({
     }
   }
 
-  async function archiveCurrentTask() {
-    if (!taskDraft || taskLifecycleSaving) return;
-    setTaskLifecycleSaving(true);
-    try {
-      const saved = await queueTaskSave(taskDraft, true);
-      if (!saved) return;
-      let archivedTask: Task;
-      if (isDemo) {
-        const current = tasks.find((task) => task.id === taskDraft.id);
-        if (!current) return;
-        const now = current.updatedAt + 1;
-        archivedTask = { ...current, archivedAt: now, updatedAt: now };
-      } else {
-        if (!activeProjectId) throw new Error('project');
-        const response = await fetch('/api/tasks', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            projectId: activeProjectId,
-            id: taskDraft.id,
-            action: 'archive',
-            updatedAt:
-              latestTaskRevision.current.get(taskDraft.id) ??
-              taskDraft.updatedAt,
-          }),
-        });
-        if (!response.ok)
-          throw new Error(response.status === 409 ? 'conflict' : 'archive');
-        archivedTask = ((await response.json()) as { task: Task }).task;
-      }
-      setTasks((current) =>
-        current
-          .filter((task) => task.id !== archivedTask.id)
-          .map((task) =>
-            task.parent?.id === archivedTask.id
-              ? {
-                  ...task,
-                  parent: { ...task.parent, archived: true },
-                }
-              : task,
-          ),
-      );
-      setArchivedTasks((current) => [
-        archivedTask,
-        ...current.filter((task) => task.id !== archivedTask.id),
-      ]);
-      setTaskDraft(null);
-    } catch (error) {
-      setSyncError(
-        error instanceof Error && error.message === 'conflict'
-          ? '任务刚刚被其他成员修改，请重新打开后再归档。'
-          : '任务归档失败，请重试。',
-      );
-    } finally {
-      setTaskLifecycleSaving(false);
+  async function confirmArchive(event: React.SyntheticEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!archiveTarget || !archiveReason || taskLifecycleSaving) return;
+    if (archiveTarget.projectId !== activeProjectId) {
+      setArchiveError('工作空间已切换，请重新打开归档确认。');
+      return;
     }
-  }
-
-  async function archiveTaskFromCard(task: Task) {
-    if (taskLifecycleSaving || dragging.current) return;
+    const task = archiveTarget.task;
+    const editing = taskDraft?.id === task.id ? taskDraft : null;
     setTaskLifecycleSaving(true);
+    setArchiveError('');
     try {
+      let expectedUpdatedAt = task.updatedAt;
+      if (editing) {
+        if (!(await queueTaskSave(editing, true))) {
+          setArchiveError('请先保存任务详情后再归档。');
+          return;
+        }
+        expectedUpdatedAt =
+          latestTaskRevision.current.get(task.id) ?? editing.updatedAt;
+      }
+      mutationInFlight.current = true;
       let archivedTask: Task;
       if (isDemo) {
-        const now = task.updatedAt + 1;
-        archivedTask = { ...task, archivedAt: now, updatedAt: now };
+        const current = tasks.find((item) => item.id === task.id);
+        if (!current) throw new Error('任务已移除，请刷新后重试。');
+        const now = current.updatedAt + 1;
+        archivedTask = {
+          ...current,
+          archivedAt: now,
+          archiveReason,
+          updatedAt: now,
+        };
       } else {
-        if (!activeProjectId) throw new Error('project');
         const response = await fetch('/api/tasks', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            projectId: activeProjectId,
+            projectId: archiveTarget.projectId,
             id: task.id,
             action: 'archive',
-            updatedAt:
-              latestTaskRevision.current.get(task.id) ?? task.updatedAt,
+            reason: archiveReason,
+            updatedAt: expectedUpdatedAt,
           }),
         });
-        if (!response.ok)
-          throw new Error(response.status === 409 ? 'conflict' : 'archive');
-        archivedTask = ((await response.json()) as { task: Task }).task;
+        const payload = (await response.json()) as {
+          task?: Task;
+          error?: string;
+          currentUpdatedAt?: number;
+        };
+        if (!response.ok || !payload.task) {
+          throw new Error(
+            payload.currentUpdatedAt
+              ? '任务刚刚被其他成员修改，请重新打开确认后再归档。'
+              : (payload.error ?? '任务归档失败，请重试。'),
+          );
+        }
+        archivedTask = payload.task;
       }
       setTasks((current) =>
         current
           .filter((item) => item.id !== archivedTask.id)
           .map((item) =>
             item.parent?.id === archivedTask.id
-              ? {
-                  ...item,
-                  parent: { ...item.parent, archived: true },
-                }
+              ? { ...item, parent: { ...item.parent, archived: true } }
               : item,
           ),
       );
@@ -2544,13 +2562,15 @@ export function KanbanApp({
         archivedTask,
         ...current.filter((item) => item.id !== archivedTask.id),
       ]);
+      setArchiveTarget(null);
+      if (editing)
+        setTaskDraft((current) => (current?.id === task.id ? null : current));
     } catch (error) {
-      setSyncError(
-        error instanceof Error && error.message === 'conflict'
-          ? '任务刚刚被其他成员修改，请刷新后再归档。'
-          : '任务归档失败，请重试。',
+      setArchiveError(
+        error instanceof Error ? error.message : '任务归档失败，请重试。',
       );
     } finally {
+      mutationInFlight.current = false;
       setTaskLifecycleSaving(false);
     }
   }
@@ -2561,7 +2581,11 @@ export function KanbanApp({
     try {
       let restored: Task;
       if (isDemo) {
-        const { archivedAt: _archivedAt, ...activeTask } = task;
+        const {
+          archivedAt: _archivedAt,
+          archiveReason: _reason,
+          ...activeTask
+        } = task;
         restored = { ...activeTask, updatedAt: task.updatedAt + 1 };
       } else {
         if (!activeProjectId) throw new Error('project');
@@ -3104,7 +3128,8 @@ export function KanbanApp({
   if (!isDemo && auth.configured && !auth.user) {
     const returnTo = taskLoginReturnTo(
       initialProjectSlug,
-      initialTaskReference,
+      initialTaskLink.reference,
+      initialTaskLink.archive,
     );
     return <LoginScreen returnTo={returnTo} />;
   }
@@ -3543,7 +3568,7 @@ export function KanbanApp({
                         )}
                         onAdd={setComposer}
                         onOpenTask={openTask}
-                        onArchiveTask={(task) => void archiveTaskFromCard(task)}
+                        onArchiveTask={beginArchive}
                         archiveDisabled={taskLifecycleSaving}
                         filtered={hasFilters}
                         progressByParent={progressByParent}
@@ -3789,6 +3814,9 @@ export function KanbanApp({
                           .map((owner) => `@${owner.login}`)
                           .join('、')}
                       </span>
+                      {task.archiveReason && (
+                        <span>{archiveReasonLabels[task.archiveReason]}</span>
+                      )}
                       {task.archivedAt && (
                         <span>
                           {isDemo
@@ -5030,7 +5058,7 @@ export function KanbanApp({
                   variant="ghost"
                   size="sm"
                   disabled={taskLifecycleSaving || taskSaving}
-                  onClick={() => void archiveCurrentTask()}
+                  onClick={() => editedTask && beginArchive(editedTask)}
                   className="shrink-0 rounded-full px-2 text-ink-faint hover:text-ink"
                 >
                   <Archive /> 归档
@@ -5112,6 +5140,78 @@ export function KanbanApp({
           </form>
         </div>
       )}
+      <Dialog
+        open={archiveTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !taskLifecycleSaving) setArchiveTarget(null);
+        }}
+      >
+        {archiveTarget && (
+          <DialogContent showCloseButton={false}>
+            <form onSubmit={confirmArchive} className="grid gap-4">
+              <DialogHeader>
+                <DialogTitle>归档任务</DialogTitle>
+                <DialogDescription>
+                  {archiveTarget.task.title}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="grid gap-2">
+                <Label htmlFor="task-archive-reason">归档原因</Label>
+                <select
+                  id="task-archive-reason"
+                  value={archiveReason}
+                  disabled={taskLifecycleSaving}
+                  onChange={(event) => {
+                    setArchiveReason(
+                      isArchiveReason(event.target.value)
+                        ? event.target.value
+                        : '',
+                    );
+                    setArchiveError('');
+                  }}
+                  className="h-10 rounded-xl border border-ink/15 bg-card px-3 text-sm"
+                >
+                  <option value="" disabled>
+                    请选择原因
+                  </option>
+                  {archiveReasons
+                    .filter(
+                      (reason) =>
+                        reason !== 'accepted' ||
+                        archiveTarget.task.status === 'shipped',
+                    )
+                    .map((reason) => (
+                      <option value={reason} key={reason}>
+                        {archiveReasonLabels[reason]}
+                      </option>
+                    ))}
+                </select>
+                {archiveError && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {archiveError}
+                  </p>
+                )}
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={taskLifecycleSaving}
+                  onClick={() => setArchiveTarget(null)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={!archiveReason || taskLifecycleSaving}
+                >
+                  确认归档
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        )}
+      </Dialog>
     </main>
   );
 }

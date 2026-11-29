@@ -17,6 +17,12 @@ import {
   type TurnRow,
 } from '@/lib/task-turn';
 
+import {
+  TaskArchiveError,
+  type ArchiveReason,
+  type StoredArchiveReason,
+} from '@/lib/task-archive';
+
 export type ColumnId = 'ideas' | 'building' | 'shipped';
 export type TaskTag = '产品' | '设计' | '代码' | '增长';
 export type ProjectRole = 'owner' | 'member';
@@ -42,6 +48,7 @@ export type TaskRecord = {
   position: number;
   updatedAt: number;
   archivedAt?: number;
+  archiveReason?: StoredArchiveReason;
   parent?: {
     id: string;
     title: string;
@@ -127,6 +134,7 @@ type TaskRow = Partial<TurnRow> & {
   position: number;
   updated_at: number;
   archived_at: number | null;
+  archive_reason?: StoredArchiveReason | null;
   parent_task_id: string | null;
 };
 
@@ -276,6 +284,9 @@ function mapTask(
     position: row.position,
     updatedAt: Number(row.updated_at),
     archivedAt: row.archived_at == null ? undefined : Number(row.archived_at),
+    ...(row.archived_at == null
+      ? {}
+      : { archiveReason: row.archive_reason ?? 'unknown' }),
     parent: parent
       ? {
           id: parent.id,
@@ -637,7 +648,7 @@ export async function listTasks(
   ] = await Promise.all([
     db
       .prepare(
-        `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.parent_task_id,
+        `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id,
            ${TURN_ROW_COLUMNS}, ${submissionColumn}
          FROM tasks t ${TURN_ROW_JOINS}
          WHERE t.project_id = ? AND t.archived_at IS ${archived ? 'NOT NULL' : 'NULL'}
@@ -757,7 +768,7 @@ async function getTaskByKey(
   const db = database();
   const task = await db
     .prepare(
-      `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.parent_task_id,
+      `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id,
          ${TURN_ROW_COLUMNS}, ${submissionColumn}
        FROM tasks t ${TURN_ROW_JOINS}
        WHERE t.project_id = ? ${includeArchived ? '' : 'AND t.archived_at IS NULL'}
@@ -1770,7 +1781,7 @@ export async function updateTask(
   }
   const updated = await db
     .prepare(
-      `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.parent_task_id,
+      `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id,
          ${TURN_ROW_COLUMNS}, ${submissionColumn}
        FROM tasks t ${TURN_ROW_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL`,
     )
@@ -1970,78 +1981,115 @@ export async function setTaskArchived(
   taskId: string,
   archived: boolean,
   expectedUpdatedAt: number,
-  activityActor?: TaskActivityActor,
+  actor?: TaskActivityActor,
+  requestedReason?: ArchiveReason,
 ): Promise<TaskRecord | null> {
+  if (actor?.source === 'agent')
+    throw new TaskArchiveError(
+      403,
+      'requires_human_archive',
+      '请由项目成员在网页确认归档',
+    );
   await ensureSchema();
   const db = database();
+  const previous = await db
+    .prepare(
+      'SELECT status, updated_at, archived_at, archive_reason FROM tasks WHERE id = ? AND project_id = ?',
+    )
+    .bind(taskId, projectId)
+    .first<{
+      status: ColumnId;
+      updated_at: number;
+      archived_at: number | null;
+      archive_reason: StoredArchiveReason | null;
+    }>();
+  if (!previous) return null;
+  if (
+    previous.updated_at !== expectedUpdatedAt ||
+    archived === (previous.archived_at !== null)
+  )
+    throw new TaskRevisionConflictError(previous.updated_at);
+
+  const reason = archived
+    ? (requestedReason ??
+      (previous.status === 'shipped' ? 'accepted' : undefined))
+    : (previous.archive_reason ?? 'unknown');
+  if (!reason)
+    throw new TaskArchiveError(
+      400,
+      'archive_reason_required',
+      '请选择归档原因',
+    );
+  if (archived && reason === 'accepted' && previous.status !== 'shipped')
+    throw new TaskArchiveError(
+      409,
+      'archive_requires_acceptance',
+      '请先通过验收，或选择其他归档原因',
+    );
+
   const now = Math.max(Date.now(), expectedUpdatedAt + 1);
-  const agent = activityActor?.source === 'agent';
-  if (agent && archived) {
-    const pending = await db
-      .prepare(
-        `SELECT ${pendingSubmissionSql} AS pending FROM tasks WHERE id = ? AND project_id = ?`,
-      )
-      .bind(taskId, projectId)
-      .first<{ pending: number }>();
-    if (pending?.pending) throw submissionPendingError();
-  }
+  const actorId = actor?.actorId ?? null;
   const updateStatement = db
     .prepare(
-      archived
-        ? `UPDATE tasks SET archived_at = ?, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL
-          AND updated_at = ? ${agent ? `AND NOT ${pendingSubmissionSql}` : ''}`
-        : 'UPDATE tasks SET archived_at = NULL, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NOT NULL AND updated_at = ?',
+      `UPDATE tasks SET archived_at = ?, archive_reason = ?, updated_at = ?
+     WHERE id = ? AND project_id = ? AND updated_at = ? AND status = ? AND archived_at IS ?
+       AND (? IS NULL OR EXISTS (
+         SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?
+       ))`,
     )
     .bind(
-      ...(archived
-        ? [now, now, taskId, projectId, expectedUpdatedAt]
-        : [now, taskId, projectId, expectedUpdatedAt]),
+      archived ? now : null,
+      archived ? reason : null,
+      now,
+      taskId,
+      projectId,
+      expectedUpdatedAt,
+      previous.status,
+      previous.archived_at,
+      actorId,
+      actorId,
     );
-  const statements: D1PreparedStatement[] = [
-    updateStatement,
-    ...(archived
-      ? [
-          db
-            .prepare(
-              `DELETE FROM task_agent_claims WHERE task_id = ? AND project_id = ?
-               AND EXISTS (
-                 SELECT 1 FROM tasks WHERE id = ? AND project_id = ?
-                   AND archived_at = ? AND updated_at = ?
-               )`,
-            )
-            .bind(taskId, projectId, taskId, projectId, now, now),
-        ]
-      : []),
-    db
-      .prepare(
-        `UPDATE projects SET updated_at = ? WHERE id = ? AND EXISTS (
-           SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND updated_at = ?
-         )`,
-      )
-      .bind(now, projectId, taskId, projectId, now),
-  ];
-  if (activityActor) {
-    const { source = 'user', ...actor } = activityActor;
+
+  const statements: D1PreparedStatement[] = [updateStatement];
+  if (actor) {
     const { prepareTaskActivityStatement } =
       await import('@/lib/task-activity');
     statements.push(
       prepareTaskActivityStatement(
         db,
         {
+          ...actor,
           projectId,
           taskId,
-          source,
+          source: 'user',
           kind: archived ? 'task.archived' : 'task.restored',
-          ...actor,
-          summary: `${activityActor.actorName}${archived ? '归档' : '恢复'}了任务`,
+          summary: `${actor.actorName}${archived ? '归档' : '恢复'}了任务`,
+          metadata: { reason },
           createdAt: now,
         },
-        { onlyIfTaskUpdatedAt: now },
+        { onlyIfPreviousStatementChanged: true },
       ),
     );
   }
-  const results = await db.batch(statements);
-  if (Number(results[0]?.meta.changes ?? 0) === 0) {
+  statements.push(
+    db
+      .prepare(
+        'UPDATE projects SET updated_at = MAX(updated_at, ?) WHERE id = ? AND changes() > 0',
+      )
+      .bind(now, projectId),
+  );
+  if (archived) {
+    statements.push(
+      db
+        .prepare(
+          'DELETE FROM task_agent_claims WHERE task_id = ? AND project_id = ? AND changes() > 0',
+        )
+        .bind(taskId, projectId),
+    );
+  }
+
+  const [result] = await db.batch(statements);
+  if (!result?.meta.changes) {
     const current = await db
       .prepare('SELECT updated_at FROM tasks WHERE id = ? AND project_id = ?')
       .bind(taskId, projectId)
@@ -2050,10 +2098,7 @@ export async function setTaskArchived(
       throw new TaskRevisionConflictError(Number(current.updated_at));
     return null;
   }
-  return (
-    (await listTasks(projectId, archived)).find((task) => task.id === taskId) ??
-    null
-  );
+  return getTaskById(projectId, taskId, archived);
 }
 
 export async function permanentlyDeleteArchivedTask(

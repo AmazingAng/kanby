@@ -268,7 +268,7 @@ describe('agent submission and human acceptance', () => {
       }),
     );
     expect(attemptedHandoff.status).toBe(409);
-    expect((await agent('archive')).status).toBe(409);
+    expect((await agent('archive')).status).toBe(403);
     expect(task()).toMatchObject({
       turn_user_id: 'reviewer',
       turn_since: since,
@@ -463,6 +463,15 @@ describe('agent submission and human acceptance', () => {
         .all(),
     ).toEqual([{ task_id: id, snapshot: null, submitted_at: 100 }]);
     expect(task()).toMatchObject({ status: 'building', turn_since: 100 });
+    for (const file of [
+      '0029_github_completion_submission.sql',
+      '0030_task_archive_reason.sql',
+    ]) {
+      const sql = await import('node:fs/promises').then((fs) =>
+        fs.readFile(`drizzle/${file}`, 'utf8'),
+      );
+      db.exec(sql);
+    }
     expect(
       (
         await human('user-1', {

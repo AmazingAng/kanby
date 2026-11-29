@@ -321,7 +321,7 @@ Usage:
   kanby task download <attachment-id> [--output <path>] [--force]
   kanby task submit <ref> [--to owner|@login] [--note <text>] [--evidence <link-or-description> ...]
   kanby task evidence add <ref> <link-or-description>
-  kanby task archive <ref>
+  kanby task archive <ref> [--reason accepted|cancelled|duplicate]
   kanby task release <ref>
 
 Environment: KANBY_TOKEN, KANBY_URL (default: https://kanby.dev)`;
@@ -802,8 +802,40 @@ async function main() {
     );
   }
   if (command === 'archive') {
-    const data = await mutate(first, 'archive');
-    out(data, (item) => `Archived ${taskLine(item)}`);
+    if (!first) throw new Error('Task ref is required');
+    const reason = option('reason', undefined);
+    if (
+      reason !== undefined &&
+      !['accepted', 'cancelled', 'duplicate'].includes(reason)
+    )
+      throw new Error(
+        'Archive reason must be accepted, cancelled, or duplicate',
+      );
+    const auth = await credentials();
+    const [task, projects] = await Promise.all([
+      api(`/api/v1/tasks?id=${encodeURIComponent(first)}&markRead=0`, {}, auth),
+      api('/api/v1/projects', {}, auth),
+    ]);
+    const project = projects?.[0];
+    if (!project?.slug || !task?.id)
+      throw new Error('Could not resolve the task and its project');
+    if (reason === 'accepted' && task.status !== 'shipped')
+      throw new Error('The accepted reason requires a task in shipped');
+    const proposedReason =
+      reason ?? (task.status === 'shipped' ? 'accepted' : null);
+    const url = new URL(`/${encodeURIComponent(project.slug)}/board`, auth.url);
+    url.searchParams.set('task', task.id);
+    url.searchParams.set('archive', '1');
+    if (proposedReason) url.searchParams.set('reason', proposedReason);
+    out(
+      {
+        state: 'requires_confirmation',
+        ref: task.ref,
+        reason: proposedReason,
+        url: url.href,
+      },
+      (item) => `Confirm archive for ${item.ref} in Kanby:\n${item.url}`,
+    );
     return;
   }
   if (command === 'release') {

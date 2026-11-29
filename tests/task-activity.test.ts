@@ -431,6 +431,7 @@ describe('unified task activity', () => {
         projectId: 'project-1',
         id: created.task.id,
         action: 'archive',
+        reason: 'cancelled',
         updatedAt: afterMove.updated_at,
       }),
     );

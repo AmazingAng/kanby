@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { env } from 'cloudflare:workers';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DELETE as deleteTaskRoute } from '@/app/api/tasks/route';
+import {
+  DELETE as deleteTaskRoute,
+  PATCH as updateTaskRoute,
+} from '@/app/api/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import {
   createTaskAttachment,
@@ -12,7 +16,11 @@ import {
 } from '@/lib/db';
 import { appendTaskActivity } from '@/lib/task-activity';
 
-import { createMigratedDatabase, type TestD1Database } from './support/d1';
+import {
+  applyMigrations,
+  createMigratedDatabase,
+  TestD1Database,
+} from './support/d1';
 import {
   configureEnvironment,
   origin,
@@ -31,7 +39,210 @@ describe('task archive and permanent deletion', () => {
     seedProject(database);
   });
 
-  afterEach(() => database.close());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    database.close();
+  });
+
+  it('requires an allowed archive reason for unfinished tasks and records it in activity', async () => {
+    const task = seedTask(database);
+    const session = await createSessionToken(
+      { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
+      sessionSecret,
+    );
+    const archive = (reason?: string) =>
+      updateTaskRoute(
+        new Request(`${origin}/api/tasks`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: `${SESSION_COOKIE}=${session}`,
+            Origin: origin,
+          },
+          body: JSON.stringify({
+            action: 'archive',
+            projectId: 'project-1',
+            id: task.id,
+            updatedAt: task.updatedAt,
+            reason,
+          }),
+        }),
+      );
+    expect((await archive()).status).toBe(400);
+    expect((await archive('accepted')).status).toBe(409);
+    expect((await archive('unknown')).status).toBe(400);
+    expect((await listTasks('project-1'))[0]?.id).toBe(task.id);
+    const archived = await archive('duplicate');
+    expect(archived.status).toBe(200);
+    expect(await archived.json()).toMatchObject({
+      task: { archiveReason: 'duplicate' },
+    });
+    expect((await listTasks('project-1', true))[0]?.archiveReason).toBe(
+      'duplicate',
+    );
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT metadata FROM task_events WHERE kind = 'task.archived'",
+        )
+        .get(),
+    ).toEqual({ metadata: '{"reason":"duplicate"}' });
+  });
+
+  it('defaults accepted cards to accepted and preserves the reason across restore and rearchive', async () => {
+    const task = seedTask(database);
+    database.sqlite
+      .prepare("UPDATE tasks SET status = 'shipped' WHERE id = ?")
+      .run(task.id);
+    const actor = {
+      actorId: 'user-1',
+      actorName: 'Alice',
+      actorLogin: 'alice',
+      actorAvatarUrl: null,
+    };
+    const archived = await setTaskArchived(
+      'project-1',
+      task.id,
+      true,
+      task.updatedAt,
+      actor,
+    );
+    expect(archived).toMatchObject({
+      archiveReason: 'accepted',
+      status: 'shipped',
+    });
+    const restored = await setTaskArchived(
+      'project-1',
+      task.id,
+      false,
+      archived!.updatedAt,
+      actor,
+    );
+    expect(restored?.archiveReason).toBeUndefined();
+    expect(
+      database.sqlite
+        .prepare('SELECT archive_reason FROM tasks WHERE id = ?')
+        .get(task.id),
+    ).toEqual({ archive_reason: null });
+    const rearchived = await setTaskArchived(
+      'project-1',
+      task.id,
+      true,
+      restored!.updatedAt,
+      actor,
+      'duplicate',
+    );
+    expect(rearchived).toMatchObject({
+      archiveReason: 'duplicate',
+      status: 'shipped',
+    });
+    expect(
+      database.sqlite
+        .prepare('SELECT kind, metadata FROM task_events ORDER BY created_at')
+        .all(),
+    ).toEqual([
+      { kind: 'task.archived', metadata: '{"reason":"accepted"}' },
+      { kind: 'task.restored', metadata: '{"reason":"accepted"}' },
+      { kind: 'task.archived', metadata: '{"reason":"duplicate"}' },
+    ]);
+  });
+
+  it('only commits one archive reason and event when the same revision races at a fixed clock', async () => {
+    const task = seedTask(database);
+    const agent = '11111111-1111-4111-8111-111111111111';
+    seedAgentToken(database, agent, 'h'.repeat(48), 'Current worker');
+    database.sqlite
+      .prepare(`INSERT INTO task_agent_claims
+      (task_id, project_id, token_id, agent_name, lease_expires_at, created_at, updated_at)
+      VALUES (?, 'project-1', ?, 'Agent', ?, ?, ?)`)
+      .run(
+        task.id,
+        agent,
+        task.updatedAt + 1000,
+        task.updatedAt,
+        task.updatedAt,
+      );
+    const actor = {
+      actorId: 'user-1',
+      actorName: 'Alice',
+      actorLogin: 'alice',
+      actorAvatarUrl: null,
+    };
+    vi.spyOn(Date, 'now').mockReturnValue(task.updatedAt + 1);
+    const batch = database.batch.bind(database);
+    vi.spyOn(database, 'batch').mockImplementationOnce(async (statements) => {
+      await setTaskArchived(
+        'project-1',
+        task.id,
+        true,
+        task.updatedAt,
+        actor,
+        'duplicate',
+      );
+      return batch(statements);
+    });
+    await expect(
+      setTaskArchived(
+        'project-1',
+        task.id,
+        true,
+        task.updatedAt,
+        actor,
+        'cancelled',
+      ),
+    ).rejects.toBeInstanceOf(TaskRevisionConflictError);
+    expect((await listTasks('project-1', true))[0]?.archiveReason).toBe(
+      'duplicate',
+    );
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT metadata FROM task_events WHERE kind = 'task.archived'",
+        )
+        .all(),
+    ).toEqual([{ metadata: '{"reason":"duplicate"}' }]);
+    expect(
+      database.sqlite
+        .prepare(
+          'SELECT COUNT(*) AS count FROM task_agent_claims WHERE task_id = ?',
+        )
+        .get(task.id),
+    ).toEqual({ count: 0 });
+  });
+
+  it('backfills only historical archived tasks with an unknown reason', async () => {
+    database.close();
+    database = new TestD1Database();
+    applyMigrations(database, 29);
+    configureEnvironment(database);
+    seedProject(database);
+    const active = seedTask(database);
+    const archived = seedTask(database, { id: 'historical-0001' });
+    database.sqlite
+      .prepare(
+        "UPDATE tasks SET status = 'shipped', archived_at = 123 WHERE id = ?",
+      )
+      .run(archived.id);
+    database.exec(readFileSync('drizzle/0030_task_archive_reason.sql', 'utf8'));
+    expect((await listTasks('project-1'))[0]).toMatchObject({
+      id: active.id,
+      status: 'ideas',
+    });
+    expect((await listTasks('project-1'))[0]?.archiveReason).toBeUndefined();
+    expect((await listTasks('project-1', true))[0]).toMatchObject({
+      id: archived.id,
+      archivedAt: 123,
+      status: 'shipped',
+      archiveReason: 'unknown',
+    });
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS count FROM task_events WHERE kind = 'task.archived'",
+        )
+        .get(),
+    ).toEqual({ count: 0 });
+  });
 
   it('hides archived tasks, rejects stale lifecycle writes, and restores them', async () => {
     const task = seedTask(database);
@@ -40,6 +251,8 @@ describe('task archive and permanent deletion', () => {
       task.id,
       true,
       task.updatedAt,
+      undefined,
+      'cancelled',
     );
 
     expect((await listTasks('project-1')).map((item) => item.id)).not.toContain(
@@ -116,6 +329,8 @@ describe('task archive and permanent deletion', () => {
       task.id,
       true,
       task.updatedAt,
+      undefined,
+      'cancelled',
     );
     await expect(
       permanentlyDeleteArchivedTask(
@@ -166,6 +381,8 @@ describe('task archive and permanent deletion', () => {
       task.id,
       true,
       task.updatedAt,
+      undefined,
+      'cancelled',
     );
     const deletedKeys: string[] = [];
     Object.assign(env, {
@@ -208,6 +425,8 @@ describe('task archive and permanent deletion', () => {
       task.id,
       true,
       task.updatedAt,
+      undefined,
+      'cancelled',
     );
     const now = Date.now();
     database.sqlite

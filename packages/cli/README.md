@@ -112,11 +112,9 @@ saves to the attachment's name in the current directory unless `--output` is set
 and refuses to overwrite an existing file unless `--force` is passed. Agent
 Tokens cannot delete attachments; remove them in the Kanby web app.
 
-Archive only when requested, using `kanby task archive <ref>`.
+`kanby task archive <ref> --reason duplicate` prints a link for human confirmation in Kanby. Use `cancelled` or `duplicate` for unfinished work. The default for an accepted card is `accepted`. The Web archive shows the reason and offers restore.
 
-Task tags are `产品`, `设计`, `代码`, or `增长`. Archiving is recoverable from
-the Kanby archive; permanent deletion is intentionally unavailable to Agent
-Tokens.
+Task tags are `产品`, `设计`, `代码`, or `增长`.
 
 Task mutations support `--idempotency-key <stable-key>` for safe retries. Never commit or print an Agent Token.
 

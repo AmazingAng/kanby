@@ -86,7 +86,7 @@ Finishing an agent's current work session, passing local tests, opening or mergi
    The card owner is the default reviewer. Use `--to @login` to assign another member. An attachment or a linked merged PR can also supply delivery evidence. Submission releases your claim by default and keeps the card in `building` until a person approves it.
 4. Read the reason with `task get` when a reviewer returns the card. If Kanby marks the delivery stale after evidence or a PR head changes, review the changed material and submit again.
 
-Archive only when the user asks to remove a task from the active board: `kanby task archive <ref> --json`. Archiving is recoverable; Agent Tokens cannot permanently delete tasks. When handing unfinished work to a teammate or their agent, use `handoff --to @login[/agent] --reason developing --note "<done, remaining, risks, attachments>"`. If abandoning work, release the claim instead of marking the task complete.
+When a user asks to remove a task from the active board, run `kanby task archive <ref> --reason cancelled|duplicate --json` with the applicable reason and give the user the confirmation link. A signed-in project member confirms the archive in Kanby. Accepted cards default to `accepted`. When handing unfinished work to a teammate or their agent, use `handoff --to @login[/agent] --reason developing --note "<done, remaining, risks, attachments>"`. If abandoning work, release the claim instead of marking the task complete.
 
 Use a stable `--idempotency-key` when retrying a mutation whose prior response is unknown. Never print, log, commit, or place `KANBY_TOKEN` in command arguments.
 
