@@ -956,7 +956,7 @@ const mutations = [
   {
     name: 'CLI invalid task tag rejection',
     file: 'packages/cli/bin/kanby.js',
-    from: 'fields.tag !== undefined && !TASK_TAGS.includes(fields.tag)',
+    from: 'fields.tag !== undefined && !taskTags.includes(fields.tag)',
     to: 'fields.tag !== undefined && false',
     test: 'tests/cli.test.ts',
   },
