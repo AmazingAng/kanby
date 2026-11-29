@@ -9,6 +9,8 @@ import { agentTokenLabel } from '@/lib/agent-token-policy';
 import { agentLabel } from '@/lib/task-turn';
 import { recoverySnapshot } from '@/lib/recovery';
 
+import { taskStatuses } from '@/packages/cli/bin/task-protocol.js';
+
 const encoder = new TextEncoder();
 const DEFAULT_SCOPES = ['task:read', 'task:write'] as const;
 const MAX_ACTIVE_TOKENS_PER_MEMBER = 10;
@@ -683,5 +685,5 @@ export async function abortIdempotentRequest(
 }
 
 export function validColumn(value: unknown): value is ColumnId {
-  return value === 'ideas' || value === 'building' || value === 'shipped';
+  return taskStatuses.some((status) => status === value);
 }

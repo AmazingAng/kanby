@@ -8,6 +8,10 @@ import {
   runTaskEventOutbox,
 } from '@/lib/task-event-outbox';
 import type { CollabActor } from '@/lib/turns';
+import {
+  maxDeliveryEvidence,
+  maxDeliveryEvidenceLength,
+} from '@/packages/cli/bin/task-protocol.js';
 
 export class TaskSubmissionError extends Error {
   constructor(
@@ -200,10 +204,11 @@ async function hashEvidence(values: unknown) {
 }
 
 export function parseDeliveryEvidence(value: unknown): string[] | null {
-  if (!Array.isArray(value) || value.length > 12) return null;
+  if (!Array.isArray(value) || value.length > maxDeliveryEvidence) return null;
   const evidence = new Set<string>();
   for (const item of value) {
-    if (typeof item !== 'string' || item.length > 500) return null;
+    if (typeof item !== 'string' || item.length > maxDeliveryEvidenceLength)
+      return null;
     const entry = item.trim();
     if (!entry) return null;
     evidence.add(entry);

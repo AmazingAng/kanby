@@ -4,6 +4,15 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'CLI task context preserves unread messages',
+    file: 'packages/cli/bin/kanby.js',
+    from: "markRead: '0',\n      threadLimit: '10',",
+    to: "markRead: '1',\n      threadLimit: '10',",
+    test: 'tests/cli-turns.test.ts',
+    testName: 'reads context without marking unread',
+  },
+
+  {
     name: 'shared command policy checks the Agent project',
     file: 'lib/task-commands.ts',
     from: 'actor.identity.projectId === projectId &&',
@@ -947,7 +956,7 @@ const mutations = [
   {
     name: 'CLI invalid task tag rejection',
     file: 'packages/cli/bin/kanby.js',
-    from: 'fields.tag !== undefined && !TASK_TAGS.includes(fields.tag)',
+    from: 'fields.tag !== undefined && !taskTags.includes(fields.tag)',
     to: 'fields.tag !== undefined && false',
     test: 'tests/cli.test.ts',
   },

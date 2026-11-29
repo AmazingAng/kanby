@@ -10,36 +10,37 @@ If `kanby` is not installed and a Kanby checkout is available, run `node package
 
 ## Commands
 
-| Intent            | Command                                                                                                                               |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Verify access     | `kanby auth status --json`                                                                                                            |
-| Your queue        | `kanby next --json`                                                                                                                   |
-| Comment / ask     | `kanby task comment <ref> "@login …" --json`                                                                                          |
-| Mention           | `kanby task mention <ref> @login[/agent] "…" --json`                                                                                  |
-| Submit for review | `kanby task submit <ref> --to @login\|owner --note "…" --evidence "…" --json`                                                         |
-| List project      | `kanby project list --json`                                                                                                           |
-| List tasks        | `kanby task list [--status ideas\|building\|shipped] --json`                                                                          |
-| Inspect task      | `kanby task get <ref> --json`                                                                                                         |
-| List checklist    | `kanby task checklist <ref> --json`                                                                                                   |
-| Add criterion     | `kanby task checklist add <ref> "<criterion>" --json`                                                                                 |
-| Edit criterion    | `kanby task checklist edit <ref> <number-or-id> "<criterion>" --json`                                                                 |
-| Check criterion   | `kanby task checklist check <ref> <number-or-id> --json`                                                                              |
-| Reopen criterion  | `kanby task checklist uncheck <ref> <number-or-id> --json`                                                                            |
-| Remove criterion  | `kanby task checklist remove <ref> <number-or-id> --json`                                                                             |
-| Create task       | `kanby task create "<title>" [--status ideas] [--note "..."] [--due YYYY-MM-DD] --json`                                               |
-| Edit task         | `kanby task update <ref> [--title "..."] [--note "..."] [--status building] [--due YYYY-MM-DD] [--tag 产品\|设计\|代码\|增长] --json` |
-| Split into tasks  | `kanby task split <ref> "<child one>" "<child two>" --json`                                                                           |
-| Claim work        | `kanby task claim <ref> [--lease 15] --json`                                                                                          |
-| Renew claim       | `kanby task heartbeat <ref> [--lease 15] --json`                                                                                      |
-| Report checkpoint | `kanby task progress <ref> "<message>" --json`                                                                                        |
-| Link GitHub       | `kanby task link <ref> <issue-or-pr-url> --json`                                                                                      |
-| Route Issue       | `kanby task issue <ref> --repo <owner/repo> --json`                                                                                   |
-| Attach file       | `kanby task attach <ref> <file> [--name "..."] [--type <mime>] --json`                                                                |
-| List attachments  | `kanby task attachments <ref> --json`                                                                                                 |
-| Download file     | `kanby task download <attachment-id> [--output <path>] [--force]`                                                                     |
-| Add evidence      | `kanby task evidence add <ref> <link-or-description> --json`                                                                          |
-| Archive           | `kanby task archive <ref> [--reason accepted\|cancelled\|duplicate] --json`                                                           |
-| Release           | `kanby task release <ref> --json`                                                                                                     |
+| Intent                   | Command                                                                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Verify access            | `kanby auth status --json`                                                                                                            |
+| Your queue               | `kanby next --json`                                                                                                                   |
+| Comment / ask            | `kanby task comment <ref> "@login …" --json`                                                                                          |
+| Mention                  | `kanby task mention <ref> @login[/agent] "…" --json`                                                                                  |
+| Submit for review        | `kanby task submit <ref> --to @login\|owner --note "…" --evidence "…" --json`                                                         |
+| List project             | `kanby project list --json`                                                                                                           |
+| List tasks               | `kanby task list [--status ideas\|building\|shipped] --json`                                                                          |
+| Project and card context | `kanby task context <ref> --json`                                                                                                     |
+| Inspect task             | `kanby task get <ref> --json`                                                                                                         |
+| List checklist           | `kanby task checklist <ref> --json`                                                                                                   |
+| Add criterion            | `kanby task checklist add <ref> "<criterion>" --json`                                                                                 |
+| Edit criterion           | `kanby task checklist edit <ref> <number-or-id> "<criterion>" --json`                                                                 |
+| Check criterion          | `kanby task checklist check <ref> <number-or-id> --json`                                                                              |
+| Reopen criterion         | `kanby task checklist uncheck <ref> <number-or-id> --json`                                                                            |
+| Remove criterion         | `kanby task checklist remove <ref> <number-or-id> --json`                                                                             |
+| Create task              | `kanby task create "<title>" [--status ideas] [--note "..."] [--due YYYY-MM-DD] --json`                                               |
+| Edit task                | `kanby task update <ref> [--title "..."] [--note "..."] [--status building] [--due YYYY-MM-DD] [--tag 产品\|设计\|代码\|增长] --json` |
+| Split into tasks         | `kanby task split <ref> "<child one>" "<child two>" --json`                                                                           |
+| Claim work               | `kanby task claim <ref> [--lease 15] --json`                                                                                          |
+| Renew claim              | `kanby task heartbeat <ref> [--lease 15] --json`                                                                                      |
+| Report checkpoint        | `kanby task progress <ref> "<message>" --json`                                                                                        |
+| Link GitHub              | `kanby task link <ref> <issue-or-pr-url> --json`                                                                                      |
+| Route Issue              | `kanby task issue <ref> --repo <owner/repo> --json`                                                                                   |
+| Attach file              | `kanby task attach <ref> <file> [--name "..."] [--type <mime>] --json`                                                                |
+| List attachments         | `kanby task attachments <ref> --json`                                                                                                 |
+| Download file            | `kanby task download <attachment-id> [--output <path>] [--force]`                                                                     |
+| Add evidence             | `kanby task evidence add <ref> <link-or-description> --json`                                                                          |
+| Archive                  | `kanby task archive <ref> [--reason accepted\|cancelled\|duplicate] --json`                                                           |
+| Release                  | `kanby task release <ref> --json`                                                                                                     |
 
 Task refs are the short prefixes returned by list/create. Mutations accept `--idempotency-key <stable-key>`.
 
@@ -119,7 +120,8 @@ whose turn it is: a member or a member's agent, with a reason
 ```bash
 kanby next --json
 kanby task get <ref> --json                 # turn, thread, unread since your last read (repeat while more remain)
-kanby task get <ref> --no-mark-read --json  # peek without advancing the cursor
+kanby task context <ref> --json             # project and card context, without advancing the cursor
+kanby task get <ref> --no-mark-read --json  # peek on older CLI versions
 kanby task comment <ref> "@alice 需要你决定导出格式" --json
 kanby task submit <ref> --to owner \
   --note "验收登录与退出" --evidence "见附件 report.html" --json

@@ -26,21 +26,23 @@ import {
   type TaskRecord,
   type TaskTag,
 } from '@/lib/db';
-import { selectedGitHubRepository, saveGitHubTaskLink } from '@/lib/github-db';
 import {
   agentGitHubIssueRouting,
   routeGitHubIssue,
 } from '@/lib/github-issue-publications';
 import {
-  getGitHubAppConfig,
-  getGitHubLinkedItem,
-  parseGitHubItemUrl,
-} from '@/lib/github';
+  GitHubTaskLinkError,
+  linkAgentGitHubItem,
+} from '@/lib/integrations/github/task-links';
 import {
   isJsonContentType,
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
 
+import {
+  checklistActions as checklistWireActions,
+  taskTags,
+} from '@/packages/cli/bin/task-protocol.js';
 import { runTaskCommand } from '@/lib/task-commands';
 import { parseTaskDueDate } from '@/lib/task-due';
 import {
@@ -70,14 +72,8 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-const tags = new Set<TaskTag>(['产品', '设计', '代码', '增长']);
-const checklistActions = new Set([
-  'checklist.add',
-  'checklist.edit',
-  'checklist.check',
-  'checklist.uncheck',
-  'checklist.remove',
-]);
+const tags = new Set<TaskTag>(taskTags);
+const checklistActions = new Set<string>(Object.values(checklistWireActions));
 
 function fail(code: string, message: string, status: number) {
   return Response.json({ ok: false, error: { code, message } }, { status });
@@ -860,52 +856,10 @@ export async function PATCH(request: Request) {
       response = { ok: true, data: result.data };
     } else if (action === 'link') {
       const url = typeof body.url === 'string' ? body.url : '';
-      const parsed = parseGitHubItemUrl(url);
-      const config = getGitHubAppConfig();
-      if (!parsed || !config)
-        return reject(
-          'invalid_github_link',
-          'A GitHub issue or pull request URL is required',
-          400,
-        );
-      const repository = await selectedGitHubRepository(
-        auth.projectId,
-        parsed.fullName,
-      );
-      if (!repository)
-        return reject(
-          'repository_not_allowed',
-          'Repository is not selected for this Kanby project',
-          403,
-        );
-      const item = await getGitHubLinkedItem(
-        config,
-        repository.installation_id,
-        parsed.fullName,
-        parsed.kind,
-        parsed.number,
-      );
-      const link = await saveGitHubTaskLink(
-        auth.projectId,
-        task.id,
-        repository.id,
-        item,
-        auth.tokenId,
-      );
-      if (!link)
-        return reject(
-          'claimed_by_another_agent',
-          'Task is actively claimed by another Agent Token',
-          409,
-        );
-      await recordAgentUpdate(
-        auth,
-        task.id,
-        'linked',
-        `Linked ${parsed.fullName}#${parsed.number}`,
-        { url: item.url },
-      );
-      response = { ok: true, data: link };
+      response = {
+        ok: true,
+        data: await linkAgentGitHubItem(auth, task.id, url),
+      };
     } else if (action === 'update') {
       const title =
         typeof body.title === 'string' ? body.title.trim() : task.title;
@@ -973,7 +927,8 @@ export async function PATCH(request: Request) {
   } catch (error) {
     if (
       error instanceof TaskSubmissionError ||
-      error instanceof CriterionVerificationError
+      error instanceof CriterionVerificationError ||
+      error instanceof GitHubTaskLinkError
     )
       return reject(error.code, error.message, error.status);
     if (

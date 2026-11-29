@@ -1,12 +1,7 @@
 import type { AuthUser } from '@/lib/auth';
 
-export const TURN_REASONS = [
-  'developing',
-  'awaiting_acceptance',
-  'awaiting_decision',
-  'blocked',
-  'awaiting_review',
-] as const;
+import { turnReasons } from '@/packages/cli/bin/task-protocol.js';
+export const TURN_REASONS = turnReasons;
 export type TurnReason = (typeof TURN_REASONS)[number];
 
 export const TURN_REASON_LABELS: Record<TurnReason, string> = {

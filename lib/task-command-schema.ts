@@ -1,10 +1,14 @@
 import { z } from 'zod';
 
+import { criterionConfiguration } from '@/lib/acceptance-verification';
 import {
-  criterionConfiguration,
+  archiveReasons,
   criterionVerifiers,
-} from '@/lib/acceptance-verification';
-import { archiveReasons } from '@/lib/task-archive';
+  taskStatuses,
+  taskTags,
+  maxDeliveryEvidence,
+  maxDeliveryEvidenceLength,
+} from '@/packages/cli/bin/task-protocol.js';
 import {
   MAX_COMMENT_LENGTH,
   MAX_TURN_NOTE_LENGTH,
@@ -13,10 +17,10 @@ import {
 
 const identifier = z.string().min(1);
 const revision = z.number().int().positive();
-const status = z.enum(['ideas', 'building', 'shipped']);
+const status = z.enum(taskStatuses);
 const title = z.string().min(1).max(160);
 const due = z.string().max(40).optional();
-const evidence = z.string().min(1).max(500);
+const evidence = z.string().min(1).max(maxDeliveryEvidenceLength);
 const task = { taskId: identifier };
 const check = {
   ...task,
@@ -52,7 +56,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     ...task,
     title,
     note: z.string().max(2000),
-    tag: z.enum(['产品', '设计', '代码', '增长']),
+    tag: z.enum(taskTags),
     ownerIds: z
       .array(identifier)
       .min(1)
@@ -108,7 +112,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     ...task,
     acceptorId: identifier,
     note: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
-    evidence: z.array(evidence).max(12),
+    evidence: z.array(evidence).max(maxDeliveryEvidence),
     release: z.boolean(),
   }),
   z.object({ type: z.literal('evidence.add'), ...task, evidence }),

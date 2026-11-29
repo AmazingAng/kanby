@@ -1,4 +1,5 @@
-export const archiveReasons = ['accepted', 'cancelled', 'duplicate'] as const;
+import { archiveReasons } from '@/packages/cli/bin/task-protocol.js';
+export { archiveReasons };
 
 export type ArchiveReason = (typeof archiveReasons)[number];
 export type StoredArchiveReason = ArchiveReason | 'unknown';
