@@ -1,0 +1,284 @@
+import {
+  canMutateTask,
+  recordAgentUpdate,
+  type AgentIdentity,
+} from '@/lib/agent';
+import type { AuthUser } from '@/lib/auth';
+import {
+  createAcceptanceCriterion,
+  createTask,
+  deleteAcceptanceCriterion,
+  getProjectRole,
+  getTaskById,
+  reorderTasks,
+  setTaskArchived,
+  updateAcceptanceCriterion,
+  updateTask,
+} from '@/lib/db';
+import { userActivityActor } from '@/lib/task-activity';
+import { taskCommandSchema, type TaskCommand } from '@/lib/task-command-schema';
+import {
+  addTaskDeliveryEvidence,
+  requestTaskChanges,
+  submitTaskForAcceptance,
+  TaskSubmissionError,
+} from '@/lib/task-submissions';
+import {
+  agentCollabActor,
+  postTaskComment,
+  setTaskTurn,
+  userCollabActor,
+} from '@/lib/turns';
+
+export type TaskCommandActor =
+  | { kind: 'human'; user: AuthUser }
+  | { kind: 'agent'; identity: AgentIdentity };
+
+async function authorizeTaskCommandActor(
+  projectId: string,
+  actor: TaskCommandActor,
+) {
+  if (actor.kind === 'agent') {
+    if (
+      actor.identity.projectId === projectId &&
+      actor.identity.scopes.has('task:write')
+    )
+      return;
+  } else if (await getProjectRole(projectId, actor.user.id)) {
+    return;
+  }
+  throw new TaskSubmissionError(403, 'forbidden', 'Forbidden');
+}
+
+type CommandResults = {
+  create: Awaited<ReturnType<typeof createTask>>;
+  update: Awaited<ReturnType<typeof updateTask>>;
+  reorder: void;
+  archive: Awaited<ReturnType<typeof setTaskArchived>>;
+  restore: Awaited<ReturnType<typeof setTaskArchived>>;
+  approve: Awaited<ReturnType<typeof updateTask>>;
+  request_changes: Awaited<ReturnType<typeof getTaskById>>;
+  submit: Awaited<ReturnType<typeof submitTaskForAcceptance>>;
+  'evidence.add': Awaited<ReturnType<typeof addTaskDeliveryEvidence>>;
+  comment: Awaited<ReturnType<typeof postTaskComment>>;
+  handoff: Awaited<ReturnType<typeof setTaskTurn>>;
+  'checklist.add': Awaited<ReturnType<typeof createAcceptanceCriterion>>;
+  'checklist.update': Awaited<ReturnType<typeof updateAcceptanceCriterion>>;
+  'checklist.remove': Awaited<ReturnType<typeof deleteAcceptanceCriterion>>;
+};
+
+export function runTaskCommand<T extends TaskCommand>(
+  projectId: string,
+  actor: TaskCommandActor,
+  command: T,
+): Promise<CommandResults[T['type']]>;
+export async function runTaskCommand(
+  projectId: string,
+  actor: TaskCommandActor,
+  command: TaskCommand,
+): Promise<CommandResults[keyof CommandResults]> {
+  const input = taskCommandSchema.parse(command);
+  await authorizeTaskCommandActor(projectId, actor);
+  const agent = actor.kind === 'agent' ? actor.identity : null;
+
+  if (agent) {
+    if (input.type === 'archive' || input.type === 'restore')
+      throw new TaskSubmissionError(
+        403,
+        'requires_human_archive',
+        'A human must manage the task archive',
+      );
+    if (
+      input.type === 'approve' ||
+      input.type === 'request_changes' ||
+      input.type === 'reorder' ||
+      ((input.type === 'create' || input.type === 'update') &&
+        input.status === 'shipped')
+    )
+      throw new TaskSubmissionError(
+        403,
+        'requires_human_acceptance',
+        'Use kanby task submit for human acceptance',
+      );
+    if (
+      (input.type === 'update' ||
+        input.type === 'submit' ||
+        input.type === 'checklist.add' ||
+        input.type === 'checklist.update' ||
+        input.type === 'checklist.remove') &&
+      !(await canMutateTask(agent, input.taskId))
+    )
+      throw new TaskSubmissionError(
+        409,
+        'claimed_by_another_agent',
+        'Task is actively claimed by another Agent Token',
+      );
+  } else if (input.type === 'submit') {
+    throw new TaskSubmissionError(
+      403,
+      'requires_agent',
+      'An agent must submit the delivery',
+    );
+  }
+
+  const user =
+    actor.kind === 'human'
+      ? actor.user
+      : {
+          id: actor.identity.userId,
+          login: actor.identity.userLogin,
+          name: actor.identity.userName,
+          avatarUrl: actor.identity.userAvatarUrl,
+        };
+  const activityActor = agent
+    ? {
+        source: 'agent' as const,
+        actorId: agent.tokenId,
+        actorName: agent.agentName,
+        actorLogin: agent.userLogin,
+        actorAvatarUrl: agent.userAvatarUrl,
+      }
+    : userActivityActor(user);
+  const collabActor = agent ? agentCollabActor(agent) : userCollabActor(user);
+
+  switch (input.type) {
+    case 'create': {
+      let task = await createTask(
+        user,
+        projectId,
+        input,
+        agent ? undefined : activityActor,
+      );
+      if (input.note)
+        task =
+          (await updateTask(projectId, {
+            id: task.id,
+            title: task.title,
+            note: input.note,
+            due: task.due,
+            tag: task.tag,
+            ownerId: task.owner.id,
+            status: task.status,
+            expectedUpdatedAt: task.updatedAt,
+            activity: agent ? undefined : { actor: activityActor },
+          })) ?? task;
+      if (agent)
+        await recordAgentUpdate(
+          agent,
+          task.id,
+          'created',
+          `Created task: ${task.title}`,
+        );
+      return task;
+    }
+    case 'update': {
+      const status =
+        input.status ?? (await getTaskById(projectId, input.taskId))?.status;
+      if (!status) return null;
+      const task = await updateTask(projectId, {
+        ...input,
+        id: input.taskId,
+        status,
+        ownerId: input.ownerIds[0],
+        agentTokenId: agent?.tokenId,
+        activity: agent
+          ? undefined
+          : { actor: activityActor, editSessionId: input.editSessionId },
+      });
+      if (task && agent)
+        await recordAgentUpdate(
+          agent,
+          task.id,
+          'updated',
+          'Updated task fields',
+        );
+      return task;
+    }
+    case 'archive':
+    case 'restore':
+      return setTaskArchived(
+        projectId,
+        input.taskId,
+        input.type === 'archive',
+        input.expectedUpdatedAt,
+        activityActor,
+        input.type === 'archive' ? input.reason : undefined,
+      );
+    case 'reorder':
+      return reorderTasks(projectId, input.items, {
+        movedTaskId: input.movedTaskId,
+        actor: activityActor,
+        requireReviewRevision: true,
+      });
+    case 'approve': {
+      const task = await getTaskById(projectId, input.taskId);
+      if (!task) return null;
+      const miniLegacy = input.mode === 'mini_legacy';
+      if (miniLegacy && task.status !== 'building')
+        throw new TaskSubmissionError(
+          409,
+          'not_ready_for_acceptance',
+          '请先完成开发和全部验收项',
+        );
+      return updateTask(projectId, {
+        ...task,
+        ownerId: task.owner.id,
+        ownerIds: task.owners.map((owner) => owner.id),
+        status: 'shipped',
+        expectedUpdatedAt: input.expectedUpdatedAt,
+        requireSubmission: !miniLegacy,
+        requireCompleteChecklist: miniLegacy,
+        activity: { actor: activityActor },
+      });
+    }
+    case 'request_changes':
+      if (!(await getTaskById(projectId, input.taskId))) return null;
+      await requestTaskChanges(
+        projectId,
+        input.taskId,
+        activityActor,
+        input.expectedUpdatedAt,
+        input.reason,
+      );
+      return getTaskById(projectId, input.taskId);
+    case 'submit':
+      return submitTaskForAcceptance({
+        ...input,
+        projectId,
+        actor: collabActor,
+      });
+    case 'evidence.add':
+      return addTaskDeliveryEvidence({
+        ...input,
+        projectId,
+        actor: collabActor,
+      });
+    case 'comment':
+      return postTaskComment({ ...input, projectId, actor: collabActor });
+    case 'handoff':
+      return setTaskTurn({ ...input, projectId, actor: collabActor });
+    case 'checklist.add':
+      return createAcceptanceCriterion(
+        projectId,
+        input.taskId,
+        input.body,
+        input.expectedTaskUpdatedAt,
+        activityActor,
+        input.configuration,
+      );
+    case 'checklist.update':
+      return updateAcceptanceCriterion(
+        projectId,
+        input.taskId,
+        input,
+        activityActor,
+      );
+    case 'checklist.remove':
+      return deleteAcceptanceCriterion(
+        projectId,
+        input.taskId,
+        input,
+        activityActor,
+      );
+  }
+}

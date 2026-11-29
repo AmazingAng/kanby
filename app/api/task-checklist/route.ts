@@ -6,17 +6,14 @@ import {
 import {
   AcceptanceCriteriaLimitError,
   AcceptanceCriterionRevisionConflictError,
-  createAcceptanceCriterion,
-  deleteAcceptanceCriterion,
   getProjectRole,
   TaskRevisionConflictError,
-  updateAcceptanceCriterion,
 } from '@/lib/db';
 import {
   isJsonContentType,
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
-import { userActivityActor } from '@/lib/task-activity';
+import { runTaskCommand } from '@/lib/task-commands';
 
 import {
   criterionConfiguration,
@@ -146,13 +143,16 @@ export async function POST(request: Request) {
   if (!(await getProjectRole(ids.projectId, parsed.user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   try {
-    const result = await createAcceptanceCriterion(
+    const result = await runTaskCommand(
       ids.projectId,
-      ids.taskId,
-      body,
-      ids.taskUpdatedAt,
-      userActivityActor(parsed.user),
-      configuration,
+      { kind: 'human', user: parsed.user },
+      {
+        type: 'checklist.add',
+        taskId: ids.taskId,
+        body,
+        expectedTaskUpdatedAt: ids.taskUpdatedAt,
+        configuration,
+      },
     );
     if (!result)
       return Response.json({ error: 'Task not found' }, { status: 404 });
@@ -217,10 +217,12 @@ export async function PATCH(request: Request) {
   if (!(await getProjectRole(ids.projectId, parsed.user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   try {
-    const result = await updateAcceptanceCriterion(
+    const result = await runTaskCommand(
       ids.projectId,
-      ids.taskId,
+      { kind: 'human', user: parsed.user },
       {
+        type: 'checklist.update',
+        taskId: ids.taskId,
         id,
         body,
         completed,
@@ -229,7 +231,6 @@ export async function PATCH(request: Request) {
         expectedUpdatedAt: updatedAt,
         expectedTaskUpdatedAt: ids.taskUpdatedAt,
       },
-      userActivityActor(parsed.user),
     );
     if (!result)
       return Response.json(
@@ -269,15 +270,16 @@ export async function DELETE(request: Request) {
   if (!(await getProjectRole(ids.projectId, parsed.user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   try {
-    const result = await deleteAcceptanceCriterion(
+    const result = await runTaskCommand(
       ids.projectId,
-      ids.taskId,
+      { kind: 'human', user: parsed.user },
       {
+        type: 'checklist.remove',
+        taskId: ids.taskId,
         id,
         expectedUpdatedAt: updatedAt,
         expectedTaskUpdatedAt: ids.taskUpdatedAt,
       },
-      userActivityActor(parsed.user),
     );
     if (!result)
       return Response.json(

@@ -5,12 +5,11 @@ import {
   listProjects,
   listTasks,
   TaskRevisionConflictError,
-  updateAcceptanceCriterion,
-  updateTask,
 } from '@/lib/db';
 import { TaskSubmissionError } from '@/lib/task-submissions';
-import { listTaskActivity, userActivityActor } from '@/lib/task-activity';
-import { listTurnQueue, postTaskComment, userCollabActor } from '@/lib/turns';
+import { listTaskActivity } from '@/lib/task-activity';
+import { runTaskCommand } from '@/lib/task-commands';
+import { listTurnQueue } from '@/lib/turns';
 import {
   MiniError,
   miniBody,
@@ -83,12 +82,15 @@ export async function POST(request: Request) {
     const task = await taskInProject(projectId, body.taskId);
     await miniRateLimit(`write:${user.id}`, 60);
     if (body.action === 'comment') {
-      const result = await postTaskComment({
+      const result = await runTaskCommand(
         projectId,
-        taskId: task.id,
-        body: miniString(body.body, 2000),
-        actor: userCollabActor(user),
-      });
+        { kind: 'human', user },
+        {
+          type: 'comment',
+          taskId: task.id,
+          body: miniString(body.body, 2000),
+        },
+      );
       return miniJson({ event: result.event }, 201);
     }
     if (body.action !== 'check' && body.action !== 'accept')
@@ -103,36 +105,32 @@ export async function POST(request: Request) {
           throw new MiniError(400, '验收证据必须是 1–1000 字的内容');
         if (typeof body.completed !== 'boolean')
           throw new MiniError(400, '无效的验收项状态');
-        const result = await updateAcceptanceCriterion(
+        const result = await runTaskCommand(
           projectId,
-          task.id,
+          { kind: 'human', user },
           {
+            type: 'checklist.update',
+            taskId: task.id,
             id: miniString(body.id),
             completed: body.completed,
             evidence,
             expectedUpdatedAt: revision(body.itemUpdatedAt),
             expectedTaskUpdatedAt: expected,
           },
-          userActivityActor(user),
         );
         if (!result) throw new MiniError(404, '验收项不存在');
         return miniJson(result);
       }
-      if (task.status !== 'building')
-        throw new MiniError(409, '请先完成开发和全部验收项');
-      const result = await updateTask(projectId, {
-        id: task.id,
-        title: task.title,
-        note: task.note,
-        tag: task.tag,
-        ownerId: task.owner.id,
-        ownerIds: task.owners.map((owner) => owner.id),
-        due: task.due,
-        status: 'shipped',
-        expectedUpdatedAt: expected,
-        requireCompleteChecklist: true,
-        activity: { actor: userActivityActor(user) },
-      });
+      const result = await runTaskCommand(
+        projectId,
+        { kind: 'human', user },
+        {
+          type: 'approve',
+          taskId: task.id,
+          expectedUpdatedAt: expected,
+          mode: 'mini_legacy',
+        },
+      );
       if (!result) throw new MiniError(409, '卡片或负责人已变化，请刷新');
       return miniJson({ task: result });
     } catch (error) {

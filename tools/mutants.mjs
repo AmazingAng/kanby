@@ -4,6 +4,28 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'shared command policy checks the Agent project',
+    file: 'lib/task-commands.ts',
+    from: 'actor.identity.projectId === projectId &&',
+    to: 'Boolean(projectId) &&',
+    test: 'tests/task-commands.test.ts',
+  },
+  {
+    name: 'shared command policy checks live human membership',
+    file: 'lib/task-commands.ts',
+    from: 'await getProjectRole(projectId, actor.user.id)',
+    to: 'Boolean(actor.user.id)',
+    test: 'tests/task-commands.test.ts',
+  },
+  {
+    name: 'shared command policy enforces an active Agent claim',
+    file: 'lib/task-commands.ts',
+    from: '!(await canMutateTask(agent, input.taskId))',
+    to: 'false',
+    test: 'tests/task-commands.test.ts',
+  },
+
+  {
     name: 'typed machine criteria gate delivery submission',
     file: 'lib/task-submissions.ts',
     from: 'snapshot.checks?.some(([, completed, evidence]) => !completed || !evidence)',
@@ -263,8 +285,8 @@ const mutations = [
   },
   {
     name: 'mini incomplete checklist blocks acceptance',
-    file: 'app/api/mini/tasks/route.ts',
-    from: 'requireCompleteChecklist: true,',
+    file: 'lib/task-commands.ts',
+    from: 'requireCompleteChecklist: miniLegacy,',
     to: 'requireCompleteChecklist: false,',
     test: 'tests/weixin-mini.test.ts',
   },
@@ -501,9 +523,9 @@ const mutations = [
   },
   {
     name: 'create note preserves deadline',
-    file: 'app/api/v1/tasks/route.ts',
-    from: 'due: task.due,\n        tag: task.tag,',
-    to: 'due: undefined,\n        tag: task.tag,',
+    file: 'lib/task-commands.ts',
+    from: 'due: task.due,\n            tag: task.tag,',
+    to: 'due: undefined,\n            tag: task.tag,',
     test: 'tests/agent-deadline-workflow.test.ts',
   },
   {
@@ -1050,9 +1072,9 @@ const mutations = [
   },
   {
     name: 'Agent checklist claim enforcement',
-    file: 'app/api/v1/tasks/route.ts',
-    from: 'checklistActions.has(action)) &&',
-    to: 'false) &&',
+    file: 'lib/task-commands.ts',
+    from: "input.type === 'checklist.add' ||\n        input.type === 'checklist.update' ||\n        input.type === 'checklist.remove'",
+    to: 'false',
     test: 'tests/agent-checklist.test.ts',
   },
   {

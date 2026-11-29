@@ -1,0 +1,145 @@
+import { z } from 'zod';
+
+import {
+  criterionConfiguration,
+  criterionVerifiers,
+} from '@/lib/acceptance-verification';
+import { archiveReasons } from '@/lib/task-archive';
+import {
+  MAX_COMMENT_LENGTH,
+  MAX_TURN_NOTE_LENGTH,
+  TURN_REASONS,
+} from '@/lib/task-turn';
+
+const identifier = z.string().min(1);
+const revision = z.number().int().positive();
+const status = z.enum(['ideas', 'building', 'shipped']);
+const title = z.string().min(1).max(160);
+const due = z.string().max(40).optional();
+const evidence = z.string().min(1).max(500);
+const task = { taskId: identifier };
+const check = {
+  ...task,
+  id: identifier,
+  expectedUpdatedAt: revision,
+  expectedTaskUpdatedAt: revision,
+};
+const configuration = z
+  .object({
+    verifier: z.enum(criterionVerifiers),
+    workflow: z.string().optional(),
+  })
+  .refine((value) =>
+    Boolean(criterionConfiguration(value.verifier, value.workflow)),
+  )
+  .optional();
+const target = z.object({
+  kind: z.enum(['member', 'agent']),
+  userId: identifier,
+  tokenId: identifier.nullable(),
+});
+
+export const taskCommandSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('create'),
+    title,
+    status,
+    due,
+    note: z.string().max(2000).optional(),
+  }),
+  z.object({
+    type: z.literal('update'),
+    ...task,
+    title,
+    note: z.string().max(2000),
+    tag: z.enum(['产品', '设计', '代码', '增长']),
+    ownerIds: z
+      .array(identifier)
+      .min(1)
+      .max(3)
+      .refine((ids) => new Set(ids).size === ids.length),
+    due,
+    status: status.optional(),
+    expectedUpdatedAt: revision,
+    editSessionId: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('reorder'),
+    items: z
+      .array(
+        z.object({
+          id: z.string().max(80),
+          status,
+          position: z.number().int().nonnegative(),
+          updatedAt: z.number().int().optional(),
+        }),
+      )
+      .max(500)
+      .refine(
+        (items) => new Set(items.map((item) => item.id)).size === items.length,
+      ),
+    movedTaskId: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('archive'),
+    ...task,
+    expectedUpdatedAt: revision,
+    reason: z.enum(archiveReasons).optional(),
+  }),
+  z.object({
+    type: z.literal('restore'),
+    ...task,
+    expectedUpdatedAt: revision,
+  }),
+  z.object({
+    type: z.literal('approve'),
+    ...task,
+    expectedUpdatedAt: revision,
+    mode: z.enum(['submission', 'mini_legacy']),
+  }),
+  z.object({
+    type: z.literal('request_changes'),
+    ...task,
+    expectedUpdatedAt: revision,
+    reason: z.string().min(1).max(1000),
+  }),
+  z.object({
+    type: z.literal('submit'),
+    ...task,
+    acceptorId: identifier,
+    note: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
+    evidence: z.array(evidence).max(12),
+    release: z.boolean(),
+  }),
+  z.object({ type: z.literal('evidence.add'), ...task, evidence }),
+  z.object({
+    type: z.literal('comment'),
+    ...task,
+    body: z.string().min(1).max(MAX_COMMENT_LENGTH),
+  }),
+  z.object({
+    type: z.literal('handoff'),
+    ...task,
+    target: target.nullable(),
+    reason: z.enum(TURN_REASONS).nullable(),
+    note: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
+  }),
+  z.object({
+    type: z.literal('checklist.add'),
+    ...task,
+    body: z.string().min(1).max(240),
+    expectedTaskUpdatedAt: revision,
+    configuration,
+  }),
+  z.object({
+    type: z.literal('checklist.update'),
+    ...check,
+    body: z.string().min(1).max(240).optional(),
+    completed: z.boolean().optional(),
+    configuration,
+    evidence: z.string().min(1).max(1000).optional(),
+  }),
+  z.object({ type: z.literal('checklist.remove'), ...check }),
+]);
+
+export type TaskCommand = z.infer<typeof taskCommandSchema>;
