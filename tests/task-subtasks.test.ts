@@ -238,6 +238,8 @@ describe('task subtasks and card splitting', () => {
       'task-00000001',
       true,
       validBody.parentUpdatedAt,
+      undefined,
+      'cancelled',
     );
     expect((await splitTaskRoute(request(validBody))).status).toBe(404);
     expect(
@@ -364,6 +366,8 @@ describe('task subtasks and card splitting', () => {
       'task-00000001',
       true,
       splitPayload.parentUpdatedAt,
+      undefined,
+      'cancelled',
     );
     expect(archivedParent).not.toBeNull();
 
@@ -401,6 +405,8 @@ describe('task subtasks and card splitting', () => {
       children[0]!.id,
       true,
       children[0]!.updatedAt,
+      undefined,
+      'cancelled',
     );
     await permanentlyDeleteArchivedTask(
       'project-1',
@@ -428,6 +434,8 @@ describe('task subtasks and card splitting', () => {
       'task-00000001',
       true,
       payload.parentUpdatedAt,
+      undefined,
+      'cancelled',
     );
     Object.assign(env, { ATTACHMENTS: { delete: async () => undefined } });
     const response = await deleteTaskRoute(

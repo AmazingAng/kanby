@@ -258,6 +258,8 @@ describe('transactional metric collection and read boundaries', () => {
       task.id,
       true,
       parent.updatedAt,
+      undefined,
+      'cancelled',
     );
     await permanentlyDeleteArchivedTask(
       'project-1',
@@ -377,7 +379,14 @@ describe('transactional metric collection and read boundaries', () => {
       summary: 'Foreign',
       createdAt: 200,
     });
-    await setTaskArchived('project-1', task.id, true, task.updatedAt);
+    await setTaskArchived(
+      'project-1',
+      task.id,
+      true,
+      task.updatedAt,
+      undefined,
+      'cancelled',
+    );
     const headers = { Authorization: `Bearer ${token}` };
     const url = `${origin}/api/v1/activity?task=${task.id}`;
     const page1 = (await (

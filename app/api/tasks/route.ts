@@ -27,6 +27,8 @@ import {
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
 
+import { isArchiveReason, TaskArchiveError } from '@/lib/task-archive';
+
 export const dynamic = 'force-dynamic';
 
 const statuses = new Set<ColumnId>(['ideas', 'building', 'shipped']);
@@ -259,6 +261,14 @@ export async function PATCH(request: Request) {
     const id = typeof body.id === 'string' ? body.id : '';
     const expectedUpdatedAt = Number(body.updatedAt);
     if (
+      body.reason !== undefined &&
+      (body.action !== 'archive' || !isArchiveReason(body.reason))
+    )
+      return Response.json(
+        { error: '无效的归档原因', code: 'invalid_archive_reason' },
+        { status: 400 },
+      );
+    if (
       !id ||
       id.length > 80 ||
       !Number.isSafeInteger(expectedUpdatedAt) ||
@@ -276,11 +286,17 @@ export async function PATCH(request: Request) {
         body.action === 'archive',
         expectedUpdatedAt,
         userActivityActor(user),
+        isArchiveReason(body.reason) ? body.reason : undefined,
       );
       if (!task)
         return Response.json({ error: 'Task not found' }, { status: 404 });
       return Response.json({ task });
     } catch (error) {
+      if (error instanceof TaskArchiveError)
+        return Response.json(
+          { error: error.message, code: error.code },
+          { status: error.status },
+        );
       if (error instanceof TaskRevisionConflictError) {
         return Response.json(
           {

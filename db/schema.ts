@@ -94,6 +94,9 @@ export const tasks = sqliteTable(
     updatedAt: integer('updated_at').notNull(),
     assigneeRevision: text('assignee_revision'),
     archivedAt: integer('archived_at'),
+    archiveReason: text('archive_reason', {
+      enum: ['accepted', 'cancelled', 'duplicate', 'unknown'],
+    }),
     createdBy: text('created_by').notNull(),
     parentTaskId: text('parent_task_id'),
     // Whose turn it is. Orthogonal to status and deliberately not part of
@@ -117,6 +120,10 @@ export const tasks = sqliteTable(
       table.position,
     ),
     index('idx_tasks_owner_id').on(table.ownerId),
+    check(
+      'task_archive_reason',
+      sql`${table.archiveReason} IN ('accepted', 'cancelled', 'duplicate', 'unknown')`,
+    ),
     index('idx_tasks_project_archived').on(table.projectId, table.archivedAt),
     index('idx_tasks_project_parent').on(table.projectId, table.parentTaskId),
     uniqueIndex('idx_tasks_project_number').on(
@@ -756,6 +763,7 @@ export const createTasksTableSql = `
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     archived_at INTEGER,
+    archive_reason TEXT CHECK (archive_reason IN ('accepted', 'cancelled', 'duplicate', 'unknown')),
     created_by TEXT NOT NULL,
     parent_task_id TEXT
   )
