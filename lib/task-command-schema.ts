@@ -12,7 +12,7 @@ import {
 } from '@/lib/task-turn';
 
 const identifier = z.string().min(1);
-const revision = z.number().int().positive().safe();
+const revision = z.number().int().positive();
 const status = z.enum(['ideas', 'building', 'shipped']);
 const title = z.string().min(1).max(160);
 const due = z.string().max(40).optional();
@@ -71,7 +71,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
           id: z.string().max(80),
           status,
           position: z.number().int().nonnegative(),
-          updatedAt: z.number().int().safe().optional(),
+          updatedAt: z.number().int().optional(),
         }),
       )
       .max(500)
