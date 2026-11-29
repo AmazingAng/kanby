@@ -20,6 +20,7 @@ import {
   createAcceptanceCriterion,
   createTask,
   deleteAcceptanceCriterion,
+  getTaskById,
   listTasks,
   setTaskArchived,
   splitTask,
@@ -128,12 +129,7 @@ async function taskByReference(
   includeArchived = false,
 ) {
   const id = await resolveAgentTask(projectId, reference);
-  if (!id) return null;
-  const active = (await listTasks(projectId)).find((task) => task.id === id);
-  if (active || !includeArchived) return active ?? null;
-  return (
-    (await listTasks(projectId, true)).find((task) => task.id === id) ?? null
-  );
+  return id ? getTaskById(projectId, id, includeArchived) : null;
 }
 
 function idempotencyKey(request: Request) {
