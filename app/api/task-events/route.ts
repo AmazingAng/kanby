@@ -9,7 +9,7 @@ import {
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
 import { listProjectAgentStates, listTaskActivity } from '@/lib/task-activity';
-import { postTaskComment, userCollabActor } from '@/lib/turns';
+import { runTaskCommand } from '@/lib/task-commands';
 
 export const dynamic = 'force-dynamic';
 
@@ -89,12 +89,15 @@ export async function POST(request: Request) {
     !(await taskBelongsToProject(taskId, projectId))
   )
     return Response.json({ error: 'Forbidden' }, { status: 403 });
-  const { event, mentions } = await postTaskComment({
+  const { event, mentions } = await runTaskCommand(
     projectId,
-    taskId,
-    body: comment,
-    actor: userCollabActor(user),
-  });
+    { kind: 'human', user },
+    {
+      type: 'comment',
+      taskId,
+      body: comment,
+    },
+  );
   return Response.json(
     {
       event,

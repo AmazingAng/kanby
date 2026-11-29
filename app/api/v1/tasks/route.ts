@@ -17,17 +17,12 @@ import {
 import {
   AcceptanceCriteriaLimitError,
   AcceptanceCriterionRevisionConflictError,
-  createAcceptanceCriterion,
-  createTask,
-  deleteAcceptanceCriterion,
   getTaskById,
   listTasks,
   splitTask,
   TaskClaimConflictError,
   TaskHierarchyError,
   TaskRevisionConflictError,
-  updateAcceptanceCriterion,
-  updateTask,
   type TaskRecord,
   type TaskTag,
 } from '@/lib/db';
@@ -46,9 +41,9 @@ import {
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
 
+import { runTaskCommand } from '@/lib/task-commands';
 import { parseTaskDueDate } from '@/lib/task-due';
 import {
-  agentCollabActor,
   agentTaskThread,
   isTurnReason,
   markTaskRead,
@@ -56,17 +51,13 @@ import {
   MAX_TURN_NOTE_LENGTH,
   parseEventPosition,
   parseTargetSpec,
-  postTaskComment,
   resolveTarget,
-  setTaskTurn,
   TurnTaskNotFoundError,
   type EventPosition,
   type TurnTarget,
 } from '@/lib/turns';
 import {
-  addTaskDeliveryEvidence,
   parseDeliveryEvidence,
-  submitTaskForAcceptance,
   TaskSubmissionError,
 } from '@/lib/task-submissions';
 import type { AgentIdentity } from '@/lib/agent';
@@ -352,34 +343,17 @@ export async function POST(request: Request) {
   );
   const replayed = replay(idempotency);
   if (replayed) return replayed;
-  let task = await createTask(
-    {
-      id: auth.userId,
-      login: auth.userLogin,
-      name: auth.userName,
-      avatarUrl: auth.userAvatarUrl,
-    },
-    auth.projectId,
-    { title, status, due },
-  );
   const note = typeof body.note === 'string' ? body.note.trim() : '';
-  if (note)
-    task =
-      (await updateTask(auth.projectId, {
-        id: task.id,
-        title: task.title,
-        note: note.slice(0, 2000),
-        due: task.due,
-        tag: task.tag,
-        ownerId: task.owner.id,
-        status: task.status,
-        expectedUpdatedAt: task.updatedAt,
-      })) ?? task;
-  await recordAgentUpdate(
-    auth,
-    task.id,
-    'created',
-    `Created task: ${task.title}`,
+  const task = await runTaskCommand(
+    auth.projectId,
+    { kind: 'agent', identity: auth },
+    {
+      type: 'create',
+      title,
+      status,
+      due,
+      note: note.slice(0, 2000),
+    },
   );
   const response = { ok: true, data: publicTask(task) };
   if (idempotency.kind === 'acquired')
@@ -428,8 +402,7 @@ export async function PATCH(request: Request) {
     // handoffs and attachments stay open so reviewers can always speak.
     (['update', 'link', 'split'].includes(action) ||
       action === 'submit' ||
-      (action === 'handoff' && body.reason === 'awaiting_acceptance') ||
-      checklistActions.has(action)) &&
+      (action === 'handoff' && body.reason === 'awaiting_acceptance')) &&
     !(await canMutateTask(auth, task.id))
   ) {
     return fail(
@@ -528,12 +501,15 @@ export async function PATCH(request: Request) {
           `Comment body is required and must be at most ${MAX_COMMENT_LENGTH} characters`,
           400,
         );
-      const result = await postTaskComment({
-        projectId: auth.projectId,
-        taskId: task.id,
-        body: comment,
-        actor: agentCollabActor(auth),
-      });
+      const result = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        {
+          type: 'comment',
+          taskId: task.id,
+          body: comment,
+        },
+      );
       response = {
         ok: true,
         data: {
@@ -556,12 +532,15 @@ export async function PATCH(request: Request) {
         );
       response = {
         ok: true,
-        data: await addTaskDeliveryEvidence({
-          projectId: auth.projectId,
-          taskId: task.id,
-          actor: agentCollabActor(auth),
-          evidence,
-        }),
+        data: await runTaskCommand(
+          auth.projectId,
+          { kind: 'agent', identity: auth },
+          {
+            type: 'evidence.add',
+            taskId: task.id,
+            evidence,
+          },
+        ),
       };
     } else if (
       action === 'submit' ||
@@ -591,15 +570,18 @@ export async function PATCH(request: Request) {
           'Provide up to 12 delivery evidence entries of 500 characters and a valid handoff note',
           400,
         );
-      const result = await submitTaskForAcceptance({
-        projectId: auth.projectId,
-        taskId: task.id,
-        actor: agentCollabActor(auth),
-        acceptorId: target.userId,
-        note: note || null,
-        evidence,
-        release: body.release !== false,
-      });
+      const result = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        {
+          type: 'submit',
+          taskId: task.id,
+          acceptorId: target.userId,
+          note: note || null,
+          evidence,
+          release: body.release !== false,
+        },
+      );
       const updated = await getTaskById(auth.projectId, task.id);
       if (!updated) return reject('not_found', 'Task no longer exists', 404);
       response = {
@@ -632,14 +614,17 @@ export async function PATCH(request: Request) {
           `reason must be developing, awaiting_acceptance, awaiting_decision, blocked, or awaiting_review; note at most ${MAX_TURN_NOTE_LENGTH} characters`,
           400,
         );
-      const result = await setTaskTurn({
-        projectId: auth.projectId,
-        taskId: task.id,
-        target,
-        reason: target && isTurnReason(reason) ? reason : null,
-        note: note || null,
-        actor: agentCollabActor(auth),
-      });
+      const result = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        {
+          type: 'handoff',
+          taskId: task.id,
+          target,
+          reason: target && isTurnReason(reason) ? reason : null,
+          note: note || null,
+        },
+      );
       if (!result)
         return reject('invalid_target', 'Handoff target is not available', 400);
       const released =
@@ -734,13 +719,6 @@ export async function PATCH(request: Request) {
           'Attach verification evidence when checking the item',
           400,
         );
-      const actor = {
-        source: 'agent' as const,
-        actorId: auth.tokenId,
-        actorName: auth.agentName,
-        actorLogin: auth.userLogin,
-        actorAvatarUrl: auth.userAvatarUrl,
-      };
       if (action === 'checklist.add') {
         const criterionBody =
           typeof body.body === 'string' ? body.body.trim() : '';
@@ -750,13 +728,16 @@ export async function PATCH(request: Request) {
             'Acceptance criterion is required and must be at most 240 characters',
             400,
           );
-        const result = await createAcceptanceCriterion(
+        const result = await runTaskCommand(
           auth.projectId,
-          task.id,
-          criterionBody,
-          task.updatedAt,
-          actor,
-          configuration,
+          { kind: 'agent', identity: auth },
+          {
+            type: 'checklist.add',
+            taskId: task.id,
+            body: criterionBody,
+            expectedTaskUpdatedAt: task.updatedAt,
+            configuration,
+          },
         );
         if (!result) return reject('not_found', 'Task no longer exists', 404);
         response = { ok: true, data: result };
@@ -773,15 +754,16 @@ export async function PATCH(request: Request) {
             404,
           );
         if (action === 'checklist.remove') {
-          const result = await deleteAcceptanceCriterion(
+          const result = await runTaskCommand(
             auth.projectId,
-            task.id,
+            { kind: 'agent', identity: auth },
             {
+              type: 'checklist.remove',
+              taskId: task.id,
               id: criterion.id,
               expectedUpdatedAt: criterion.updatedAt,
               expectedTaskUpdatedAt: task.updatedAt,
             },
-            actor,
           );
           if (!result)
             return reject(
@@ -804,10 +786,12 @@ export async function PATCH(request: Request) {
               'Acceptance criterion is required and must be at most 240 characters',
               400,
             );
-          const result = await updateAcceptanceCriterion(
+          const result = await runTaskCommand(
             auth.projectId,
-            task.id,
+            { kind: 'agent', identity: auth },
             {
+              type: 'checklist.update',
+              taskId: task.id,
               id: criterion.id,
               body: criterionBody,
               configuration,
@@ -821,7 +805,6 @@ export async function PATCH(request: Request) {
               expectedUpdatedAt: criterion.updatedAt,
               expectedTaskUpdatedAt: task.updatedAt,
             },
-            actor,
           );
           if (!result)
             return reject(
@@ -949,7 +932,6 @@ export async function PATCH(request: Request) {
         : legacyOwnerId
           ? [legacyOwnerId]
           : task.owners.map((owner) => owner.id);
-      const ownerId = ownerIds[0] ?? '';
       if (
         !title ||
         title.length > 160 ||
@@ -963,21 +945,23 @@ export async function PATCH(request: Request) {
         !tag
       )
         return reject('invalid_task', 'Invalid task fields', 400);
-      const updated = await updateTask(auth.projectId, {
-        id: task.id,
-        title,
-        note,
-        due,
-        ownerId,
-        ownerIds,
-        status,
-        tag,
-        expectedUpdatedAt: task.updatedAt,
-        agentTokenId: auth.tokenId,
-      });
+      const updated = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        {
+          type: 'update',
+          taskId: task.id,
+          title,
+          note,
+          due,
+          ownerIds,
+          status: body.status === undefined ? undefined : status,
+          tag,
+          expectedUpdatedAt: task.updatedAt,
+        },
+      );
       if (!updated)
         return reject('invalid_owner', 'Task or assignee was not found', 404);
-      await recordAgentUpdate(auth, task.id, 'updated', 'Updated task fields');
       response = { ok: true, data: publicTask(updated) };
     } else {
       return reject(

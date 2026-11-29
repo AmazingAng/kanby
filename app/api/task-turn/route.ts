@@ -3,6 +3,7 @@ import {
   getSessionUser,
   isSameOriginMutation,
 } from '@/lib/auth';
+import { runTaskCommand } from '@/lib/task-commands';
 import { TaskSubmissionError } from '@/lib/task-submissions';
 import { getProjectRole, taskBelongsToProject } from '@/lib/db';
 import {
@@ -12,9 +13,7 @@ import {
 import {
   isTurnReason,
   MAX_TURN_NOTE_LENGTH,
-  setTaskTurn,
   TurnTaskNotFoundError,
-  userCollabActor,
   type TurnTarget,
 } from '@/lib/turns';
 
@@ -81,14 +80,17 @@ export async function POST(request: Request) {
   )
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   try {
-    const result = await setTaskTurn({
+    const result = await runTaskCommand(
       projectId,
-      taskId,
-      target,
-      reason: target && isTurnReason(body.reason) ? body.reason : null,
-      note: note || null,
-      actor: userCollabActor(user),
-    });
+      { kind: 'human', user },
+      {
+        type: 'handoff',
+        taskId,
+        target,
+        reason: target && isTurnReason(body.reason) ? body.reason : null,
+        note: note || null,
+      },
+    );
     if (!result)
       return Response.json(
         { error: 'Target is not a project member or agent' },

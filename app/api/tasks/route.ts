@@ -4,24 +4,16 @@ import {
   isSameOriginMutation,
 } from '@/lib/auth';
 import {
-  createTask,
   getProjectRole,
-  getTaskById,
   listTasks,
   permanentlyDeleteArchivedTask,
-  reorderTasks,
-  setTaskArchived,
   TaskRevisionConflictError,
-  updateTask,
   type ColumnId,
   type TaskTag,
 } from '@/lib/db';
 import { attachmentStorage } from '@/lib/storage';
-import {
-  requestTaskChanges,
-  TaskSubmissionError,
-} from '@/lib/task-submissions';
-import { userActivityActor } from '@/lib/task-activity';
+import { TaskSubmissionError } from '@/lib/task-submissions';
+import { runTaskCommand } from '@/lib/task-commands';
 import {
   isJsonContentType,
   readJsonObjectWithLimit,
@@ -101,11 +93,10 @@ export async function POST(request: Request) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   return Response.json(
     {
-      task: await createTask(
-        user,
+      task: await runTaskCommand(
         projectId,
-        { title, status },
-        userActivityActor(user),
+        { kind: 'human', user },
+        { type: 'create', title, status },
       ),
     },
     { status: 201 },
@@ -134,7 +125,6 @@ export async function PUT(request: Request) {
     : legacyOwnerId
       ? [legacyOwnerId]
       : [];
-  const ownerId = ownerIds[0] ?? '';
   const expectedUpdatedAt = Number(body.updatedAt);
   const editSessionId =
     typeof body.editSessionId === 'string' &&
@@ -172,21 +162,22 @@ export async function PUT(request: Request) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   let task;
   try {
-    task = await updateTask(projectId, {
-      id,
-      title,
-      note,
-      due: due || undefined,
-      ownerId,
-      ownerIds,
-      status,
-      tag,
-      expectedUpdatedAt,
-      activity: {
-        actor: userActivityActor(user),
+    task = await runTaskCommand(
+      projectId,
+      { kind: 'human', user },
+      {
+        type: 'update',
+        taskId: id,
+        title,
+        note,
+        due: due || undefined,
+        ownerIds,
+        status,
+        tag,
+        expectedUpdatedAt,
         editSessionId,
       },
-    });
+    );
   } catch (error) {
     if (error instanceof TaskSubmissionError) return submissionError(error);
     if (error instanceof TaskRevisionConflictError) {
@@ -229,24 +220,26 @@ export async function PATCH(request: Request) {
       (body.action === 'request_changes' && (!reason || reason.length > 1000))
     )
       return Response.json({ error: '无效的验收操作' }, { status: 400 });
-    const actor = userActivityActor(user);
     try {
-      const task = await getTaskById(projectId, id);
+      const task = await runTaskCommand(
+        projectId,
+        { kind: 'human', user },
+        body.action === 'request_changes'
+          ? {
+              type: 'request_changes',
+              taskId: id,
+              expectedUpdatedAt: updatedAt,
+              reason,
+            }
+          : {
+              type: 'approve',
+              taskId: id,
+              expectedUpdatedAt: updatedAt,
+              mode: 'submission',
+            },
+      );
       if (!task) return Response.json({ error: '卡片不存在' }, { status: 404 });
-      if (body.action === 'request_changes') {
-        await requestTaskChanges(projectId, id, actor, updatedAt, reason);
-        return Response.json({ task: await getTaskById(projectId, id) });
-      }
-      const approved = await updateTask(projectId, {
-        ...task,
-        ownerId: task.owner.id,
-        ownerIds: task.owners.map((owner) => owner.id),
-        status: 'shipped',
-        expectedUpdatedAt: updatedAt,
-        requireSubmission: true,
-        activity: { actor },
-      });
-      return Response.json({ task: approved });
+      return Response.json({ task });
     } catch (error) {
       if (error instanceof TaskSubmissionError) return submissionError(error);
       if (error instanceof TaskRevisionConflictError)
@@ -280,13 +273,17 @@ export async function PATCH(request: Request) {
       );
     }
     try {
-      const task = await setTaskArchived(
+      const task = await runTaskCommand(
         projectId,
-        id,
-        body.action === 'archive',
-        expectedUpdatedAt,
-        userActivityActor(user),
-        isArchiveReason(body.reason) ? body.reason : undefined,
+        { kind: 'human', user },
+        body.action === 'archive'
+          ? {
+              type: 'archive',
+              taskId: id,
+              expectedUpdatedAt,
+              reason: isArchiveReason(body.reason) ? body.reason : undefined,
+            }
+          : { type: 'restore', taskId: id, expectedUpdatedAt },
       );
       if (!task)
         return Response.json({ error: 'Task not found' }, { status: 404 });
@@ -312,6 +309,7 @@ export async function PATCH(request: Request) {
   if (!Array.isArray(body.items) || body.items.length > 500)
     return Response.json({ error: 'Invalid order' }, { status: 400 });
   const items = body.items.map((item) => {
+    if (!item || typeof item !== 'object') return null;
     const value = item as {
       id?: unknown;
       status?: unknown;
@@ -344,21 +342,16 @@ export async function PATCH(request: Request) {
   )
     return Response.json({ error: 'Invalid order' }, { status: 400 });
   try {
-    await reorderTasks(
+    await runTaskCommand(
       projectId,
-      items as {
-        id: string;
-        status: ColumnId;
-        position: number;
-        updatedAt?: number;
-      }[],
+      { kind: 'human', user },
       {
+        type: 'reorder',
+        items: items.filter((item) => item !== null),
         movedTaskId:
           typeof body.movedTaskId === 'string' && body.movedTaskId.length <= 80
             ? body.movedTaskId
             : undefined,
-        actor: userActivityActor(user),
-        requireReviewRevision: true,
       },
     );
   } catch (error) {
