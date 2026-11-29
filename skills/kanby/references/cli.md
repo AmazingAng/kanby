@@ -16,7 +16,7 @@ If `kanby` is not installed and a Kanby checkout is available, run `node package
 | Your queue        | `kanby next --json`                                                                                                                   |
 | Comment / ask     | `kanby task comment <ref> "@login …" --json`                                                                                          |
 | Mention           | `kanby task mention <ref> @login[/agent] "…" --json`                                                                                  |
-| Hand off          | `kanby task handoff <ref> --to @login\|owner --reason awaiting_acceptance --note "…" --json`                                          |
+| Submit for review | `kanby task submit <ref> --to @login\|owner --note "…" --evidence "…" --json`                                                         |
 | List project      | `kanby project list --json`                                                                                                           |
 | List tasks        | `kanby task list [--status ideas\|building\|shipped] --json`                                                                          |
 | Inspect task      | `kanby task get <ref> --json`                                                                                                         |
@@ -37,7 +37,7 @@ If `kanby` is not installed and a Kanby checkout is available, run `node package
 | Attach file       | `kanby task attach <ref> <file> [--name "..."] [--type <mime>] --json`                                                                |
 | List attachments  | `kanby task attachments <ref> --json`                                                                                                 |
 | Download file     | `kanby task download <attachment-id> [--output <path>] [--force]`                                                                     |
-| Complete          | `kanby task complete <ref> [--message "..."] --json`                                                                                  |
+| Add evidence      | `kanby task evidence add <ref> <link-or-description> --json`                                                                          |
 | Archive           | `kanby task archive <ref> --json`                                                                                                     |
 | Release           | `kanby task release <ref> --json`                                                                                                     |
 
@@ -85,10 +85,10 @@ kanby task checklist check <ref> <first-verified-item-id> --json
 kanby task checklist check <ref> <second-verified-item-id> --json
 kanby task checklist <ref> --json
 # Only the user runs this after accepting the full deliverable:
-kanby task complete <ref> --message "Deadline creation verified; all acceptance criteria passed" --json
+kanby task submit <ref> --evidence "Deadline creation verified; all acceptance criteria passed" --json
 ```
 
-Replace item placeholders with IDs from the current list. `check <ref> 1` also selects the first current item; prefer IDs when concurrent edits are possible. Re-list and resolve again after a conflict. If any item remains unverified, report the blocker and leave the task open. Even when all items pass, leave the card in `building` for the user to mark complete after acceptance. `complete` does not automatically tick a checklist, and a successful API response is not evidence that the acceptance criteria passed.
+Replace item placeholders with IDs from the current list. `check <ref> 1` also selects the first current item; prefer IDs when concurrent edits are possible. Re-list and resolve again after a conflict. If any item remains unverified, report the blocker and leave the task open. Submit the verified delivery for human acceptance. The card stays in `building` until it is approved.
 
 ## Task attachments
 
@@ -121,18 +121,22 @@ kanby next --json
 kanby task get <ref> --json                 # turn, thread, unread since your last read (repeat while more remain)
 kanby task get <ref> --no-mark-read --json  # peek without advancing the cursor
 kanby task comment <ref> "@alice 需要你决定导出格式" --json
-kanby task handoff <ref> --to owner --reason awaiting_acceptance \
-  --note "验收：1) 登录 2) 退出 3) 附件 report.html" --json
+kanby task submit <ref> --to owner \
+  --note "验收登录与退出" --evidence "见附件 report.html" --json
 kanby task handoff <ref> --to @bob/agent --reason awaiting_review --note "复核迁移" --json
 ```
 
-`--to` accepts `@login` (a member), `@login/agent` (any agent of that member),
-`@login/<agent name>`, `owner` (your token's member), `self` or `none`. A
-handoff releases your claim unless `--keep-claim` is passed. A member handing a
-card that awaits acceptance back with `developing`/`blocked` records an
-acceptance rejection. Handoffs, rejections and @mentions notify the recipient
-through the project's Feishu/WeCom bots when configured. Comments, mentions,
-handoffs, progress and attachments never need the claim.
+`submit` accepts `--to owner` for the card owner or `--to @login` for a
+different human reviewer. Use `--evidence` for a delivery link or verification
+description. Supply it more than once to record separate items. Attachments and
+linked, merged PRs can also provide evidence. The human reviewer can approve or
+return the delivery with a reason. The old `handoff --reason awaiting_acceptance`
+uses the same evidence rules. `complete` is retired.
+
+Other handoff reasons accept `@login`, `@login/agent`, `@login/<agent name>`,
+`owner` (your token's member), `self`, or `none`. Submit and handoff release
+your claim unless you pass `--keep-claim`. Use comments, progress, attachments,
+or `task evidence add` to contribute while another Agent holds the claim.
 
 ## Historical reports and unified activity
 

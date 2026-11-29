@@ -1,3 +1,4 @@
+import { PATCH as webTaskPATCH } from '@/app/api/tasks/route';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -315,6 +316,7 @@ describe('handoff', () => {
       action: 'handoff',
       to: 'owner',
       reason: 'awaiting_acceptance',
+      evidence: ['Verified web flow'],
       note: '看登录和退出两条路径',
     });
     const payload = (await response.json()) as {
@@ -337,12 +339,18 @@ describe('handoff', () => {
     ).toEqual({ n: 0 });
     const event = database.sqlite
       .prepare(
-        "SELECT summary, body FROM task_events WHERE kind = 'turn.changed'",
+        "SELECT summary, body FROM task_events WHERE kind = 'submission.submitted'",
       )
       .get() as { summary: string; body: string };
-    expect(event.summary).toBe('Alice 的 codex 交给 Alice · 待验收');
+    expect(event.summary).toBe('Alice 的 codex 提交给 Alice 验收');
 
     const sent = sentBodies();
+    expect(
+      database.sqlite
+        .prepare('SELECT attempts FROM task_submission_outbox')
+        .all(),
+      JSON.stringify(vi.mocked(console.error).mock.calls),
+    ).toEqual([]);
     expect(sent.map((item) => item.url).sort()).toEqual(
       [feishuUrl, wecomUrl].sort(),
     );
@@ -366,44 +374,52 @@ describe('handoff', () => {
     expect(tasks.data[0]!.turn.user.login).toBe('alice');
   });
 
-  it('treats a handback from acceptance as a rejection and records failures without blocking', async () => {
+  it('records a failed return notification without blocking the committed decision', async () => {
     fetchMock.mockRejectedValue(new TypeError('network down'));
     seedChannel(database, 'bob-bot', 'user-2', 'wecom', wecomUrl);
-    await patch(bobToken, {
-      id: 'task-00000001',
-      action: 'handoff',
-      to: '@alice',
-      reason: 'awaiting_acceptance',
-    });
-    const rejected = await turnPOST(
-      await webRequest('alice', '/api/task-turn', 'POST', {
+    expect(
+      (
+        await patch(bobToken, {
+          id: 'task-00000001',
+          action: 'submit',
+          to: '@alice',
+          evidence: ['Verified web flow'],
+        })
+      ).status,
+    ).toBe(200);
+    const row = database.sqlite
+      .prepare('SELECT updated_at FROM tasks')
+      .get() as { updated_at: number };
+    const rejected = await webTaskPATCH(
+      await webRequest('alice', '/api/tasks', 'PATCH', {
         projectId: 'project-1',
-        taskId: 'task-00000001',
-        to: { kind: 'agent', userId: 'user-2', tokenId: bobTokenId },
-        reason: 'developing',
-        note: '退出后仍能看到旧数据',
+        id: 'task-00000001',
+        action: 'request_changes',
+        updatedAt: row.updated_at,
+        reason: '退出后仍能看到旧数据',
       }),
     );
-    const payload = (await rejected.json()) as {
-      rejected: boolean;
-      turn: { label: string; kind: string };
-    };
     expect(rejected.status).toBe(200);
-    expect(payload.rejected).toBe(true);
-    expect(payload.turn).toMatchObject({
-      kind: 'agent',
-      label: 'Bob 的 claude',
+    expect(await rejected.json()).toMatchObject({
+      task: { turn: { kind: 'agent', label: 'Bob 的 claude' } },
     });
     expect(
       database.sqlite
-        .prepare("SELECT summary FROM task_events WHERE kind = 'turn.rejected'")
+        .prepare(
+          "SELECT summary FROM task_events WHERE kind = 'submission.changes_requested'",
+        )
         .get(),
-    ).toEqual({ summary: 'Alice 打回了验收，交给 Bob 的 claude' });
+    ).toEqual({ summary: 'Alice 退回了交付' });
     expect(
       database.sqlite
         .prepare('SELECT status, error FROM notification_deliveries')
         .all(),
     ).toEqual([{ status: 'failed', error: 'TypeError' }]);
+    expect(
+      database.sqlite
+        .prepare('SELECT attempts FROM task_submission_outbox')
+        .get(),
+    ).toEqual({ attempts: 1 });
   });
 
   it('validates targets and reasons, and can clear a turn', async () => {

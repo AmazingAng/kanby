@@ -3,6 +3,7 @@ import {
   getSessionUser,
   isSameOriginMutation,
 } from '@/lib/auth';
+import { TaskSubmissionError } from '@/lib/task-submissions';
 import { getProjectRole, taskBelongsToProject } from '@/lib/db';
 import {
   isJsonContentType,
@@ -95,6 +96,11 @@ export async function POST(request: Request) {
       );
     return Response.json({ turn: result.turn, rejected: result.rejected });
   } catch (error) {
+    if (error instanceof TaskSubmissionError)
+      return Response.json(
+        { error: error.message, code: error.code },
+        { status: error.status },
+      );
     if (error instanceof TurnTaskNotFoundError)
       return Response.json({ error: error.message }, { status: 404 });
     throw error;

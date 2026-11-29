@@ -141,6 +141,7 @@ export const taskAttachments = sqliteTable(
   },
   (table) => [
     uniqueIndex('idx_task_attachments_object_key').on(table.objectKey),
+    index('idx_task_attachments_delivery').on(table.taskId, table.id),
     index('idx_task_attachments_project_task').on(
       table.projectId,
       table.taskId,
@@ -276,6 +277,8 @@ export const githubTaskLinks = sqliteTable(
     title: text('title').notNull(),
     state: text('state').notNull(),
     ciStatus: text('ci_status'),
+    headSha: text('head_sha'),
+    headUpdatedAt: integer('head_updated_at'),
     updatedAt: integer('updated_at').notNull(),
   },
   (table) => [
@@ -289,6 +292,60 @@ export const githubTaskLinks = sqliteTable(
       table.itemNumber,
     ),
   ],
+);
+
+export const taskSubmissions = sqliteTable(
+  'task_submissions',
+  {
+    taskId: text('task_id')
+      .primaryKey()
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    submitterUserId: text('submitter_user_id').notNull(),
+    submitterTokenId: text('submitter_token_id'),
+    acceptorUserId: text('acceptor_user_id').notNull(),
+    status: text('status').notNull(),
+    snapshot: text('snapshot'),
+    evidence: text('evidence').notNull().default('[]'),
+    evidenceHash: text('evidence_hash'),
+    submittedAt: integer('submitted_at').notNull(),
+  },
+  (table) => [
+    check(
+      'task_submissions_status',
+      sql`${table.status} IN ('pending', 'accepted', 'returned')`,
+    ),
+    index('idx_task_submissions_pending').on(table.status, table.submittedAt),
+  ],
+);
+
+export const taskDeliveryEvidence = sqliteTable(
+  'task_delivery_evidence',
+  {
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    value: text('value').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.taskId, table.value] })],
+);
+
+export const taskSubmissionOutbox = sqliteTable(
+  'task_submission_outbox',
+  {
+    eventId: text('event_id').primaryKey().notNull(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    payload: text('payload').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: integer('next_attempt_at').notNull(),
+  },
+  (table) => [index('idx_task_submission_outbox_due').on(table.nextAttemptAt)],
 );
 
 export const githubDeliveryRepositories = sqliteTable(

@@ -210,7 +210,7 @@ describe('Agent deadline creation and CLI completion workflow', () => {
     );
   });
 
-  it('runs create with deadline, claim, checklist checks and complete through the actual CLI and API', async () => {
+  it('runs create with deadline, claim, checklist checks and submit through the actual CLI and API', async () => {
     const url = await serve();
     const created = await cli(url, [
       'task',
@@ -251,22 +251,44 @@ describe('Agent deadline creation and CLI completion workflow', () => {
       (await cli(url, ['task', 'checklist', task.ref])).stdout,
     ) as TaskData['acceptanceCriteria'];
     expect(checked.map((item) => item.completed)).toEqual([true, true]);
-    const complete = await cli(url, [
+    const retired = await cli(url, ['task', 'complete', task.ref]);
+    expect(retired.status).not.toBe(0);
+    expect(retired.stderr).toContain('kanby task submit');
+    const added = await cli(url, [
       'task',
-      'complete',
+      'evidence',
+      'add',
       task.ref,
-      '--message',
-      'Tests pass; docs verified',
+      'CI log for deadline',
     ]);
-    expect(complete.status).toBe(0);
-    expect(JSON.parse(complete.stdout)).toMatchObject({
-      status: 'shipped',
-      due: '2026-09-30',
-      acceptanceCriteria: [{ completed: true }, { completed: true }],
+    expect(added.status).toBe(0);
+    expect(JSON.parse(added.stdout)).toEqual({ added: true });
+    const submitted = await cli(url, [
+      'task',
+      'submit',
+      task.ref,
+      '--note',
+      'Tests pass; docs verified',
+      '--evidence',
+      'Test log',
+      '--evidence',
+      'Docs review',
+    ]);
+    expect(submitted.status).toBe(0);
+    expect(JSON.parse(submitted.stdout)).toMatchObject({
+      task: {
+        status: 'building',
+        due: '2026-09-30',
+        submission: {
+          evidence: ['CI log for deadline', 'Docs review', 'Test log'],
+        },
+        acceptanceCriteria: [{ completed: true }, { completed: true }],
+      },
+      turn: { reason: 'awaiting_acceptance' },
     });
     expect(
       database.sqlite.prepare('SELECT status, due FROM tasks').get(),
-    ).toMatchObject({ status: 'shipped', due: '2026-09-30' });
+    ).toMatchObject({ status: 'building', due: '2026-09-30' });
   });
 
   it('consumes an empty deadline option placed before the creation title', async () => {

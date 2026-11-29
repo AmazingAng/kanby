@@ -4,6 +4,31 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'submission requires delivery evidence',
+    file: 'lib/task-submissions.ts',
+    from: '!evidence.length\n  )',
+    to: 'false\n  )',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'requires evidence, leaves the card',
+  },
+  {
+    name: 'submission acceptance checks the delivery inside its write',
+    file: 'lib/task-submissions.ts',
+    from: 'AND (${versionMatchesSql}) AND (${checklistCompleteSql})',
+    to: 'AND (${checklistCompleteSql})',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'rechecks the delivery inside the approval batch',
+  },
+  {
+    name: 'submission approval is restricted to the reviewer or owner',
+    file: 'lib/task-submissions.ts',
+    from: "(member.role !== 'owner' && actor.actorId !== submission.acceptor_user_id)",
+    to: 'false',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'keeps direct human completion available',
+  },
+
+  {
     name: 'Meow rejects management credentials',
     file: 'lib/meow.ts',
     from: 'if (!/^meow_[A-Za-z0-9_-]{16,256}$/.test(key))',
@@ -205,8 +230,8 @@ const mutations = [
   {
     name: 'mini incomplete checklist blocks acceptance',
     file: 'app/api/mini/tasks/route.ts',
-    from: 'task.acceptanceCriteria.some((item) => !item.completed)',
-    to: 'false',
+    from: 'requireCompleteChecklist: true,',
+    to: 'requireCompleteChecklist: false,',
     test: 'tests/weixin-mini.test.ts',
   },
   {
@@ -737,8 +762,8 @@ const mutations = [
   {
     name: 'Agent split claim ownership enforcement',
     file: 'app/api/v1/tasks/route.ts',
-    from: "['update', 'link', 'complete', 'split', 'archive']",
-    to: "['update', 'link', 'complete', 'archive']",
+    from: "['update', 'link', 'split', 'archive']",
+    to: "['update', 'link', 'archive']",
     test: 'tests/task-subtasks.test.ts',
   },
   {
@@ -954,8 +979,8 @@ const mutations = [
   {
     name: 'Agent archive active-claim enforcement',
     file: 'app/api/v1/tasks/route.ts',
-    from: "['update', 'link', 'complete', 'split', 'archive'].includes(",
-    to: "['update', 'link', 'complete', 'split'].includes(",
+    from: "['update', 'link', 'split', 'archive'].includes(",
+    to: "['update', 'link', 'split'].includes(",
     test: 'tests/agent-archive.test.ts',
   },
   {

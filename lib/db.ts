@@ -2,6 +2,12 @@ import { env } from 'cloudflare:workers';
 
 import type { AuthUser } from '@/lib/auth';
 import type { TaskAgentState } from '@/lib/task-activity';
+import {
+  pendingSubmissionSql,
+  submissionColumn,
+  submissionPendingError,
+  type TaskSubmission,
+} from '@/lib/task-submissions';
 import type { TaskAgentPresence } from '@/lib/task-presence-label';
 import {
   mapTurn,
@@ -48,6 +54,7 @@ export type TaskRecord = {
   agentState?: Omit<TaskAgentState, 'taskId'>;
   agentPresence?: TaskAgentPresence[];
   turn?: TaskTurn;
+  submission?: TaskSubmission;
 };
 
 export type TaskAcceptanceCriterionRecord = {
@@ -105,6 +112,7 @@ export type ProjectMemberRecord = {
 };
 
 type TaskRow = Partial<TurnRow> & {
+  submission_json?: string | null;
   id: string;
   task_number: number | null;
   title: string;
@@ -280,6 +288,9 @@ function mapTask(
     githubLink: githubLinks?.[0],
     githubLinks,
     agentState,
+    ...(row.submission_json
+      ? { submission: JSON.parse(row.submission_json) as TaskSubmission }
+      : {}),
     turn: mapTurn({
       turn_kind: row.turn_kind ?? null,
       turn_user_id: row.turn_user_id ?? null,
@@ -627,7 +638,7 @@ export async function listTasks(
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.parent_task_id,
-           ${TURN_ROW_COLUMNS}
+           ${TURN_ROW_COLUMNS}, ${submissionColumn}
          FROM tasks t ${TURN_ROW_JOINS}
          WHERE t.project_id = ? AND t.archived_at IS ${archived ? 'NOT NULL' : 'NULL'}
          ORDER BY ${archived ? 't.archived_at DESC' : "CASE t.status WHEN 'ideas' THEN 0 WHEN 'building' THEN 1 ELSE 2 END, t.position ASC"}`,
@@ -747,7 +758,7 @@ async function getTaskByKey(
   const task = await db
     .prepare(
       `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.parent_task_id,
-         ${TURN_ROW_COLUMNS}
+         ${TURN_ROW_COLUMNS}, ${submissionColumn}
        FROM tasks t ${TURN_ROW_JOINS}
        WHERE t.project_id = ? ${includeArchived ? '' : 'AND t.archived_at IS NULL'}
          AND ${typeof key === 'number' ? 't.task_number' : 't.id'} = ?`,
@@ -1487,6 +1498,8 @@ export async function updateTask(
     status: ColumnId;
     expectedUpdatedAt: number;
     agentTokenId?: string;
+    requireSubmission?: boolean;
+    requireCompleteChecklist?: boolean;
     activity?: {
       actor: TaskActivityActor;
       editSessionId?: string;
@@ -1512,6 +1525,63 @@ export async function updateTask(
       updated_at: number;
     }>();
   if (!existing) return null;
+  const {
+    finalizeTaskReview,
+    prepareTaskReview,
+    statusReviewGuard,
+    TaskSubmissionError,
+  } = await import('@/lib/task-submissions');
+  if (
+    input.agentTokenId &&
+    existing.status !== 'shipped' &&
+    input.status === 'shipped'
+  )
+    throw new TaskSubmissionError(
+      403,
+      'requires_human_acceptance',
+      '只有人可以通过验收',
+    );
+  if (input.status === 'ideas' && existing.status === 'building') {
+    const pending = await db
+      .prepare(
+        `SELECT ${pendingSubmissionSql} AS pending FROM tasks WHERE id = ? AND project_id = ?`,
+      )
+      .bind(input.id, projectId)
+      .first<{ pending: number }>();
+    if (pending?.pending) throw submissionPendingError();
+  }
+  const review =
+    input.status === 'shipped' && existing.status !== 'shipped'
+      ? await prepareTaskReview(
+          db,
+          projectId,
+          input.id,
+          input.activity?.actor,
+          'approve',
+          input.requireSubmission,
+        )
+      : null;
+  if (input.requireSubmission && !review)
+    throw new TaskSubmissionError(
+      409,
+      'no_pending_submission',
+      '卡片没有待验收的提交',
+    );
+  if (!review && input.requireCompleteChecklist) {
+    const incomplete = await db
+      .prepare(
+        'SELECT 1 FROM task_acceptance_items WHERE task_id = ? AND project_id = ? AND completed = 0 LIMIT 1',
+      )
+      .bind(input.id, projectId)
+      .first();
+    if (incomplete)
+      throw new TaskSubmissionError(
+        409,
+        'acceptance_incomplete',
+        '请先完成开发和全部验收项',
+      );
+  }
+  const guard = statusReviewGuard(input.status, review);
   const requestedOwnerIds = input.ownerIds ?? [input.ownerId];
   if (
     requestedOwnerIds.length < 1 ||
@@ -1569,6 +1639,8 @@ export async function updateTask(
     .prepare(
       `UPDATE tasks SET title = ?, note = ?, tag = ?, owner_id = ?, owner_login = ?, owner_name = ?, owner_avatar_url = ?, due = ?, status = ?, position = ?, updated_at = ?, assignee_revision = ?
      WHERE id = ? AND project_id = ? AND updated_at = ? AND archived_at IS NULL
+       AND ${guard.sql}
+       AND (? = 0 OR NOT EXISTS (SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0))
        AND (SELECT COUNT(*) FROM project_members WHERE project_id = ? AND user_id IN (${memberPlaceholders})) = ?
        AND (? IS NULL OR NOT EXISTS (
          SELECT 1 FROM task_agent_claims
@@ -1591,6 +1663,8 @@ export async function updateTask(
       input.id,
       projectId,
       input.expectedUpdatedAt,
+      ...guard.values,
+      input.requireCompleteChecklist ? 1 : 0,
       projectId,
       ...requestedOwnerIds,
       requestedOwnerIds.length,
@@ -1602,6 +1676,7 @@ export async function updateTask(
     );
   const statements: D1PreparedStatement[] = [
     updateStatement,
+    ...(review ? finalizeTaskReview(db, review, now) : []),
     db
       .prepare(
         `DELETE FROM task_assignees WHERE task_id = ? AND project_id = ?
@@ -1696,7 +1771,7 @@ export async function updateTask(
   const updated = await db
     .prepare(
       `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.parent_task_id,
-         ${TURN_ROW_COLUMNS}
+         ${TURN_ROW_COLUMNS}, ${submissionColumn}
        FROM tasks t ${TURN_ROW_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL`,
     )
     .bind(input.id, projectId)
@@ -1900,10 +1975,21 @@ export async function setTaskArchived(
   await ensureSchema();
   const db = database();
   const now = Math.max(Date.now(), expectedUpdatedAt + 1);
+  const agent = activityActor?.source === 'agent';
+  if (agent && archived) {
+    const pending = await db
+      .prepare(
+        `SELECT ${pendingSubmissionSql} AS pending FROM tasks WHERE id = ? AND project_id = ?`,
+      )
+      .bind(taskId, projectId)
+      .first<{ pending: number }>();
+    if (pending?.pending) throw submissionPendingError();
+  }
   const updateStatement = db
     .prepare(
       archived
-        ? 'UPDATE tasks SET archived_at = ?, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ?'
+        ? `UPDATE tasks SET archived_at = ?, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL
+          AND updated_at = ? ${agent ? `AND NOT ${pendingSubmissionSql}` : ''}`
         : 'UPDATE tasks SET archived_at = NULL, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NOT NULL AND updated_at = ?',
     )
     .bind(
@@ -2077,65 +2163,116 @@ export async function permanentlyDeleteArchivedTask(
 
 export async function reorderTasks(
   projectId: string,
-  items: { id: string; status: ColumnId; position: number }[],
-  activity?: { movedTaskId: string; actor: TaskActivityActor },
+  items: {
+    id: string;
+    status: ColumnId;
+    position: number;
+    updatedAt?: number;
+  }[],
+  activity?: {
+    movedTaskId?: string;
+    actor: TaskActivityActor;
+    requireReviewRevision?: boolean;
+  },
 ): Promise<void> {
   await ensureSchema();
   const db = database();
-  const movedBefore = activity
-    ? await db
-        .prepare(
-          'SELECT status, updated_at FROM tasks WHERE id = ? AND project_id = ? AND archived_at IS NULL',
-        )
-        .bind(activity.movedTaskId, projectId)
-        .first<{ status: ColumnId; updated_at: number }>()
-    : null;
-  const movedAfter = activity
-    ? items.find((item) => item.id === activity.movedTaskId)
-    : undefined;
+  const { finalizeTaskReview, prepareTaskReview, statusReviewGuard } =
+    await import('@/lib/task-submissions');
+  const rows = await db
+    .prepare(`SELECT id, status, updated_at, ${pendingSubmissionSql} AS pending
+    FROM tasks WHERE project_id = ? AND archived_at IS NULL
+      AND id IN (SELECT value FROM json_each(?))`)
+    .bind(projectId, JSON.stringify(items.map(({ id }) => id)))
+    .all<{
+      id: string;
+      status: ColumnId;
+      updated_at: number;
+      pending: number;
+    }>();
+  const before = new Map(rows.results.map((row) => [row.id, row]));
   const now = Math.max(
     Date.now(),
-    movedBefore ? Number(movedBefore.updated_at) + 1 : 0,
+    ...rows.results.map((row) => row.updated_at + 1),
   );
-  const statements: D1PreparedStatement[] = [
-    ...items.map((item) =>
+  const commands = await Promise.all(
+    items.map(async (item) => {
+      const previous = before.get(item.id);
+      if (!previous) return null;
+      if (previous.pending && item.status === 'ideas')
+        throw submissionPendingError();
+      const review =
+        item.status === 'shipped' && previous.status !== 'shipped'
+          ? await prepareTaskReview(
+              db,
+              projectId,
+              item.id,
+              activity?.actor,
+              'approve',
+            )
+          : null;
+      if (
+        review &&
+        activity?.requireReviewRevision &&
+        item.updatedAt !== previous.updated_at
+      )
+        throw new TaskRevisionConflictError(previous.updated_at);
+      const guard = statusReviewGuard(item.status, review);
+      return { item, previous, review, guard };
+    }),
+  );
+  const statements: D1PreparedStatement[] = [];
+  const statusWrites: number[] = [];
+  for (const command of commands) {
+    if (!command) continue;
+    const { item, previous, review, guard } = command;
+    if (item.status !== previous.status) statusWrites.push(statements.length);
+    statements.push(
       db
-        .prepare(
-          'UPDATE tasks SET status = ?, position = ?, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL',
-        )
-        .bind(item.status, item.position, now, item.id, projectId),
-    ),
+        .prepare(`UPDATE tasks SET status = ?, position = ?, updated_at = ?
+      WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ? AND ${guard.sql}`)
+        .bind(
+          item.status,
+          item.position,
+          now,
+          item.id,
+          projectId,
+          previous.updated_at,
+          ...guard.values,
+        ),
+    );
+    if (review) statements.push(...finalizeTaskReview(db, review, now));
+    if (
+      activity &&
+      activity.movedTaskId === item.id &&
+      previous.status !== item.status
+    ) {
+      const { prepareTaskActivityStatement } =
+        await import('@/lib/task-activity');
+      statements.push(
+        prepareTaskActivityStatement(
+          db,
+          {
+            projectId,
+            taskId: item.id,
+            source: 'user',
+            kind: 'task.moved',
+            ...activity.actor,
+            summary: `${activity.actor.actorName} 移动了任务`,
+            metadata: { from: previous.status, to: item.status },
+            createdAt: now,
+          },
+          { onlyIfTaskUpdatedAt: now },
+        ),
+      );
+    }
+  }
+  statements.push(
     db
       .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
       .bind(now, projectId),
-  ];
-  if (
-    activity &&
-    movedBefore &&
-    movedAfter &&
-    movedBefore.status !== movedAfter.status
-  ) {
-    const { prepareTaskActivityStatement } =
-      await import('@/lib/task-activity');
-    statements.push(
-      prepareTaskActivityStatement(
-        db,
-        {
-          projectId,
-          taskId: activity.movedTaskId,
-          source: 'user',
-          kind: 'task.moved',
-          ...activity.actor,
-          summary: `${activity.actor.actorName} 移动了任务`,
-          metadata: {
-            from: movedBefore.status,
-            to: movedAfter.status,
-          },
-          createdAt: now,
-        },
-        { onlyIfTaskUpdatedAt: now },
-      ),
-    );
-  }
-  await db.batch(statements);
+  );
+  const results = await db.batch(statements);
+  if (statusWrites.some((index) => !results[index]?.meta.changes))
+    throw new TaskRevisionConflictError(now);
 }

@@ -8,6 +8,7 @@ export type NotificationKind = 'feishu' | 'wecom';
 export type NotificationEventKind =
   | 'turn.changed'
   | 'turn.rejected'
+  | 'submission.stale'
   | 'mention';
 
 export type NotificationChannelRecord = {
@@ -228,11 +229,13 @@ export function notificationText(
 ) {
   const who = recipientNames.join('、');
   const headline =
-    event.kind === 'mention'
-      ? `${event.actorName} 在 ${event.taskRef} 提到了 ${who}`
-      : event.kind === 'turn.rejected'
-        ? `${event.taskRef} 验收被 ${event.actorName} 打回，轮到 ${who}`
-        : `${event.taskRef} 轮到 ${who}${event.reasonLabel ? `（${event.reasonLabel}）` : ''}`;
+    event.kind === 'submission.stale'
+      ? `${event.taskRef} 交付已变化，请重新提交验收`
+      : event.kind === 'mention'
+        ? `${event.actorName} 在 ${event.taskRef} 提到了 ${who}`
+        : event.kind === 'turn.rejected'
+          ? `${event.taskRef} 验收被 ${event.actorName} 打回，轮到 ${who}`
+          : `${event.taskRef} 轮到 ${who}${event.reasonLabel ? `（${event.reasonLabel}）` : ''}`;
   return [
     `[Kanby] ${headline}`,
     `任务：${clip(event.taskTitle, 120)}`,
@@ -315,6 +318,7 @@ async function recordDelivery(
   channel: { id: string; kind: string },
   event: TaskNotification,
   error: string | null,
+  deliveryId: string = crypto.randomUUID(),
 ) {
   if (error)
     // Never log the webhook URL: it embeds the bot key.
@@ -324,10 +328,11 @@ async function recordDelivery(
   await database()
     .prepare(
       `INSERT INTO notification_deliveries (id, project_id, channel_id, task_id, event_kind, status, error, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET status = excluded.status, error = excluded.error, created_at = excluded.created_at`,
     )
     .bind(
-      crypto.randomUUID(),
+      deliveryId,
       event.projectId,
       channel.id,
       event.taskId,
@@ -339,15 +344,34 @@ async function recordDelivery(
     .run();
 }
 
-export async function sendTaskNotification(event: TaskNotification) {
-  if (recoverySnapshot() || event.recipients.length === 0) return;
+export async function sendTaskNotification(
+  event: TaskNotification,
+  outboxId?: string,
+) {
+  const deliveryId = (channel: string) =>
+    outboxId ? `submission:${outboxId}:${channel}` : undefined;
+  async function alreadySent(channel: string) {
+    const id = deliveryId(channel);
+    return Boolean(
+      id &&
+      (await database()
+        .prepare(
+          "SELECT 1 FROM notification_deliveries WHERE id = ? AND status IN ('sent', 'accepted')",
+        )
+        .bind(id)
+        .first()),
+    );
+  }
+  if (recoverySnapshot() || event.recipients.length === 0) return true;
   await ensureSchema();
   const recipientIds = [
     ...new Set(event.recipients.map((item) => item.userId)),
   ];
   const configuredMeow = await meowUsers(recipientIds);
-  await Promise.all(
+  const meowResults = await Promise.all(
     [...configuredMeow].map(async (userId) => {
+      const channel = `meow:${userId}`;
+      if (await alreadySent(channel)) return true;
       const names = event.recipients
         .filter((r) => r.userId === userId)
         .map((r) => r.name);
@@ -361,12 +385,15 @@ export async function sendTaskNotification(event: TaskNotification) {
           session_id: event.taskId,
         },
         'attention',
+        deliveryId(channel),
       );
       await recordDelivery(
-        { id: `meow:${userId}`, kind: 'meow' },
+        { id: channel, kind: 'meow' },
         event,
         error,
+        deliveryId(channel),
       );
+      return !error;
     }),
   );
   // Members configured for Meow never fall back after an ambiguous send.
@@ -379,6 +406,11 @@ export async function sendTaskNotification(event: TaskNotification) {
   const deliveredByWeixin = new Set<string>();
   await Promise.all(
     [...weixinUsers].map(async (userId) => {
+      const channel = `weixin:${userId}`;
+      if (await alreadySent(channel)) {
+        deliveredByWeixin.add(userId);
+        return;
+      }
       const names = event.recipients
         .filter((recipient) => recipient.userId === userId)
         .map((recipient) => recipient.name);
@@ -388,9 +420,10 @@ export async function sendTaskNotification(event: TaskNotification) {
       );
       if (!error) deliveredByWeixin.add(userId);
       await recordDelivery(
-        { id: `weixin:${userId}`, kind: 'weixin' },
+        { id: channel, kind: 'weixin' },
         event,
         error,
+        deliveryId(channel),
       ).catch((logError: unknown) =>
         console.error('Kanby notification log failed', logError),
       );
@@ -405,7 +438,7 @@ export async function sendTaskNotification(event: TaskNotification) {
     )
     .bind(event.projectId, JSON.stringify(recipientIds))
     .all<ChannelRow>();
-  await Promise.all(
+  const results = await Promise.all(
     channels.results
       .filter(
         (channel) =>
@@ -414,16 +447,29 @@ export async function sendTaskNotification(event: TaskNotification) {
             !deliveredByWeixin.has(channel.user_id)),
       )
       .map(async (channel) => {
+        if (await alreadySent(channel.id)) return true;
         const names = channel.user_id
           ? event.recipients
               .filter((recipient) => recipient.userId === channel.user_id)
               .map((recipient) => recipient.name)
           : event.recipients.map((recipient) => recipient.name);
         const error = await deliver(channel, notificationText(event, names));
-        await recordDelivery(channel, event, error).catch((logError: unknown) =>
+        await recordDelivery(
+          channel,
+          event,
+          error,
+          deliveryId(channel.id),
+        ).catch((logError: unknown) =>
           console.error('Kanby notification log failed', logError),
         );
+        return !error;
       }),
+  );
+  if (configuredMeow.size > 0) return meowResults.every(Boolean);
+  return (
+    deliveredByWeixin.size > 0 ||
+    results.some(Boolean) ||
+    (weixinUsers.size === 0 && results.length === 0)
   );
 }
 

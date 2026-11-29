@@ -6,6 +6,7 @@ import {
 import {
   createTask,
   getProjectRole,
+  getTaskById,
   listTasks,
   permanentlyDeleteArchivedTask,
   reorderTasks,
@@ -16,6 +17,10 @@ import {
   type TaskTag,
 } from '@/lib/db';
 import { attachmentStorage } from '@/lib/storage';
+import {
+  requestTaskChanges,
+  TaskSubmissionError,
+} from '@/lib/task-submissions';
 import { userActivityActor } from '@/lib/task-activity';
 import {
   isJsonContentType,
@@ -48,6 +53,13 @@ async function taskJsonBody(request: Request) {
       ),
     };
   return { ok: true as const, body: parsed.body };
+}
+
+function submissionError(error: TaskSubmissionError) {
+  return Response.json(
+    { error: error.message, code: error.code },
+    { status: error.status },
+  );
 }
 
 export async function GET(request: Request) {
@@ -174,6 +186,7 @@ export async function PUT(request: Request) {
       },
     });
   } catch (error) {
+    if (error instanceof TaskSubmissionError) return submissionError(error);
     if (error instanceof TaskRevisionConflictError) {
       return Response.json(
         {
@@ -201,6 +214,47 @@ export async function PATCH(request: Request) {
   const projectId = typeof body.projectId === 'string' ? body.projectId : '';
   if (!projectId || !(await getProjectRole(projectId, user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
+  if (body.action === 'approve' || body.action === 'request_changes') {
+    const id = typeof body.id === 'string' ? body.id : '';
+    const updatedAt = body.updatedAt;
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (
+      !id ||
+      id.length > 80 ||
+      typeof updatedAt !== 'number' ||
+      !Number.isSafeInteger(updatedAt) ||
+      updatedAt < 1 ||
+      (body.action === 'request_changes' && (!reason || reason.length > 1000))
+    )
+      return Response.json({ error: '无效的验收操作' }, { status: 400 });
+    const actor = userActivityActor(user);
+    try {
+      const task = await getTaskById(projectId, id);
+      if (!task) return Response.json({ error: '卡片不存在' }, { status: 404 });
+      if (body.action === 'request_changes') {
+        await requestTaskChanges(projectId, id, actor, updatedAt, reason);
+        return Response.json({ task: await getTaskById(projectId, id) });
+      }
+      const approved = await updateTask(projectId, {
+        ...task,
+        ownerId: task.owner.id,
+        ownerIds: task.owners.map((owner) => owner.id),
+        status: 'shipped',
+        expectedUpdatedAt: updatedAt,
+        requireSubmission: true,
+        activity: { actor },
+      });
+      return Response.json({ task: approved });
+    } catch (error) {
+      if (error instanceof TaskSubmissionError) return submissionError(error);
+      if (error instanceof TaskRevisionConflictError)
+        return Response.json(
+          { error: '卡片已更新，请刷新后重试' },
+          { status: 409 },
+        );
+      throw error;
+    }
+  }
   if (body.action === 'archive' || body.action === 'restore') {
     const id = typeof body.id === 'string' ? body.id : '';
     const expectedUpdatedAt = Number(body.updatedAt);
@@ -246,6 +300,7 @@ export async function PATCH(request: Request) {
       id?: unknown;
       status?: unknown;
       position?: unknown;
+      updatedAt?: unknown;
     };
     if (
       typeof value.id !== 'string' ||
@@ -260,20 +315,45 @@ export async function PATCH(request: Request) {
       id: value.id,
       status: value.status as ColumnId,
       position: Number(value.position),
+      updatedAt:
+        typeof value.updatedAt === 'number' &&
+        Number.isSafeInteger(value.updatedAt)
+          ? value.updatedAt
+          : undefined,
     };
   });
-  if (items.some((item) => item === null))
+  if (
+    items.some((item) => item === null) ||
+    new Set(items.map((item) => item?.id)).size !== items.length
+  )
     return Response.json({ error: 'Invalid order' }, { status: 400 });
-  await reorderTasks(
-    projectId,
-    items as { id: string; status: ColumnId; position: number }[],
-    typeof body.movedTaskId === 'string' && body.movedTaskId.length <= 80
-      ? {
-          movedTaskId: body.movedTaskId,
-          actor: userActivityActor(user),
-        }
-      : undefined,
-  );
+  try {
+    await reorderTasks(
+      projectId,
+      items as {
+        id: string;
+        status: ColumnId;
+        position: number;
+        updatedAt?: number;
+      }[],
+      {
+        movedTaskId:
+          typeof body.movedTaskId === 'string' && body.movedTaskId.length <= 80
+            ? body.movedTaskId
+            : undefined,
+        actor: userActivityActor(user),
+        requireReviewRevision: true,
+      },
+    );
+  } catch (error) {
+    if (error instanceof TaskSubmissionError) return submissionError(error);
+    if (error instanceof TaskRevisionConflictError)
+      return Response.json(
+        { error: '卡片已更新，请刷新后重试' },
+        { status: 409 },
+      );
+    throw error;
+  }
   return Response.json({ ok: true });
 }
 

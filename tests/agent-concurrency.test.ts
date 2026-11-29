@@ -87,7 +87,7 @@ describe('Agent mutation coordination', () => {
     });
   });
 
-  it('does not let another Agent Token complete a claimed task', async () => {
+  it('does not let another Agent Token submit a claimed task', async () => {
     const task = seedTask(database, { id: 'task-claimed' });
     expect(
       (
@@ -104,7 +104,7 @@ describe('Agent mutation coordination', () => {
     const blocked = await PATCH(
       agentRequest(
         tokenTwo,
-        { id: task.id, action: 'complete' },
+        { id: task.id, action: 'submit', evidence: ['Test report'] },
         'complete-task-key',
       ),
     );

@@ -1,3 +1,4 @@
+import { pendingSubmissionSql } from '@/lib/task-submissions';
 import { database, ensureSchema, type ColumnId } from '@/lib/db';
 import type {
   GitHubInstallation,
@@ -418,8 +419,8 @@ export async function saveGitHubTaskLink(
   const [result] = await db.batch([
     db
       .prepare(
-        `INSERT INTO github_task_links (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?
+        `INSERT INTO github_task_links (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at, head_sha, head_updated_at)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?
      WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND archived_at IS NULL)
        AND EXISTS (SELECT 1 FROM github_project_repositories WHERE project_id = ? AND repository_id = ?)
        AND (? IS NULL OR NOT EXISTS (
@@ -428,7 +429,11 @@ export async function saveGitHubTaskLink(
      ))
      ON CONFLICT(task_id, repository_id, kind, item_number) DO UPDATE SET branch = excluded.branch, url = excluded.url,
        title = excluded.title, state = CASE WHEN github_task_links.state = 'merged' THEN 'merged' ELSE excluded.state END,
-       updated_at = excluded.updated_at`,
+       updated_at = excluded.updated_at,
+       head_sha = CASE WHEN excluded.head_sha IS NOT NULL AND (github_task_links.head_updated_at IS NULL OR
+         excluded.head_updated_at >= github_task_links.head_updated_at) THEN excluded.head_sha ELSE github_task_links.head_sha END,
+       head_updated_at = CASE WHEN excluded.head_sha IS NOT NULL AND (github_task_links.head_updated_at IS NULL OR
+         excluded.head_updated_at >= github_task_links.head_updated_at) THEN excluded.head_updated_at ELSE github_task_links.head_updated_at END`,
       )
       .bind(
         taskId,
@@ -441,6 +446,8 @@ export async function saveGitHubTaskLink(
         item.title,
         item.state,
         now,
+        item.headSha ?? null,
+        item.headUpdatedAt ?? null,
         taskId,
         projectId,
         projectId,
@@ -949,6 +956,8 @@ export async function updateLinkedTasksFromGitHub(input: {
   branch?: string | null;
   targetStatus?: ColumnId;
   automationTrigger?: 'pull_request_opened' | 'completed';
+  headSha?: string;
+  headUpdatedAt?: number;
   activity?: GitHubTaskActivityInput;
 }) {
   await ensureSchema();
@@ -1032,7 +1041,13 @@ export async function updateLinkedTasksFromGitHub(input: {
       db
         .prepare(
           `UPDATE github_task_links
-           SET title = ?, state = ?, url = ?, branch = COALESCE(?, branch), updated_at = ?
+           SET title = ?, state = ?, url = ?, branch = COALESCE(?, branch), updated_at = ?,
+             head_sha = CASE
+               WHEN ? IS NULL THEN head_sha
+               WHEN head_updated_at IS NULL OR ? > head_updated_at THEN ?
+               WHEN ? = head_updated_at AND head_sha IS NOT ? THEN NULL
+               ELSE head_sha END,
+             head_updated_at = CASE WHEN ? IS NOT NULL AND (head_updated_at IS NULL OR ? > head_updated_at) THEN ? ELSE head_updated_at END
            WHERE task_id = ? AND repository_id = ? AND kind = ? AND item_number = ?
              AND (state <> 'merged' OR ? = 'merged')`,
         )
@@ -1042,6 +1057,14 @@ export async function updateLinkedTasksFromGitHub(input: {
           input.url,
           input.branch ?? null,
           now,
+          input.headSha ?? null,
+          input.headUpdatedAt ?? null,
+          input.headSha ?? null,
+          input.headUpdatedAt ?? null,
+          input.headSha ?? null,
+          input.headSha ?? null,
+          input.headUpdatedAt ?? null,
+          input.headUpdatedAt ?? null,
           link.task_id,
           input.repositoryId,
           input.kind,
@@ -1050,7 +1073,8 @@ export async function updateLinkedTasksFromGitHub(input: {
         ),
       db
         .prepare(
-          'UPDATE tasks SET status = COALESCE(?, status), updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL',
+          `UPDATE tasks SET status = CASE WHEN ${pendingSubmissionSql} THEN status ELSE COALESCE(?, status) END,
+            updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND project_id = ? AND archived_at IS NULL`,
         )
         .bind(targetStatus, taskUpdatedAt, link.task_id, link.project_id),
       db

@@ -3,10 +3,13 @@ import { env } from 'cloudflare:workers';
 import * as auth from '@/app/api/mini/auth/route';
 import * as account from '@/app/api/mini/account/route';
 import * as tasks from '@/app/api/mini/tasks/route';
+import { PATCH as agentTask } from '@/app/api/v1/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import {
+  agentRequest,
   configureEnvironment,
+  seedAgentToken,
   origin,
   seedProject,
   seedTask,
@@ -456,6 +459,72 @@ describe('mini identity and member API', () => {
 });
 
 describe('mini adversarial and concurrency checks', () => {
+  it('uses the existing mini accept action for fresh submissions and returns the stale code', async () => {
+    const token = await paired();
+    const agentToken = seedAgentToken(
+      db,
+      '6a97128e-51d6-4d5d-891a-fb508a3c3e7d',
+      'd'.repeat(48),
+      'Review Agent',
+    );
+    const taskId = 'task-00000001';
+    const submission = () => ({
+      id: taskId,
+      action: 'submit',
+      evidence: ['CI logs'],
+    });
+    expect(
+      (await agentTask(agentRequest(agentToken, submission(), 'mini-submit-1')))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await agentTask(
+          agentRequest(
+            agentToken,
+            {
+              id: taskId,
+              action: 'evidence.add',
+              evidence: 'Updated CI report',
+            },
+            'mini-evidence-1',
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    const approve = () => {
+      const row = db.sqlite
+        .prepare('SELECT updated_at FROM tasks WHERE id = ?')
+        .get(taskId);
+      return tasks.POST(
+        request(
+          'tasks',
+          'POST',
+          {
+            projectId: 'project-1',
+            taskId,
+            action: 'accept',
+            updatedAt: row?.updated_at,
+          },
+          token,
+        ),
+      );
+    };
+    const stale = await approve();
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: 'submission_stale' });
+    expect(
+      (await agentTask(agentRequest(agentToken, submission(), 'mini-submit-2')))
+        .status,
+    ).toBe(200);
+    const accepted = await approve();
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({
+      task: { status: 'shipped' },
+    });
+    expect((await approve()).status).toBe(409);
+  });
+
   it('allows only one binding winner, rejects reassignment, and never creates users', async () => {
     const pending = await payload(await login());
     db.sqlite
@@ -1026,7 +1095,7 @@ describe('mini board and scoped detail regressions', () => {
       INSERT INTO task_attachments VALUES ('attachment-1','project-1','task-00000001','object-1','proof.txt','text/plain',12,'user-1',1);
       INSERT INTO task_acceptance_items VALUES ('criterion-1','project-1','task-00000001','Verify',1,0,'user-1',1,2);
       INSERT INTO github_repositories (id,installation_id,name,full_name,html_url,default_branch,private,updated_at) VALUES ('repo-1','install-1','kanby','org/kanby','https://github.com/org/kanby','main',0,1);
-      INSERT INTO github_task_links VALUES ('task-00000001','project-1','repo-1','pull_request',42,NULL,'https://github.com/org/kanby/pull/42','Fix','open','success',1);
+      INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,branch,url,title,state,ci_status,updated_at) VALUES ('task-00000001','project-1','repo-1','pull_request',42,NULL,'https://github.com/org/kanby/pull/42','Fix','open','success',1);
     `);
     db.sqlite
       .prepare('INSERT INTO task_agent_claims VALUES (?,?,?,?,?,?,?)')
@@ -1235,7 +1304,7 @@ describe('mini board and scoped detail regressions', () => {
           );
         db.sqlite
           .prepare(
-            'INSERT INTO github_task_links VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,branch,url,title,state,ci_status,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
           )
           .run(
             id,

@@ -136,7 +136,7 @@ describe('transactional metric collection and read boundaries', () => {
     ).rejects.toThrow();
     expect(rows()).toHaveLength(count);
   });
-  it('tracks Agent complete, browser moves, GitHub automation and idempotent retries', async () => {
+  it('counts a human approval after Agent submission and keeps GitHub metrics consistent', async () => {
     const task = await createTask(user, 'project-1', {
       title: 'One',
       status: 'building',
@@ -144,11 +144,24 @@ describe('transactional metric collection and read boundaries', () => {
     const request = () =>
       agentRequest(
         token,
-        { id: task.id, action: 'complete' },
-        'metrics-complete',
+        { id: task.id, action: 'submit', evidence: ['Verified test run'] },
+        'metrics-submit',
       );
     expect((await agentTask(request())).status).toBe(200);
     expect((await agentTask(request())).status).toBe(200);
+    expect(rows().map((r) => JSON.parse(r.state).status)).toEqual(['building']);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS count FROM task_events WHERE kind = 'submission.submitted'",
+        )
+        .get(),
+    ).toEqual({ count: 1 });
+    await reorderTasks(
+      'project-1',
+      [{ id: task.id, status: 'shipped', position: 0 }],
+      { movedTaskId: task.id, actor },
+    );
     expect(rows().map((r) => JSON.parse(r.state).status)).toEqual([
       'building',
       'shipped',

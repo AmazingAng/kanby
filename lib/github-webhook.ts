@@ -139,6 +139,11 @@ export async function processGitHubWebhook(
         url: targetUrl,
         branch: branch || null,
         automationTrigger,
+        headSha:
+          kind === 'pull_request'
+            ? text(object(item.head).sha) || undefined
+            : undefined,
+        headUpdatedAt: Date.parse(text(item.updated_at)) || undefined,
         activity: { deliveryId, action, actorLogin, actorAvatarUrl, summary },
       });
       if (kind === 'pull_request' && !onlyProjectId) {

@@ -64,6 +64,12 @@ import {
   type EventPosition,
   type TurnTarget,
 } from '@/lib/turns';
+import {
+  addTaskDeliveryEvidence,
+  parseDeliveryEvidence,
+  submitTaskForAcceptance,
+  TaskSubmissionError,
+} from '@/lib/task-submissions';
 import type { AgentIdentity } from '@/lib/agent';
 
 export const dynamic = 'force-dynamic';
@@ -315,6 +321,12 @@ export async function POST(request: Request) {
   const body = parsed.body;
   const title = typeof body.title === 'string' ? body.title.trim() : '';
   const status = validColumn(body.status) ? body.status : 'ideas';
+  if (status === 'shipped')
+    return fail(
+      'requires_human_acceptance',
+      'Use kanby task submit for human acceptance',
+      403,
+    );
   if (!title || title.length > 160)
     return fail(
       'invalid_task',
@@ -383,6 +395,18 @@ export async function PATCH(request: Request) {
   const body = parsed.body;
   const action = typeof body.action === 'string' ? body.action : 'update';
   const reference = typeof body.id === 'string' ? body.id.trim() : '';
+  if (action === 'complete')
+    return fail(
+      'complete_removed',
+      'Run kanby task submit <ref> --evidence <evidence> to request human acceptance',
+      410,
+    );
+  if (action === 'update' && body.status === 'shipped')
+    return fail(
+      'requires_human_acceptance',
+      'Use kanby task submit for human acceptance',
+      403,
+    );
   if (!reference)
     return fail('invalid_task', 'Task id or ref is required', 400);
   const task = await taskByReference(
@@ -399,7 +423,9 @@ export async function PATCH(request: Request) {
   if (
     // Claims guard code work and card structure only. Progress, comments,
     // handoffs and attachments stay open so reviewers can always speak.
-    (['update', 'link', 'complete', 'split', 'archive'].includes(action) ||
+    (['update', 'link', 'split', 'archive'].includes(action) ||
+      action === 'submit' ||
+      (action === 'handoff' && body.reason === 'awaiting_acceptance') ||
       checklistActions.has(action)) &&
     !(await canMutateTask(auth, task.id))
   ) {
@@ -515,6 +541,72 @@ export async function PATCH(request: Request) {
             userId: mention.userId,
             tokenId: mention.tokenId,
           })),
+        },
+      };
+    } else if (action === 'evidence.add') {
+      const evidence = parseDeliveryEvidence([body.evidence])?.[0];
+      if (!evidence)
+        return reject(
+          'invalid_evidence',
+          'Provide an evidence link or description up to 500 characters',
+          400,
+        );
+      response = {
+        ok: true,
+        data: await addTaskDeliveryEvidence({
+          projectId: auth.projectId,
+          taskId: task.id,
+          actor: agentCollabActor(auth),
+          evidence,
+        }),
+      };
+    } else if (
+      action === 'submit' ||
+      (action === 'handoff' && body.reason === 'awaiting_acceptance')
+    ) {
+      const target =
+        body.to === undefined || body.to === 'owner'
+          ? { kind: 'member', userId: task.owner.id }
+          : await handoffTarget(auth, body.to);
+      if (!target || target === 'invalid' || target.kind !== 'member')
+        return reject(
+          'invalid_acceptor',
+          'Use --to owner or @login to choose a human reviewer',
+          400,
+        );
+      const note = typeof body.note === 'string' ? body.note.trim() : '';
+      const evidence = parseDeliveryEvidence(
+        body.evidence === undefined ? [] : body.evidence,
+      );
+      if (
+        !evidence ||
+        (body.note !== undefined && typeof body.note !== 'string') ||
+        note.length > MAX_TURN_NOTE_LENGTH
+      )
+        return reject(
+          'invalid_submission',
+          'Provide up to 12 delivery evidence entries of 500 characters and a valid handoff note',
+          400,
+        );
+      const result = await submitTaskForAcceptance({
+        projectId: auth.projectId,
+        taskId: task.id,
+        actor: agentCollabActor(auth),
+        acceptorId: target.userId,
+        note: note || null,
+        evidence,
+        release: body.release !== false,
+      });
+      const updated = await getTaskById(auth.projectId, task.id);
+      if (!updated) return reject('not_found', 'Task no longer exists', 404);
+      response = {
+        ok: true,
+        data: {
+          task: publicTask(updated),
+          turn: updated.turn,
+          rejected: false,
+          released: result.released,
+          ...(action === 'handoff' ? { deprecated: 'use submit' } : {}),
         },
       };
     } else if (action === 'handoff') {
@@ -707,27 +799,6 @@ export async function PATCH(request: Request) {
           response = { ok: true, data: result };
         }
       }
-    } else if (action === 'complete') {
-      const updated = await updateTask(auth.projectId, {
-        ...task,
-        id: task.id,
-        ownerId: task.owner.id,
-        ownerIds: task.owners.map((owner) => owner.id),
-        status: 'shipped',
-        expectedUpdatedAt: task.updatedAt,
-        agentTokenId: auth.tokenId,
-      });
-      if (!updated) return reject('not_found', 'Task no longer exists', 404);
-      await releaseTask(auth, task.id);
-      await recordAgentUpdate(
-        auth,
-        task.id,
-        'completed',
-        typeof body.message === 'string' && body.message.trim()
-          ? body.message.trim().slice(0, 1000)
-          : 'Completed task',
-      );
-      response = { ok: true, data: publicTask(updated) };
     } else if (action === 'archive') {
       const archived = await setTaskArchived(
         auth.projectId,
@@ -894,11 +965,13 @@ export async function PATCH(request: Request) {
     } else {
       return reject(
         'invalid_action',
-        'Action must be update, split, claim, heartbeat, progress, comment, handoff, release, link, issue.route, complete, archive, or checklist.*',
+        'Action must be update, split, claim, heartbeat, progress, comment, handoff, submit, evidence.add, release, link, issue.route, archive, or checklist.*',
         400,
       );
     }
   } catch (error) {
+    if (error instanceof TaskSubmissionError)
+      return reject(error.code, error.message, error.status);
     if (
       error instanceof TaskRevisionConflictError ||
       error instanceof AcceptanceCriterionRevisionConflictError ||

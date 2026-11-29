@@ -24,6 +24,11 @@ import {
   type TaskActivityEvent,
 } from '@/lib/task-activity';
 
+import {
+  pendingSubmissionSql,
+  submissionPendingError,
+} from '@/lib/task-submissions';
+
 /** Actor of a collaboration write: a member, or one of a member's agents. */
 export type CollabActor = {
   source: 'user' | 'agent';
@@ -255,13 +260,15 @@ function resolveOpenMentionsStatement(
   taskId: string,
   userId: string,
   at: number,
+  afterTurnChange = false,
 ) {
   return database()
     .prepare(
       `UPDATE task_mentions SET resolved_at = ?
-       WHERE project_id = ? AND task_id = ? AND target_user_id = ? AND resolved_at IS NULL`,
+       WHERE project_id = ? AND task_id = ? AND target_user_id = ? AND resolved_at IS NULL
+         AND (? = 0 OR changes() > 0)`,
     )
-    .bind(at, projectId, taskId, userId);
+    .bind(at, projectId, taskId, userId, afterTurnChange ? 1 : 0);
 }
 
 export async function setTaskTurn(input: {
@@ -334,11 +341,11 @@ export async function setTaskTurn(input: {
       : null,
     to: target ? { ...target, reason, label: targetLabelText } : null,
   };
-  await db.batch([
+  const [change] = await db.batch([
     db
       .prepare(
         `UPDATE tasks SET turn_kind = ?, turn_user_id = ?, turn_token_id = ?, turn_reason = ?, turn_note = ?, turn_since = ?
-         WHERE id = ? AND project_id = ? AND archived_at IS NULL`,
+         WHERE id = ? AND project_id = ? AND archived_at IS NULL AND NOT ${pendingSubmissionSql}`,
       )
       .bind(
         target?.kind ?? null,
@@ -350,24 +357,30 @@ export async function setTaskTurn(input: {
         input.taskId,
         input.projectId,
       ),
-    prepareTaskActivityStatement(db, {
-      id: eventId,
-      projectId: input.projectId,
-      taskId: input.taskId,
-      kind,
-      ...activityActor(input.actor),
-      summary,
-      body: note,
-      metadata,
-      createdAt: now,
-    }),
+    prepareTaskActivityStatement(
+      db,
+      {
+        id: eventId,
+        projectId: input.projectId,
+        taskId: input.taskId,
+        kind,
+        ...activityActor(input.actor),
+        summary,
+        body: note,
+        metadata,
+        createdAt: now,
+      },
+      { onlyIfPreviousStatementChanged: true },
+    ),
     resolveOpenMentionsStatement(
       input.projectId,
       input.taskId,
       input.actor.userId,
       now,
+      true,
     ),
   ]);
+  if (!change?.meta.changes) throw submissionPendingError();
   const turn = await getTaskTurn(input.projectId, input.taskId);
   if (
     target &&

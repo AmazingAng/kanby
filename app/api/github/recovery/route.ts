@@ -16,6 +16,7 @@ import {
   isJsonContentType,
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
+import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { runWeixinReports } from '@/lib/weixin-reports';
 
 export const dynamic = 'force-dynamic';
@@ -46,12 +47,15 @@ export async function POST(request: Request) {
       secret,
     );
     if (!valid) return Response.json({ error: 'Forbidden' }, { status: 403 });
-    const [github, reports] = await Promise.allSettled([
+    const [github, reports, submissions] = await Promise.allSettled([
       runGitHubRecovery(),
       runWeixinReports(),
+      runTaskSubmissionNotifications({ scan: true }),
     ]);
     if (reports.status === 'rejected')
       console.error('Kanby WeChat report tick failed');
+    if (submissions.status === 'rejected')
+      console.error('Kanby submission notification tick failed');
     if (github.status === 'rejected') throw github.reason;
     return Response.json(github.value);
   }

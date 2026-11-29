@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { zhCN } from 'date-fns/locale/zh-CN';
 import { taskLoginReturnTo } from '@/lib/task-deep-link';
 import { KanbyIcon } from '@/components/kanby-icon';
+import type { TaskSubmission } from '@/lib/task-submissions';
 import { GitHubIssueApproval } from '@/components/github-issue-approval';
 import {
   closestCorners,
@@ -163,6 +164,7 @@ type Task = {
   githubLink?: TaskGitHubLink;
   githubLinks?: TaskGitHubLink[];
   turn?: ClientTurn;
+  submission?: TaskSubmission;
   agentPresence?: TaskAgentPresence[];
   agentState?: {
     agentName: string;
@@ -1147,6 +1149,9 @@ export function KanbanApp({
   const [composer, setComposer] = useState<ColumnId | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null);
+  const [reviewReason, setReviewReason] = useState('');
+  const [reviewReturning, setReviewReturning] = useState(false);
+  const [reviewSaving, setReviewSaving] = useState(false);
   const [noteEditing, setNoteEditing] = useState(false);
   const [duePickerOpen, setDuePickerOpen] = useState(false);
   const [taskSaving, setTaskSaving] = useState(false);
@@ -1441,6 +1446,8 @@ export function KanbanApp({
                 ...local,
                 agentState: fresh.agentState,
                 agentPresence: fresh.agentPresence,
+                submission: fresh.submission,
+                turn: fresh.turn,
               }),
             ),
           );
@@ -1641,15 +1648,25 @@ export function KanbanApp({
         body: JSON.stringify({
           projectId: activeProjectId,
           movedTaskId: String(active.id),
-          items: nextTasks.map(({ id, status, position }) => ({
+          items: nextTasks.map(({ id, status, position, updatedAt }) => ({
             id,
             status,
             position,
+            updatedAt,
           })),
         }),
       })
-        .then((response) => {
-          if (!response.ok) setSyncError('排序保存失败，请刷新后重试。');
+        .then(async (response) => {
+          if (response.ok) return;
+          const result = (await response.json().catch(() => null)) as {
+            error?: string;
+          } | null;
+          setTasks(snapshot);
+          setSyncError(result?.error ?? '排序保存失败，请刷新后重试。');
+        })
+        .catch(() => {
+          setTasks(snapshot);
+          setSyncError('排序保存失败，请刷新后重试。');
         })
         .finally(() => {
           mutationInFlight.current = false;
@@ -1814,6 +1831,8 @@ export function KanbanApp({
       status: task.status,
       updatedAt: task.updatedAt,
     } satisfies TaskDraft;
+    setReviewReason('');
+    setReviewReturning(false);
     lastSavedTask.current = taskDraftFingerprint(draft);
     setLastSavedFingerprint(lastSavedTask.current);
     latestTaskRevision.current.set(task.id, task.updatedAt);
@@ -2262,6 +2281,69 @@ export function KanbanApp({
       );
     } finally {
       setSubtaskStatusSaving('');
+      mutationInFlight.current = false;
+    }
+  }
+
+  async function decideTaskSubmission(action: 'approve' | 'request_changes') {
+    if (
+      !taskDraft ||
+      !editedTask?.submission ||
+      !activeProjectId ||
+      reviewSaving
+    )
+      return;
+    setReviewSaving(true);
+    try {
+      if (!(await queueTaskSave(taskDraft, true))) return;
+      mutationInFlight.current = true;
+      const response = await fetch('/api/tasks', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          projectId: activeProjectId,
+          id: taskDraft.id,
+          updatedAt:
+            latestTaskRevision.current.get(taskDraft.id) ?? taskDraft.updatedAt,
+          reason: reviewReason.trim(),
+        }),
+      });
+      const payload = (await response.json()) as {
+        task?: Task;
+        error?: string;
+      };
+      if (!response.ok || !payload.task)
+        throw new Error(payload.error ?? '验收操作失败，请重试。');
+      const reviewed = payload.task;
+      latestTaskRevision.current.set(reviewed.id, reviewed.updatedAt);
+      setTasks((current) =>
+        current.map((task) => (task.id === reviewed.id ? reviewed : task)),
+      );
+      const draft = {
+        ...taskDraft,
+        status: reviewed.status,
+        updatedAt: reviewed.updatedAt,
+      };
+      const fingerprint = taskDraftFingerprint(draft);
+      lastSavedTask.current = fingerprint;
+      setLastSavedFingerprint(fingerprint);
+      setTaskDraft((current) =>
+        current?.id === reviewed.id ? draft : current,
+      );
+      setTurnQueue((current) =>
+        current.filter(
+          (item) => item.taskId !== reviewed.id || item.type === 'mention',
+        ),
+      );
+      setReviewReturning(false);
+      setReviewReason('');
+    } catch (error) {
+      setSyncError(
+        error instanceof Error ? error.message : '验收操作失败，请重试。',
+      );
+    } finally {
+      setReviewSaving(false);
       mutationInFlight.current = false;
     }
   }
@@ -4641,7 +4723,125 @@ export function KanbanApp({
                     )}
                   </div>
                   <AgentPresenceList sessions={editedTask?.agentPresence} />
-                  {!isDemo && editedTask && (
+                  {editedTask?.submission && (
+                    <div className="space-y-3 rounded-2xl border border-ink/10 bg-canvas p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Label>
+                          {editedTask.submission.state === 'stale'
+                            ? '交付已变化'
+                            : '待验收'}
+                        </Label>
+                        <span className="text-xs text-ink-subtle">
+                          {editedTask.turn?.label}
+                        </span>
+                      </div>
+                      {editedTask.submission.state === 'stale' && (
+                        <p className="text-xs text-ink-subtle">
+                          请提交交付的 Agent 更新后重新提交。
+                        </p>
+                      )}
+                      {editedTask.turn?.note && (
+                        <p className="whitespace-pre-wrap break-words text-sm">
+                          {editedTask.turn.note}
+                        </p>
+                      )}
+                      {editedTask.submission.evidence.length > 0 && (
+                        <ul className="space-y-1 border-t border-ink/10 pt-2 text-xs text-ink-subtle">
+                          {editedTask.submission.evidence.map((evidence) => (
+                            <li key={evidence} className="break-all">
+                              {/^https?:\/\/[^\s]+$/i.test(evidence) ? (
+                                <a
+                                  href={evidence}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="underline underline-offset-2"
+                                >
+                                  {evidence}
+                                </a>
+                              ) : (
+                                evidence
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {(auth?.user?.id === editedTask.submission.acceptorId ||
+                        activeProject?.role === 'owner') &&
+                        (reviewReturning ? (
+                          <div className="space-y-2">
+                            <Label htmlFor="task-review-return-reason">
+                              退回原因
+                            </Label>
+                            <textarea
+                              id="task-review-return-reason"
+                              rows={3}
+                              maxLength={1000}
+                              value={reviewReason}
+                              onChange={(event) =>
+                                setReviewReason(event.target.value)
+                              }
+                              className="w-full rounded-md border border-ink/15 bg-background p-2 text-sm"
+                            />
+                            <div className="flex gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={reviewSaving || !reviewReason.trim()}
+                                onClick={() =>
+                                  void decideTaskSubmission('request_changes')
+                                }
+                              >
+                                确认退回
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={reviewSaving}
+                                onClick={() => setReviewReturning(false)}
+                              >
+                                取消
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={
+                                reviewSaving ||
+                                editedTask.submission.state === 'stale' ||
+                                editedTask.acceptanceCriteria?.some(
+                                  (item) => !item.completed,
+                                )
+                              }
+                              onClick={() =>
+                                void decideTaskSubmission('approve')
+                              }
+                            >
+                              {auth?.user?.id ===
+                              editedTask.submission.acceptorId
+                                ? '通过验收'
+                                : '接管并通过'}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={reviewSaving}
+                              onClick={() => {
+                                setReviewReason('');
+                                setReviewReturning(true);
+                              }}
+                            >
+                              退回修改
+                            </Button>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                  {!isDemo && editedTask && !editedTask.submission && (
                     <TurnEditor
                       key={`${editedTask.id}:${editedTask.turn?.since ?? 0}`}
                       projectId={activeProjectId}
