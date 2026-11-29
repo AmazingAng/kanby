@@ -6,11 +6,46 @@ function listIsFresh(entry) {
 function taskRef(task) {
   return task?.ref || (task?.number != null ? `KANBY-${task.number}` : '');
 }
+const agentPhaseLabels = {
+  working: '正在处理',
+  waiting_human: '等待人工',
+  waiting_external: '等待外部',
+  attention: '已请求操作授权',
+  idle: '空闲',
+  unknown: '状态未知',
+  paused: '已暂停',
+};
+const waitReasonLabels = {
+  input: '等指示',
+  review: '等审阅',
+  approval: '等批准',
+  acceptance: '等验收',
+};
+function agentPresenceView(session) {
+  const labels = [agentPhaseLabels[session.phase] || '状态未知'];
+  if (waitReasonLabels[session.reason])
+    labels.push(waitReasonLabels[session.reason]);
+  if (
+    session.since != null &&
+    ['waiting_human', 'waiting_external'].includes(session.phase)
+  ) {
+    const minutes = Math.max(
+      0,
+      Math.floor((Date.now() - session.since) / 60000),
+    );
+    if (minutes >= 1440) labels.push(`${Math.floor(minutes / 1440)} 天`);
+    else if (minutes >= 60) labels.push(`${Math.floor(minutes / 60)} 小时`);
+    else labels.push(minutes === 0 ? '刚刚' : `${minutes} 分钟`);
+  }
+  if (session.stale) labels.push('活动信号过期');
+  return { ...session, label: labels.join(' · ') };
+}
 function taskView(task) {
   const criteria = task.acceptanceCriteria || [];
   return {
     ...task,
     ref: taskRef(task),
+    agentPresence: (task.agentPresence || []).map(agentPresenceView),
     githubLinks: task.githubLinks || (task.githubLink ? [task.githubLink] : []),
     completedCount: criteria.filter((item) => item.completed).length,
     totalCount: criteria.length,

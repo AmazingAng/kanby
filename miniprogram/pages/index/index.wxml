@@ -61,6 +61,7 @@
                   <view class="board-card-meta"><text class="task-ref">KANBY-{{item.number}}</text><text class="board-tag">{{item.tag}}</text></view>
                   <view class="board-card-title">{{item.title}}</view>
                   <view wx:if="{{item.turn.note}}" class="task-excerpt">{{item.turn.note}}</view>
+                  <view wx:for="{{item.agentPresence}}" wx:for-item="session" wx:key="id" class="agent-presence {{session.phase === 'waiting_human' || session.phase === 'attention' ? 'agent-attention' : ''}}"><text>{{session.userName}} 的 {{session.agentName}}</text><text> · {{session.label}}</text></view>
                   <view class="board-card-footer"><view class="board-owners"><text wx:for="{{item.owners}}" wx:for-item="owner" wx:key="id" class="board-owner">{{owner.name}}</text></view><text wx:if="{{item.turn.reasonLabel}}" class="board-turn">{{item.turn.reasonLabel}}</text></view>
                 </view>
               </view>
@@ -78,6 +79,7 @@
           <view class="detail-meta"><text class="task-ref">KANBY-{{task.number}}</text><text class="status-pill {{task.status === 'shipped' ? 'status-done' : ''}}">{{task.stateLabel}}</text></view>
           <view class="detail-title">{{task.title}}</view>
           <view class="owner-row"><text class="field-label">负责人</text><text wx:for="{{task.owners}}" wx:key="id" class="owner-chip">{{item.name}}</text><text wx:if="{{task.due}}" class="due-label">{{task.due}} 截止</text></view>
+          <view wx:for="{{task.agentPresence}}" wx:for-item="session" wx:key="id" class="agent-presence {{session.phase === 'waiting_human' || session.phase === 'attention' ? 'agent-attention' : ''}}"><text>{{session.userName}} 的 {{session.agentName}}</text><text> · {{session.label}}</text></view>
         </view>
         <view wx:if="{{task.turn.note}}" class="handoff"><view class="handoff-label"><text class="handoff-dot" />交给你的下一步</view><text class="handoff-body" selectable="{{true}}">{{task.turn.note}}</text></view>
         <view class="detail-section">

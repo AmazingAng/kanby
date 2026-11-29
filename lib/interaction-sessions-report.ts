@@ -48,6 +48,26 @@ export function summarizeSessions(
   const cutoff = Math.min(now, period.end);
   const people = new Map(members.map((m) => [m.id, person(m.id, m.name)]));
   const states = new Map<string, { state: SessionState; userId: string }>();
+  const waitTime = {
+    humanMs: 0,
+    externalMs: 0,
+    pendingHuman: 0,
+    pendingExternal: 0,
+  };
+  function addWait(
+    wait: NonNullable<SessionState['wait']>,
+    until: number,
+    pending: boolean,
+  ) {
+    const elapsed = Math.max(0, until - Math.max(period.start, wait.since));
+    if (wait.reason === 'external') {
+      waitTime.externalMs += elapsed;
+      if (pending) waitTime.pendingExternal++;
+    } else {
+      waitTime.humanMs += elapsed;
+      if (pending) waitTime.pendingHuman++;
+    }
+  }
   for (const row of rows) {
     if (row.created_at > now || row.created_at >= period.end) continue;
     let p = people.get(row.user_id);
@@ -76,7 +96,10 @@ export function summarizeSessions(
       }
       if (row.kind === 'end' && session.state.wait) p.cancelledWaits++;
     }
+    const previousWait = session.state.wait;
     session.state = transition(session.state, event, row.id, row.created_at);
+    if (previousWait && !session.state.wait)
+      addWait(previousWait, row.created_at, false);
   }
   for (const { state, userId } of states.values()) {
     const p = people.get(userId)!;
@@ -85,6 +108,7 @@ export function summarizeSessions(
     if (state.status === 'ended') p.ended++;
     if (liveness(state, cutoff) === 'stale') p.staleSessions++;
     if (state.wait) {
+      if (cutoff >= period.start) addWait(state.wait, cutoff, true);
       p.pendingWaits++;
       p.oldestWaitMs = Math.max(
         p.oldestWaitMs,
@@ -94,6 +118,7 @@ export function summarizeSessions(
   }
   return {
     period: { ...period, cutoff, provisional: now < period.end },
+    waitTime,
     people: [...people.values()].map(({ reported, verified, ...p }) => ({
       ...p,
       reportedResponses: responseStats(reported),
@@ -140,6 +165,8 @@ export async function sessionReport(projectId: string, period: MetricPeriod) {
         'Wait-to-reply server receipt latency for replies in the period, grouped by session owner and split by provenance. Nearest-rank percentiles; calendar time, not labor time.',
       pending:
         'Unanswered waits at cutoff, including waits opened before the period. End without reply cancels a wait.',
+      waitTime:
+        'Calendar time summed across explicit session waits, clipped to the period. Concurrent waits count separately. Permission prompts, idle, and missing telemetry are excluded.',
       provenance:
         'Agent-reported prompts/replies do not prove human attention or review quality. Verified-user means an authenticated member submitted a reply.',
       staleAfterMs: 300000,

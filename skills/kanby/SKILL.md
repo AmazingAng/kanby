@@ -45,7 +45,9 @@ Kanby project and enabled interaction collection,
 read [references/sessions.md](references/sessions.md). Record each user turn,
 Agent work session and handoff, including project discussions without a task
 card. Retain the session ID across turns. Use an open wait plus its matching reply
-to measure response time; normal progress updates do not mean waiting for a human.
+to measure response time. Open one after a card handoff only if you actually
+need a human decision or acceptance to proceed. Use an external wait if CI or
+another dependency blocks work, and close it when the dependency is ready.
 Use metadata-only events by default. Agent-reported replies are not independently
 verified reviews. Missing telemetry is unknown activity, not inactivity.
 

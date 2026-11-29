@@ -872,3 +872,16 @@ textarea {
     opacity: 1;
   }
 }
+.agent-presence {
+  margin-top: 10rpx;
+  padding: 9rpx 13rpx;
+  border-radius: 12rpx;
+  background: #eceee7;
+  color: #4b5348;
+  font-size: 22rpx;
+  overflow-wrap: anywhere;
+}
+.agent-attention {
+  background: #fff2df;
+  color: #7c4b15;
+}

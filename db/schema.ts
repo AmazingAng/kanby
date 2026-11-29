@@ -6,6 +6,7 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import { desc, sql } from 'drizzle-orm';
 
 export const users = sqliteTable(
   'users',
@@ -1048,6 +1049,9 @@ export const interactionSessions = sqliteTable(
       table.createdAt,
       table.id,
     ),
+    index('idx_interaction_sessions_active_task')
+      .on(table.projectId, table.taskId, desc(table.updatedAt), table.id)
+      .where(sql`${table.endedAt} IS NULL AND ${table.taskId} IS NOT NULL`),
   ],
 );
 export const interactionEvents = sqliteTable(

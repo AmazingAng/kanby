@@ -3,6 +3,7 @@ import type { AgentIdentity } from '@/lib/agent';
 import { resolveAgentTask } from '@/lib/agent';
 import {
   SessionError,
+  activity,
   initialState,
   liveness,
   transition,
@@ -68,6 +69,7 @@ export function sessionView(row: SessionRow, now = Date.now()) {
     revision: row.revision,
     ...state,
     liveness: liveness(state, now),
+    activity: activity(state, now),
   };
 }
 export async function sessionRow(projectId: string, id: string) {

@@ -167,17 +167,26 @@ start supports `--id`. Errors print retry identifiers and exit nonzero. List and
 event pages support `--cursor` / `--limit` (1–50); follow `nextCursor` until null.
 `list` also filters by `--task` or `--member` (member ID).
 
-Wait reasons: `input`, `review`, `approval`, `acceptance`. Reply decisions:
+Wait reasons: `input`, `review`, `approval`, `acceptance`, `external`. Close an
+external wait with `kanby session unblock <session-id> --request <wait-id>`.
+Reply decisions:
 `continue`, `accept`, `changes`, `defer`. End outcomes: `completed`, `handed-off`,
 `cancelled`, `failed`. Optional summaries use `--summary`, at most 500 characters;
 no transcript or output is uploaded automatically.
 
 `kanby session run --client my-agent -- my-agent <args>` supervises an executable,
 exports `KANBY_SESSION_ID`, forwards terminal I/O and sends periodic heartbeats.
-Successful work waits for acceptance unless the child already handed off or
-ended. Nonzero exits end failed/cancelled. The supervisor does not interpret I/O
-as human interaction; use the skill or a client integration for prompt/reply
-signals. Provider-specific hook adapters are not bundled.
+Successful exits complete the session and preserve any explicit open wait.
+Nonzero exits end failed/cancelled. Run Claude Code with scoped lifecycle hooks:
+
+```bash
+kanby session hooks --client claude-code --json > /tmp/kanby-claude-settings.json
+kanby session run --client claude-code --task KANBY-100 -- claude --settings /tmp/kanby-claude-settings.json
+```
+
+Claude hooks send only phase metadata. Use the skill to open an explicit wait
+when you need someone's response. The report gives calendar waiting time for
+human and external dependencies separately.
 
 CLI events are **Agent-reported**, including replies. Only the browser's
 cookie-authenticated session API can record **verified-user** responses; even

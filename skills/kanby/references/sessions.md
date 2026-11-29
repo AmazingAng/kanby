@@ -48,7 +48,9 @@ kanby session reply <session-id> --request <wait-id> --decision changes --json
 kanby session end <session-id> --outcome handed-off --json
 ```
 
-`--reason`: `input`, `review`, `approval`, `acceptance`.
+`--reason`: `input`, `review`, `approval`, `acceptance`, `external`.
+Use `external` when CI, an upstream job or another external dependency blocks
+further work. Close it with `kanby session unblock <session-id> --request <wait-id>`.
 `--outcome`: `completed`, `handed-off`, `cancelled`, `failed`.
 All event commands accept optional `--summary` (one line, at most 500 characters),
 `--event-id <uuid>`, and `--revision <number>`. Summaries are opt-in: do not upload
@@ -78,15 +80,26 @@ kanby session run --client my-agent --task KANBY-100 -- my-agent <arguments>
 This starts a session, exports `KANBY_SESSION_ID` to the child, sends a heartbeat
 every minute, forwards terminal I/O and preserves child exit status (telemetry
 failure changes a successful exit to failure). It never parses or uploads child
-I/O. A successful process still running in Kanby becomes waiting for acceptance;
-existing waits, pauses and ends are preserved. Abnormal process exit ends failed
+I/O. A successful exit completes the session unless it still has an explicit
+open request or has already ended. Abnormal process exit ends failed
 or cancelled; killing the supervisor leaves an unknown/stale session.
 
-Client lifecycle integrations can call the same commands for actual prompt and
-handoff events. Do not advertise a provider-specific hook adapter as installed:
-this release supplies a protocol, supervisor and skill guidance only. A desktop
-Agent that cannot be launched by the wrapper uses the skill commands directly.
-Neither mode can promise 100% capture of omitted calls or uninstrumented clients.
+### Claude Code
+
+Use the CLI from this release and make it available on `PATH`. Use a file scoped
+to the invocation, or merge the generated `hooks` into your existing settings.
+
+```bash
+kanby session hooks --client claude-code --json > /tmp/kanby-claude-settings.json
+kanby session run --client claude-code --task KANBY-100 -- claude --settings /tmp/kanby-claude-settings.json
+```
+
+The adapter reports recent work, Claude's explicit idle notifications, and a
+signal when Claude asks for permission. A turn ending or old evidence yields
+unknown status. Hook requests contain only the session ID and phase metadata.
+Permission prompts alone do not create timed waits. The skill opens and closes
+explicit correlated waits when work actually needs a reply. Agents without this
+adapter can use the skill commands directly.
 
 ## Read and review
 
@@ -105,6 +118,10 @@ inclusive calendar-date period. Response samples are wait/reply pairs whose
 reply was received in the period; waits may have started earlier. Pending waits
 at cutoff, cancelled waits and stale sessions are separate counts. Percentiles
 use nearest rank and report sample sizes; no samples gives null, not zero.
+`waitTime` sums the portion of each explicit human or external wait within the
+requested window. Parallel sessions contribute separately. Pending counts are
+as of the report cutoff. Legacy wrappers wrote acceptance waits on successful
+exit, so older reports can include those historical records.
 
 All CLI prompt/reply events are `agent_reported`, attributed to the authenticated
 Token owner. `/api/sessions` accepts same-origin cookie-authenticated member

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/v1/sessions/route';
+import { getTask, listTasks } from '@/lib/db';
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import {
   configureEnvironment,
@@ -78,6 +79,109 @@ afterEach(() => {
 });
 
 describe('interaction sessions contract', () => {
+  it('keeps explicit human waits separate from heartbeat and external work', async () => {
+    let s = await start({ task: 'task-00000001' });
+    s = await next(s, 'phase', { reason: 'working' });
+    expect(s.runtime).toMatchObject({ phase: 'working' });
+    s = await next(s, 'wait', { reason: 'approval' });
+    vi.setSystemTime(epoch + 60000);
+    s = await next(s, 'phase', { reason: 'idle' });
+    expect(s.wait).toMatchObject({ reason: 'approval', since: epoch });
+    expect((await event(s, 'unblock', { requestId: s.wait.id })).status).toBe(
+      409,
+    );
+    s = await next(s, 'reply', { requestId: s.wait.id, decision: 'continue' });
+    s = await next(s, 'wait', { reason: 'external' });
+    expect(
+      (await event(s, 'reply', { requestId: s.wait.id, decision: 'continue' }))
+        .status,
+    ).toBe(409);
+    expect(
+      (await event(s, 'unblock', { requestId: randomUUID() })).status,
+    ).toBe(409);
+    vi.setSystemTime(epoch + 180000);
+    s = await next(s, 'unblock', { requestId: s.wait.id });
+    expect(s.status).toBe('running');
+    expect(s.runtime).toMatchObject({ phase: 'working' });
+    const report = (
+      await json(await get('view=report&from=2026-09-30&to=2026-09-30'))
+    ).data;
+    expect(report.waitTime).toEqual({
+      humanMs: 60000,
+      externalMs: 120000,
+      pendingHuman: 0,
+      pendingExternal: 0,
+    });
+    expect(report.people[0].reportedResponses.count).toBe(1);
+    expect(
+      (await event(s, 'phase', { reason: 'busy', summary: 'raw prompt' }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await event(s, 'phase', { reason: 'working', summary: 'raw prompt' }))
+        .status,
+    ).toBe(400);
+    expect((await event(s, 'unblock')).status).toBe(400);
+  });
+  it('shows concurrent task sessions and keeps an explicit wait visible after telemetry expires', async () => {
+    const task = 'task-00000001';
+    let a = await start({ task });
+    let b = await start({ task });
+    let c = await start({ task });
+    const projectOnly = await start();
+    expect(a.activity.phase).toBe('unknown');
+    a = await next(a, 'wait', {
+      reason: 'review',
+      summary: 'private request note',
+    });
+    b = await next(b, 'phase', { reason: 'working' });
+    c = await next(c, 'phase', { reason: 'attention' });
+    expect(c.activity.phase).toBe('attention');
+    c = await next(c, 'phase', { reason: 'idle' });
+    expect(c.activity.phase).toBe('idle');
+    c = await next(c, 'phase', { reason: 'quiet' });
+    expect(c.activity.phase).toBe('unknown');
+    c = await next(c, 'end', { outcome: 'completed' });
+    expect(c.activity.phase).toBe('ended');
+    const [card] = await listTasks('project-1');
+    expect(card.agentPresence).toMatchObject([
+      { id: a.id, phase: 'waiting_human', since: epoch, stale: false },
+      { id: b.id, phase: 'working', stale: false },
+    ]);
+    expect(JSON.stringify(card.agentPresence)).not.toContain(
+      'private request note',
+    );
+    expect(JSON.stringify(card.agentPresence)).not.toContain(projectOnly.id);
+    expect((await getTask('project-1', task))?.agentPresence).toEqual(
+      card.agentPresence,
+    );
+    expect(await getTask('outside-project', task)).toBeNull();
+    vi.setSystemTime(epoch + 360_000);
+    b = await next(b, 'heartbeat');
+    expect(b.activity).toMatchObject({ phase: 'unknown', stale: false });
+    expect(
+      (await getTask('project-1', task))?.agentPresence?.[0],
+    ).toMatchObject({ phase: 'waiting_human', since: epoch, stale: true });
+  });
+  it('clips an overnight wait and counts an external wait still open at cutoff', async () => {
+    vi.setSystemTime(epoch - 60_000);
+    let a = await start();
+    a = await next(a, 'wait', { reason: 'input' });
+    vi.setSystemTime(epoch + 180_000);
+    await next(a, 'end', { outcome: 'cancelled' });
+    let b = await start();
+    b = await next(b, 'wait', { reason: 'external' });
+    vi.setSystemTime(epoch + 240_000);
+    const report = (
+      await json(await get('view=report&from=2026-09-30&to=2026-09-30'))
+    ).data;
+    expect(report.waitTime).toEqual({
+      humanMs: 180_000,
+      externalMs: 60_000,
+      pendingHuman: 0,
+      pendingExternal: 1,
+    });
+  });
   it('starts project-only and task sessions without changing cards or claims', async () => {
     const project = await start();
     const task = await start({ task: 'task-00000001' });

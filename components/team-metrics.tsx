@@ -12,6 +12,15 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import type { TeamMetrics } from '@/lib/team-metrics';
+import type { sessionReport } from '@/lib/interaction-sessions-report';
+
+type SessionReport = Awaited<ReturnType<typeof sessionReport>>;
+function waitDuration(ms: number) {
+  const minutes = Math.floor(ms / 60_000);
+  if (ms > 0 && minutes === 0) return '不足 1 分钟';
+  if (minutes < 60) return `${minutes} 分钟`;
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
+}
 
 function lastWeek() {
   const now = new Date();
@@ -43,11 +52,34 @@ export function TeamMetricsDialog({
   const [range, setRange] = useState(lastWeek);
   const [query, setQuery] = useState(range);
   const [report, setReport] = useState<TeamMetrics | null>(null);
+  const [waitReport, setWaitReport] = useState<SessionReport | null>(null);
+  const [waitError, setWaitError] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
+    const waitParams = new URLSearchParams({
+      projectId,
+      ...query,
+      view: 'report',
+    });
+    fetch(`/api/sessions?${waitParams}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const payload = (await response.json()) as {
+          ok: boolean;
+          data: SessionReport;
+        };
+        if (!response.ok || !payload.ok || !payload.data.waitTime)
+          throw new Error('Missing wait report');
+        if (!controller.signal.aborted) setWaitReport(payload.data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setWaitError(true);
+      });
     fetch(`/api/metrics?${new URLSearchParams({ projectId, ...query })}`, {
       cache: 'no-store',
       signal: controller.signal,
@@ -80,6 +112,8 @@ export function TeamMetricsDialog({
           setLoading(true);
           setError('');
           setReport(null);
+          setWaitReport(null);
+          setWaitError(false);
         }
       }}
     >
@@ -109,6 +143,8 @@ export function TeamMetricsDialog({
             setLoading(true);
             setError('');
             setReport(null);
+            setWaitReport(null);
+            setWaitError(false);
             setQuery({ ...range });
           }}
         >
@@ -155,6 +191,30 @@ export function TeamMetricsDialog({
             <p className="text-sm text-ink-subtle">正在读取任务与成员历史…</p>
           )}
         </div>
+        {waitReport && (
+          <section aria-label="Agent 等待" className="space-y-2">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Metric
+                label="Agent 等待人工"
+                value={waitDuration(waitReport.waitTime.humanMs)}
+                detail={`期末仍有 ${waitReport.waitTime.pendingHuman} 个请求待回复`}
+              />
+              <Metric
+                label="Agent 等待外部"
+                value={waitDuration(waitReport.waitTime.externalMs)}
+                detail={`期末仍有 ${waitReport.waitTime.pendingExternal} 个外部依赖`}
+              />
+            </div>
+            <p className="text-xs text-ink-subtle">
+              只累计已记录的会话等待。并行会话分别计时，跨周等待只计本期。
+            </p>
+          </section>
+        )}
+        {waitError && (
+          <p className="text-xs text-ink-subtle">
+            暂时无法读取 Agent 等待统计。
+          </p>
+        )}
         {report && (
           <>
             <p className="text-xs text-ink-subtle">

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { claudeHookSettings, readClaudePhase } from './claude-hooks.js';
 
 const kinds = [
   'prompt',
@@ -7,6 +8,8 @@ const kinds = [
   'heartbeat',
   'wait',
   'reply',
+  'unblock',
+  'phase',
   'pause',
   'resume',
   'end',
@@ -33,6 +36,8 @@ const flags = [
 const allowed = {
   start: ['id', 'client', 'context', 'task'],
   run: ['id', 'client', 'context', 'task'],
+  hooks: ['client'],
+  hook: [],
   get: [],
   list: ['task', 'member', 'cursor', 'limit'],
   events: ['cursor', 'limit'],
@@ -44,8 +49,9 @@ const allowed = {
         'event-id',
         'revision',
         'summary',
-        ...(k === 'wait' ? ['reason'] : []),
+        ...(['wait', 'phase'].includes(k) ? ['reason'] : []),
         ...(k === 'reply' ? ['request', 'decision'] : []),
+        ...(k === 'unblock' ? ['request'] : []),
         ...(k === 'end' ? ['outcome'] : []),
       ],
     ]),
@@ -73,10 +79,13 @@ function parse(args) {
     } else positional.push(word);
   }
   const [command, id] = positional;
-  if (!allowed[command]) throw new Error('Unknown session command');
+  if (!Object.hasOwn(allowed, command))
+    throw new Error('Unknown session command');
   if (
     positional.length >
-    (['start', 'run', 'list', 'report'].includes(command) ? 1 : 2)
+    (['start', 'run', 'list', 'report', 'hooks', 'hook'].includes(command)
+      ? 1
+      : 2)
   )
     throw new Error('Too many session arguments');
   if (
@@ -97,6 +106,11 @@ function format(data) {
   if (data.people)
     return [
       'Observed sessions only; missing telemetry is unknown. Latency is calendar time, not review quality.',
+      ...(data.waitTime
+        ? [
+            `Human wait ${Math.round(data.waitTime.humanMs / 60000)}m (${data.waitTime.pendingHuman} open)\tExternal wait ${Math.round(data.waitTime.externalMs / 60000)}m (${data.waitTime.pendingExternal} open)`,
+          ]
+        : []),
       ...data.people.map(
         (p) =>
           `${p.name}\tsessions ${p.sessions}\twaiting ${p.pendingWaits}\toldest ${Math.round(p.oldestWaitMs / 60000)}m\tstale ${p.staleSessions}\treported replies ${p.reportedResponses.count}\tverified replies ${p.verifiedResponses.count}`,
@@ -117,10 +131,49 @@ function format(data) {
         ? 'End of events'
         : `Next cursor: ${data.nextCursor}`,
     ].join('\n');
-  return `${data.id}\t${data.status}\t${data.userName}\t${data.client}\trevision ${data.revision}\t${data.liveness}${data.wait ? `\twait ${data.wait.id} (${data.wait.reason})` : ''}`;
+  return `${data.id}\t${data.activity?.phase ?? data.status}\t${data.userName}\t${data.client}\trevision ${data.revision}\t${data.liveness}${data.wait ? `\twait ${data.wait.id} (${data.wait.reason})` : ''}`;
 }
 export async function sessionCommand(args, api) {
   const { command, id, options: o, child } = parse(args);
+  if (command === 'hooks') {
+    if (o.client !== 'claude-code') throw new Error('Use --client claude-code');
+    console.log(JSON.stringify(claudeHookSettings(), null, 2));
+    return;
+  }
+  if (command === 'hook') {
+    if (!id) return;
+    try {
+      const phase = await readClaudePhase(process.stdin);
+      if (!phase) return;
+      const signal = AbortSignal.timeout(2000);
+      const session = await api(
+        `/api/v1/sessions?id=${encodeURIComponent(id)}`,
+        { signal },
+      );
+      if (session.client !== 'claude-code' || session.status === 'ended')
+        return;
+      if (
+        session.runtime?.phase === phase &&
+        Date.now() - session.runtime.at < 60_000
+      )
+        return;
+      await api('/api/v1/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'event',
+          sessionId: id,
+          revision: session.revision,
+          eventId: randomUUID(),
+          kind: 'phase',
+          reason: phase,
+        }),
+        signal,
+      });
+    } catch {
+      // This optional telemetry hook must let Claude continue during an outage.
+    }
+    return;
+  }
   const output = (data) =>
     console.log(o.json ? JSON.stringify(data, null, 2) : format(data));
   const read = (id) =>
@@ -258,8 +311,8 @@ async function runProcess(args, sessionId, append, read) {
   await pending;
   // Child stdout/stderr and input are never parsed or uploaded as interaction evidence.
   let current = await read(sessionId);
-  if (result.code === 0 && current.status === 'running')
-    current = await append(sessionId, 'wait', { reason: 'acceptance' });
+  if (result.code === 0 && ['running', 'paused'].includes(current.status))
+    current = await append(sessionId, 'end', { outcome: 'completed' });
   else if (result.code !== 0 && current.status !== 'ended')
     current = await append(sessionId, 'end', {
       outcome: result.signal ? 'cancelled' : 'failed',

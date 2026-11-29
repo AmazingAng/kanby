@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 
 import type { AuthUser } from '@/lib/auth';
 import type { TaskAgentState } from '@/lib/task-activity';
+import type { TaskAgentPresence } from '@/lib/task-presence-label';
 import {
   mapTurn,
   TURN_ROW_COLUMNS,
@@ -45,6 +46,7 @@ export type TaskRecord = {
   githubLink?: TaskGitHubLinkRecord;
   githubLinks?: TaskGitHubLinkRecord[];
   agentState?: Omit<TaskAgentState, 'taskId'>;
+  agentPresence?: TaskAgentPresence[];
   turn?: TaskTurn;
 };
 
@@ -693,12 +695,16 @@ export async function listTasks(
   }
   const parentsById = new Map(parentResult.results.map((row) => [row.id, row]));
   const { listProjectAgentStates } = await import('@/lib/task-activity');
-  const agentStates = archived ? [] : await listProjectAgentStates(projectId);
+  const { taskPresence } = await import('@/lib/task-presence');
+  const [agentStates, presence] = await Promise.all([
+    archived ? [] : listProjectAgentStates(projectId),
+    archived ? null : taskPresence(projectId),
+  ]);
   const agentStatesByTask = new Map(
     agentStates.map(({ taskId, ...state }) => [taskId, state]),
   );
-  return result.results.map((row) =>
-    mapTask(
+  return result.results.map((row) => ({
+    ...mapTask(
       row,
       attachmentsByTask.get(row.id) ?? [],
       acceptanceByTask.get(row.id) ?? [],
@@ -707,7 +713,8 @@ export async function listTasks(
       agentStatesByTask.get(row.id),
       row.parent_task_id ? parentsById.get(row.parent_task_id) : undefined,
     ),
-  );
+    agentPresence: presence?.get(row.id),
+  }));
 }
 
 export async function getTask(
@@ -731,8 +738,10 @@ export async function getTask(
     .bind(projectId, taskNumber ?? reference)
     .first<TaskRow>();
   if (!task) return null;
-  const [record, state] = await Promise.all([
+  const { taskPresence } = await import('@/lib/task-presence');
+  const [record, state, presence] = await Promise.all([
     hydrateTask(db, projectId, task),
+    // Restrict the session lookup to the card already resolved in this project.
     db
       .prepare(
         `SELECT c.agent_name, c.lease_expires_at, c.updated_at,
@@ -757,9 +766,11 @@ export async function getTask(
         latest_progress_at: number | null;
         owner_name: string | null;
       }>(),
+    taskPresence(projectId, task.id),
   ]);
   return {
     ...record,
+    agentPresence: presence.get(task.id),
     agentState: state
       ? {
           agentName: state.agent_name,

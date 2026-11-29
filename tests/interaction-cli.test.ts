@@ -52,7 +52,7 @@ afterAll(async () => {
   db.close();
   await rm(configDir, { recursive: true, force: true });
 });
-function cli(args: string[]) {
+function cli(args: string[], hook?: { id: string; input: string }) {
   return new Promise<{ code: number | null; out: string; err: string }>(
     (resolve, reject) => {
       const child = spawn(
@@ -64,11 +64,13 @@ function cli(args: string[]) {
             KANBY_URL: url,
             KANBY_TOKEN: token,
             XDG_CONFIG_HOME: configDir,
+            ...(hook ? { KANBY_SESSION_ID: hook.id } : {}),
           },
         },
       );
       let out = '',
         err = '';
+      child.stdin.end(hook?.input);
       child.stdout.on('data', (c) => (out += c));
       child.stderr.on('data', (c) => (err += c));
       child.on('error', reject);
@@ -76,6 +78,46 @@ function cli(args: string[]) {
     },
   );
 }
+it('uses only Claude hook metadata and keeps malformed or repeated signals silent', async () => {
+  const config = await cli(['hooks', '--client', 'claude-code', '--json']);
+  const hooks = JSON.parse(config.out).hooks;
+  expect(hooks.UserPromptSubmit[0].hooks[0].command).toBe('kanby session hook');
+  expect(hooks.Notification[0].matcher).toContain('idle_prompt');
+  const id = randomUUID();
+  expect(
+    (await cli(['start', '--client', 'claude-code', '--id', id])).code,
+  ).toBe(0);
+  for (const payload of [
+    '{invalid',
+    JSON.stringify({
+      hook_event_name: 'UserPromptSubmit',
+      prompt: 'do not store this',
+    }),
+    JSON.stringify({
+      hook_event_name: 'PreToolUse',
+      tool_input: { command: 'private command' },
+    }),
+    JSON.stringify({ hook_event_name: 'PermissionRequest' }),
+    JSON.stringify({ hook_event_name: 'Stop' }),
+    JSON.stringify({
+      hook_event_name: 'Notification',
+      notification_type: 'idle_prompt',
+    }),
+  ]) {
+    expect(await cli(['hook'], { id, input: payload })).toEqual({
+      code: 0,
+      out: '',
+      err: '',
+    });
+  }
+  const result = await cli(['events', id, '--json']);
+  expect(
+    JSON.parse(result.out)
+      .events.slice(1)
+      .map((e: { reason: string }) => e.reason),
+  ).toEqual(['working', 'attention', 'quiet', 'idle']);
+  expect(result.out).not.toMatch(/do not store this|private command/);
+});
 it('runs a real CLI project session and records correlated per-turn interactions', async () => {
   const id = randomUUID();
   let r = await cli(['start', '--id', id, '--client', 'codex', '--json']);
@@ -138,7 +180,7 @@ it('validates arguments and reports retry identifiers without credentials', asyn
   expect(r.out + r.err).toContain(id);
   expect(r.out + r.err).not.toContain(token);
 });
-it('wraps a process without collecting its output and leaves successful work awaiting acceptance', async () => {
+it('wraps a process without collecting its output or inventing an acceptance wait', async () => {
   const id = randomUUID();
   let r = await cli([
     'run',
@@ -155,8 +197,9 @@ it('wraps a process without collecting its output and leaves successful work awa
   expect(r.out).toContain('private-output');
   r = await cli(['get', id, '--json']);
   expect(JSON.parse(r.out)).toMatchObject({
-    status: 'waiting',
-    wait: { reason: 'acceptance' },
+    status: 'ended',
+    wait: null,
+    outcome: 'completed',
   });
   r = await cli(['events', id, '--json']);
   expect(r.out).not.toContain('private-output');

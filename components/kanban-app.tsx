@@ -101,6 +101,10 @@ import {
 import { cn } from '@/lib/utils';
 import { mergePolledTasks, shouldCloseTaskEditor } from '@/lib/task-sync';
 import {
+  activityLabel,
+  type TaskAgentPresence,
+} from '@/lib/task-presence-label';
+import {
   columnAtPoint,
   keyboardInsertAfter,
   orderedColumnTasks,
@@ -158,6 +162,7 @@ type Task = {
   githubLink?: TaskGitHubLink;
   githubLinks?: TaskGitHubLink[];
   turn?: ClientTurn;
+  agentPresence?: TaskAgentPresence[];
   agentState?: {
     agentName: string;
     agentLabel?: string;
@@ -621,6 +626,28 @@ function MemberIdentity({ user }: { user: AuthUser }) {
   );
 }
 
+function AgentPresenceList({ sessions }: { sessions?: TaskAgentPresence[] }) {
+  if (!sessions?.length) return null;
+  return (
+    <ul className="mt-3 space-y-1" aria-label="Agent 会话状态">
+      {sessions.map((session) => (
+        <li
+          key={session.id}
+          className={`flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-4 ${session.phase === 'waiting_human' || session.phase === 'attention' ? 'bg-amber-50 text-amber-900' : 'bg-ink/5 text-ink-subtle'}`}
+        >
+          <Bot className="mt-0.5 size-3 shrink-0" />
+          <span className="min-w-0 break-words">
+            <strong className="font-semibold">
+              {session.userName} 的 {session.agentName}
+            </strong>{' '}
+            · {activityLabel(session)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function TaskCardBody({
   task,
   progress,
@@ -715,13 +742,14 @@ function TaskCardBody({
         </div>
       )}
       {task.turn && task.status !== 'shipped' && <TurnChip turn={task.turn} />}
+      <AgentPresenceList sessions={task.agentPresence} />
       {task.agentState && (
         <div className="mt-3 rounded-lg bg-acid/15 px-2.5 py-2">
           <p className="flex items-center gap-1.5 truncate text-[11px] font-medium text-ink">
             <span className="size-1.5 shrink-0 rounded-full bg-acid ring-2 ring-acid/25" />
             <Bot className="size-3 shrink-0" />
             <span className="truncate">
-              {task.agentState.agentLabel ?? task.agentState.agentName} 正在处理
+              {task.agentState.agentLabel ?? task.agentState.agentName} 已领取
             </span>
           </p>
           {task.agentState.latestProgress && (
@@ -1404,7 +1432,16 @@ export function KanbanApp({
         ) {
           const editingTaskId = taskDraftRef.current?.id ?? null;
           setTasks((current) =>
-            mergePolledTasks(current, taskPayload.tasks, editingTaskId),
+            mergePolledTasks(
+              current,
+              taskPayload.tasks,
+              editingTaskId,
+              (local, fresh) => ({
+                ...local,
+                agentState: fresh.agentState,
+                agentPresence: fresh.agentPresence,
+              }),
+            ),
           );
           for (const task of taskPayload.tasks) {
             if (task.id !== editingTaskId)
@@ -4582,11 +4619,12 @@ export function KanbanApp({
                         <span className="truncate">
                           {editedTask.agentState.agentLabel ??
                             editedTask.agentState.agentName}{' '}
-                          正在处理
+                          已领取
                         </span>
                       </span>
                     )}
                   </div>
+                  <AgentPresenceList sessions={editedTask?.agentPresence} />
                   {!isDemo && editedTask && (
                     <TurnEditor
                       key={`${editedTask.id}:${editedTask.turn?.since ?? 0}`}
