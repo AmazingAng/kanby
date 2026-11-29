@@ -13,8 +13,11 @@ import {
   GET as getAgentTask,
   PATCH as patchAgentTask,
 } from '@/app/api/v1/tasks/route';
+import { PATCH as webTask } from '@/app/api/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import * as github from '@/lib/github';
+import { getTask } from '@/lib/db';
+import { processGitHubWebhook } from '@/lib/github-webhook';
 import { runGitHubIssuePublications } from '@/lib/github-issue-publications';
 import { setTaskTurn, userCollabActor } from '@/lib/turns';
 import {
@@ -24,6 +27,7 @@ import {
   importGitHubIssueTask,
   isFailingCiStatus,
   setProjectGitHubAutomation,
+  parseGitHubAutomationSettings,
 } from '@/lib/github-automation';
 
 import {
@@ -114,6 +118,7 @@ function pullRequestPayload(input: {
   number?: number;
   at?: string;
   base?: string;
+  headSha?: string | null;
 }) {
   return {
     action: input.action,
@@ -135,11 +140,75 @@ function pullRequestPayload(input: {
       user: { id: 123 },
       head: {
         ref: input.branch ?? 'github-automation',
+        sha:
+          input.headSha === null
+            ? undefined
+            : (input.headSha ?? 'a'.repeat(40)),
         repo: { id: input.headRepositoryId ?? 1 },
       },
     },
   };
 }
+
+it('migrates legacy GitHub completion while preserving off and explicit column settings', () => {
+  const db = new TestD1Database();
+  try {
+    applyMigrations(db, 28);
+    db.sqlite.exec(`INSERT INTO github_automation_settings
+      (project_id, pull_request_open_status, completion_status, updated_by, updated_at)
+      VALUES ('legacy', 'shipped', 'shipped', 'owner', 123), ('off', NULL, NULL, 'owner', 124),
+        ('explicit', 'ideas', 'building', 'owner', 125)`);
+    db.exec(
+      readFileSync('drizzle/0029_github_completion_submission.sql', 'utf8'),
+    );
+    db.sqlite
+      .exec(`INSERT INTO github_automation_settings (project_id, updated_by, updated_at)
+      VALUES ('default', 'owner', 126)`);
+    expect(
+      db.sqlite
+        .prepare(`SELECT project_id, pull_request_open_status, completion_status, updated_at
+      FROM github_automation_settings ORDER BY updated_at`)
+        .all(),
+    ).toEqual([
+      {
+        project_id: 'legacy',
+        pull_request_open_status: 'building',
+        completion_status: 'submit',
+        updated_at: 123,
+      },
+      {
+        project_id: 'off',
+        pull_request_open_status: null,
+        completion_status: null,
+        updated_at: 124,
+      },
+      {
+        project_id: 'explicit',
+        pull_request_open_status: 'ideas',
+        completion_status: 'building',
+        updated_at: 125,
+      },
+      {
+        project_id: 'default',
+        pull_request_open_status: 'building',
+        completion_status: 'submit',
+        updated_at: 126,
+      },
+    ]);
+    expect(
+      parseGitHubAutomationSettings({
+        ...DEFAULT_GITHUB_AUTOMATION,
+        pullRequestOpenStatus: 'shipped',
+        completionStatus: 'shipped',
+      }),
+    ).toMatchObject({
+      pullRequestOpenStatus: 'building',
+      completionStatus: 'submit',
+    });
+  } finally {
+    db.close();
+  }
+});
 
 it('upgrades a database with an imported Issue whose only visible link was replaced by a PR', () => {
   const legacy = new TestD1Database();
@@ -1125,6 +1194,9 @@ describe('project GitHub automation', () => {
       turn_user_id: '234',
       turn_reason: 'awaiting_review',
     });
+    database.sqlite
+      .prepare('UPDATE tasks SET task_number = 96 WHERE id = ?')
+      .run(task.id);
     await signedWebhook('pull_request_review', 'pilot-changes', {
       ...pullRequestPayload({ action: 'submitted' }),
       review: {
@@ -1183,25 +1255,99 @@ describe('project GitHub automation', () => {
     expect(
       database.sqlite
         .prepare(
-          "SELECT COUNT(*) AS count FROM task_events WHERE task_id = ? AND kind = 'github.turn.awaiting_acceptance'",
+          "SELECT COUNT(*) AS count FROM task_events WHERE task_id = ? AND kind = 'submission.submitted'",
         )
         .get(task.id),
     ).toEqual({ count: 1 });
-    database.exec(`UPDATE tasks SET turn_kind = NULL, turn_user_id = NULL, turn_reason = NULL, turn_since = NULL WHERE id = '12345678-pilot';
+    const submitted = await getTask('project-1', task.id);
+    expect(submitted?.submission).toMatchObject({
+      state: 'pending',
+      historical: false,
+    });
+  });
+
+  it('keeps a later manual turn clear when an older GitHub review or merge arrives', async () => {
+    const task = seedTask(database, { id: 'abcd1020-manual-clear' });
+    database.exec(`INSERT INTO github_delivery_repositories VALUES ('project-1', '1');
+      INSERT INTO users VALUES ('123', 'developer', 'Developer', NULL, 1, 1);
+      INSERT INTO project_members VALUES ('project-1', '123', 'member', 1);
       INSERT INTO task_events (id, project_id, task_id, source, kind, actor_name, summary, created_at)
-      VALUES ('manual-clear', 'project-1', '12345678-pilot', 'user', 'turn.changed', 'Alice', 'Cleared', 1767261900000);`);
+      VALUES ('manual-clear', 'project-1', '${task.id}', 'user', 'turn.changed', 'Alice', 'Cleared', 1767261900000);`);
+    const open = pullRequestPayload({
+      action: 'opened',
+      taskReference: 'abcd1020',
+    });
+    await signedWebhook('pull_request', 'manual-turn-pr-open', open);
+    await signedWebhook('pull_request', 'manual-turn-pr-review', {
+      ...pullRequestPayload({
+        action: 'review_requested',
+        at: '2026-01-01T10:02:00Z',
+      }),
+      requested_reviewer: { id: 123 },
+    });
     await signedWebhook(
       'pull_request',
-      'pilot-late-merge',
+      'manual-turn-pr-merge',
       pullRequestPayload({
         action: 'closed',
         merged: true,
-        number: 43,
-        base: 'feature',
         at: '2026-01-01T10:03:00Z',
       }),
     );
-    expect(getTurn()).toMatchObject({ turn_reason: null });
+    expect(await getTask('project-1', task.id)).toMatchObject({
+      status: 'building',
+      turn: undefined,
+    });
+    expect((await getTask('project-1', task.id))?.submission).toBeUndefined();
+  });
+
+  it('records historical merges without initiating a new acceptance turn', async () => {
+    const task = seedTask(database, { id: 'abcd1021-backfill-acceptance' });
+    const payload = pullRequestPayload({
+      action: 'closed',
+      merged: true,
+      at: '2026-01-01T10:03:00Z',
+      taskReference: 'abcd1021',
+    });
+    await processGitHubWebhook(
+      'pull_request',
+      'backfill-completion',
+      JSON.stringify(payload),
+      'project-1',
+    );
+    expect((await getTask('project-1', task.id))?.submission).toBeUndefined();
+    expect(
+      database.sqlite
+        .prepare('SELECT state FROM github_task_links WHERE task_id = ?')
+        .get(task.id),
+    ).toEqual({ state: 'merged' });
+  });
+
+  it('leaves GitHub completion pending until every linked PR head is known', async () => {
+    const task = seedTask(database, { id: 'abcdf021-unknown-head' });
+    const incomplete = pullRequestPayload({
+      action: 'closed',
+      merged: true,
+      taskReference: 'abcdf021',
+      headSha: null,
+    });
+    expect(
+      (await signedWebhook('pull_request', 'unknown-head-merge', incomplete))
+        .status,
+    ).toBe(200);
+    expect((await getTask('project-1', task.id))?.submission).toBeUndefined();
+    const complete = pullRequestPayload({
+      action: 'closed',
+      merged: true,
+      taskReference: 'abcdf021',
+    });
+    expect(
+      (await signedWebhook('pull_request', 'known-head-merge', complete))
+        .status,
+    ).toBe(200);
+    expect((await getTask('project-1', task.id))?.submission?.state).toBe(
+      'pending',
+    );
   });
 
   it('provides defaults and lets only the owner persist adjusted rules', async () => {
@@ -1653,6 +1799,117 @@ describe('project GitHub automation', () => {
     ).toEqual({ status: 'ideas' });
   });
 
+  it('submits default GitHub merges for human acceptance exactly once, even after return', async () => {
+    const task = seedTask(database, { id: '0123abcd-auto-accept' });
+    const tokenId = 'b73c526a-f6ad-4621-96a8-0d12d235ddb3';
+    const token = seedAgentToken(
+      database,
+      tokenId,
+      'e'.repeat(48),
+      'Delivery Agent',
+    );
+    expect(
+      (
+        await patchAgentTask(
+          agentRequest(
+            token,
+            { id: task.id, action: 'claim' },
+            'delivery-claim',
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    const merged = pullRequestPayload({
+      action: 'closed',
+      taskReference: '0123abcd',
+      merged: true,
+      at: '2026-10-01T10:00:00Z',
+    });
+    const merge = (delivery: string) =>
+      signedWebhook('pull_request', delivery, merged);
+    const state = () =>
+      database.sqlite
+        .prepare(
+          'SELECT status, turn_user_id, turn_token_id, turn_reason, turn_since, updated_at FROM tasks WHERE id = ?',
+        )
+        .get(task.id);
+    const review = () =>
+      database.sqlite
+        .prepare(
+          'SELECT status, acceptor_user_id, submitter_token_id, submitted_at FROM task_submissions WHERE task_id = ?',
+        )
+        .get(task.id);
+    expect((await merge('default-accept-1')).status).toBe(200);
+    expect(state()).toMatchObject({
+      status: 'building',
+      turn_reason: 'awaiting_acceptance',
+      turn_user_id: 'user-1',
+    });
+    expect(review()).toMatchObject({
+      status: 'pending',
+      acceptor_user_id: 'user-1',
+      submitter_token_id: tokenId,
+    });
+    const originalWait = state()?.turn_since;
+    expect((await merge('default-accept-2')).status).toBe(200);
+    expect(state()?.turn_since).toBe(originalWait);
+    const owner = await createSessionToken(
+      { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
+      sessionSecret,
+    );
+    const response = await webTask(
+      new Request(`${origin}/api/tasks`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: origin,
+          Cookie: `${SESSION_COOKIE}=${owner}`,
+        },
+        body: JSON.stringify({
+          id: task.id,
+          projectId: 'project-1',
+          action: 'request_changes',
+          reason: 'Add verification evidence',
+          updatedAt: state()?.updated_at,
+        }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect((await merge('default-accept-3')).status).toBe(200);
+    // A redelivery with the timestamp omitted must still deduplicate the PR.
+    const retryTime = Number(state()?.updated_at) + 10_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(retryTime);
+    try {
+      expect(
+        (
+          await signedWebhook('pull_request', 'default-accept-4', {
+            ...merged,
+            pull_request: {
+              ...merged.pull_request,
+              merged_at: undefined,
+              updated_at: undefined,
+            },
+          })
+        ).status,
+      ).toBe(200);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(state()).toMatchObject({
+      status: 'building',
+      turn_token_id: tokenId,
+      turn_reason: 'developing',
+    });
+    expect(review()).toMatchObject({ status: 'returned' });
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS count FROM task_events WHERE task_id = ? AND kind = 'submission.submitted'",
+        )
+        .get(task.id),
+    ).toEqual({ count: 1 });
+  });
+
   it('honors adjusted PR/open and completion targets without completing an unmerged PR', async () => {
     const task = seedTask(database, {
       id: '87654321-1234-4234-8234-abcdef123456',
@@ -1727,7 +1984,33 @@ describe('project GitHub automation', () => {
     ).toEqual({ state: 'merged' });
   });
 
-  it('moves a closed linked Issue to the configured completion target', async () => {
+  it('respects completion off even on a configured pilot repository', async () => {
+    const task = seedTask(database, { id: 'abca0025-pilot-off' });
+    database.exec(
+      "INSERT INTO github_delivery_repositories VALUES ('project-1', '1')",
+    );
+    await setProjectGitHubAutomation('project-1', 'user-1', {
+      ...DEFAULT_GITHUB_AUTOMATION,
+      completionStatus: null,
+    });
+    await signedWebhook(
+      'pull_request',
+      'pilot-off-merge',
+      pullRequestPayload({
+        action: 'closed',
+        merged: true,
+        at: '2026-10-01T10:00:00Z',
+        taskReference: 'abca0025',
+      }),
+    );
+    expect(await getTask('project-1', task.id)).toMatchObject({
+      status: 'ideas',
+      turn: undefined,
+    });
+    expect((await getTask('project-1', task.id))?.submission).toBeUndefined();
+  });
+
+  it('submits a closed linked Issue and invalidates its evidence when the Issue reopens', async () => {
     const task = seedTask(database, { id: 'task-closed-issue' });
     database.sqlite
       .prepare(
@@ -1736,7 +2019,7 @@ describe('project GitHub automation', () => {
          VALUES (?, 'project-1', '1', 'issue', 73, NULL, 'https://github.com/xapi-labs/kanby/issues/73', 'Close me', 'open', NULL, ?)`,
       )
       .run(task.id, Date.now());
-    const response = await signedWebhook('issues', 'delivery-issue-closed', {
+    const issuePayload = {
       action: 'closed',
       installation: { id: 77 },
       repository: { id: 1, full_name: 'xapi-labs/kanby' },
@@ -1746,14 +2029,63 @@ describe('project GitHub automation', () => {
         title: 'Close me',
         html_url: 'https://github.com/xapi-labs/kanby/issues/73',
         state: 'closed',
+        updated_at: '2026-10-01T10:00:00Z',
+        closed_at: '2026-10-01T10:00:00Z',
       },
-    });
-    expect(response.status).toBe(200);
+    };
+    expect(
+      (await signedWebhook('issues', 'delivery-issue-closed', issuePayload))
+        .status,
+    ).toBe(200);
     expect(
       database.sqlite
         .prepare('SELECT status FROM tasks WHERE id = ?')
         .get(task.id),
-    ).toEqual({ status: 'shipped' });
+    ).toEqual({ status: 'building' });
+    expect((await getTask('project-1', task.id))?.submission).toMatchObject({
+      state: 'pending',
+      evidence: [issuePayload.issue.html_url],
+    });
+    expect(
+      (
+        await signedWebhook('issues', 'delivery-issue-reopened', {
+          ...issuePayload,
+          action: 'reopened',
+          issue: {
+            ...issuePayload.issue,
+            state: 'open',
+            updated_at: '2026-10-01T10:01:00Z',
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await signedWebhook('issues', 'delivery-delayed-close', issuePayload))
+        .status,
+    ).toBe(200);
+    const reopened = await getTask('project-1', task.id);
+    expect(reopened?.submission?.state).toBe('stale');
+    const owner = await createSessionToken(
+      { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
+      sessionSecret,
+    );
+    const blocked = await webTask(
+      new Request(`${origin}/api/tasks`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: origin,
+          Cookie: `${SESSION_COOKIE}=${owner}`,
+        },
+        body: JSON.stringify({
+          projectId: 'project-1',
+          id: task.id,
+          action: 'approve',
+          updatedAt: reopened?.updatedAt,
+        }),
+      }),
+    );
+    expect(await blocked.json()).toMatchObject({ code: 'submission_stale' });
   });
 
   it('keeps the imported Issue and its completion association after linking a PR', async () => {
@@ -1802,7 +2134,10 @@ describe('project GitHub automation', () => {
       database.sqlite
         .prepare('SELECT status FROM tasks WHERE id = ?')
         .get(imported.task.id),
-    ).toEqual({ status: 'shipped' });
+    ).toEqual({ status: 'building' });
+    expect(
+      (await getTask('project-1', imported.task.id))?.submission,
+    ).toBeUndefined();
     expect(
       database.sqlite
         .prepare(

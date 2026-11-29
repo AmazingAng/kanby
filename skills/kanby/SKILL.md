@@ -73,7 +73,7 @@ For a `githubIssue.publication.status` of `blocked`, tell the project owner whic
 - Renew the claim with `heartbeat` during long work. Record `progress` at meaningful checkpoints, including validation evidence, rather than for routine tool calls.
 - Attach evidence that is useful to teammates (screenshots, logs, generated reports) with `kanby task attach <ref> <file> --json`; reference the attachment by name in the progress update or handoff note instead of a local path. Never attach secrets or credentials.
 - When creating a Pull Request, add a standalone `Kanby-Task: <ref>` trailer to its body (or use a `kanby/<ref>-description` branch). If project automation is disabled or the PR already exists, link it explicitly with `kanby task link <ref> <url> --json`.
-- GitHub automation can move a linked card to `shipped` when its PR merges or Issue closes, regardless of this skill's completion rule. The CLI does not expose that project setting. For human acceptance, tell the project owner to set its completion target to `off`; if the setting is unknown, disclose that the rule is not enforced by the skill alone. After such an event, inspect the card and activity. Report a premature `shipped` status and pending work without overwriting a later human decision.
+- When the project enables GitHub delivery submission, eligible merges of linked PRs and closure of linked Issues hand the card to its owner for acceptance. Check the card before submitting manually. Human approval moves the card to `shipped`.
 
 ## Finish a task
 

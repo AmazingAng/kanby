@@ -4,6 +4,23 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'GitHub completion deduplicates PR merge independently of webhook ID',
+    file: 'lib/task-submissions.ts',
+    from: 'e.dedupe_key = ?)',
+    to: "e.dedupe_key = ? AND e.kind = 'impossible')",
+    test: 'tests/github-automation.test.ts',
+    testName: 'submits default GitHub merges',
+  },
+  {
+    name: 'GitHub Issue reopening survives a delayed close',
+    file: 'lib/github-db.ts',
+    from: '? > issue_updated_at',
+    to: '? <> issue_updated_at',
+    test: 'tests/github-automation.test.ts',
+    testName: 'submits a closed linked Issue',
+  },
+
+  {
     name: 'submission requires delivery evidence',
     file: 'lib/task-submissions.ts',
     from: '!evidence.length\n  )',
@@ -103,9 +120,9 @@ const mutations = [
   },
   {
     name: 'GitHub delivery waits for every linked PR',
-    file: 'lib/github-delivery.ts',
-    from: "pending.kind = 'pull_request' AND pending.state <> 'merged'",
-    to: "pending.kind = 'pull_request' AND pending.state = 'unreachable'",
+    file: 'lib/task-submissions.ts',
+    from: "l.kind = 'pull_request' AND l.state <> 'merged'",
+    to: "l.kind = 'pull_request' AND l.state = 'unreachable'",
     test: 'tests/github-automation.test.ts',
     testName: 'hands review and changes to the right people',
   },
@@ -123,7 +140,7 @@ const mutations = [
     from: 'manual.created_at >= ?',
     to: 'manual.created_at < ?',
     test: 'tests/github-automation.test.ts',
-    testName: 'hands review and changes to the right people',
+    testName: 'keeps a later manual turn clear',
   },
   {
     name: 'GitHub migration preserves the original PR row and CI',
@@ -706,8 +723,8 @@ const mutations = [
   {
     name: 'completed task backward-move protection',
     file: 'lib/github-db.ts',
-    from: "link.status === 'shipped'",
-    to: "link.status !== 'shipped'",
+    from: "status = 'shipped' OR ${pendingSubmissionSql}",
+    to: "status = 'unexpected' OR ${pendingSubmissionSql}",
     test: 'tests/github-automation.test.ts',
   },
   {

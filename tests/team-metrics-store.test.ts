@@ -18,6 +18,7 @@ import {
   createAcceptanceCriterion,
   splitTask,
 } from '@/lib/db';
+import { applyGitHubCompletion } from '@/lib/github-completion';
 import { updateLinkedTasksFromGitHub } from '@/lib/github-db';
 import { appendTaskActivity } from '@/lib/task-activity';
 import { readTeamMetrics, MetricCapacityError } from '@/lib/team-metrics-store';
@@ -176,6 +177,11 @@ describe('transactional metric collection and read boundaries', () => {
         "INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,url,title,state,updated_at) VALUES (?,'project-1','repo','pull_request',1,'https://github.com/a/b/pull/1','PR','open',1)",
       )
       .run(task.id);
+    db.sqlite
+      .prepare(
+        "INSERT INTO github_project_repositories (project_id, repository_id, created_at) VALUES ('project-1', 'repo', 1)",
+      )
+      .run();
     await updateLinkedTasksFromGitHub({
       repositoryId: 'repo',
       kind: 'pull_request',
@@ -183,8 +189,30 @@ describe('transactional metric collection and read boundaries', () => {
       title: 'PR',
       state: 'merged',
       url: 'https://github.com/a/b/pull/1',
-      targetStatus: 'shipped',
+      headSha: 'a'.repeat(40),
     });
+    await applyGitHubCompletion({
+      projectIds: ['project-1'],
+      repositoryId: 'repo',
+      kind: 'pull_request',
+      number: 1,
+      url: 'https://github.com/a/b/pull/1',
+      actorLogin: 'alice',
+      actorAvatarUrl: null,
+    });
+    expect(rows().map((r) => JSON.parse(r.state).status)).toEqual([
+      'building',
+      'shipped',
+      'building',
+    ]);
+    await reorderTasks(
+      'project-1',
+      [{ id: task.id, status: 'shipped', position: 0 }],
+      {
+        movedTaskId: task.id,
+        actor,
+      },
+    );
     expect(rows().map((r) => JSON.parse(r.state).status)).toEqual([
       'building',
       'shipped',

@@ -9,11 +9,14 @@ import {
 import { prepareTaskActivityStatement } from '@/lib/task-activity';
 export { isFailingCiStatus } from '@/lib/github-ci';
 
+export type GitHubWorkflowStatus = Exclude<ColumnId, 'shipped'>;
+export type GitHubCompletion = GitHubWorkflowStatus | 'submit' | null;
+
 export type GitHubAutomationSettings = {
   issueTaskCreation: boolean;
   autoLinkPullRequests: boolean;
-  pullRequestOpenStatus: ColumnId | null;
-  completionStatus: ColumnId | null;
+  pullRequestOpenStatus: GitHubWorkflowStatus | null;
+  completionStatus: GitHubCompletion;
   showCiFailures: boolean;
 };
 
@@ -21,11 +24,10 @@ export const DEFAULT_GITHUB_AUTOMATION: GitHubAutomationSettings = {
   issueTaskCreation: true,
   autoLinkPullRequests: true,
   pullRequestOpenStatus: 'building',
-  completionStatus: 'shipped',
+  completionStatus: 'submit',
   showCiFailures: true,
 };
 
-const columns = new Set<ColumnId>(['ideas', 'building', 'shipped']);
 type AutomationRow = {
   issue_task_creation: number;
   auto_link_pull_requests: number;
@@ -34,16 +36,25 @@ type AutomationRow = {
   show_ci_failures: number;
 };
 
-function optionalColumn(value: unknown): ColumnId | null | undefined {
-  if (value === null) return null;
-  return typeof value === 'string' && columns.has(value as ColumnId)
-    ? (value as ColumnId)
+function optionalColumn(value: unknown) {
+  return value === null || value === 'ideas' || value === 'building'
+    ? value
     : undefined;
 }
 
+function openTarget(value: unknown) {
+  return value === 'shipped' ? 'building' : optionalColumn(value);
+}
+
+function completionTarget(value: unknown) {
+  return value === 'shipped' || value === 'submit'
+    ? 'submit'
+    : optionalColumn(value);
+}
+
 function mapAutomation(row: AutomationRow): GitHubAutomationSettings {
-  const pullRequestOpenStatus = optionalColumn(row.pull_request_open_status);
-  const completionStatus = optionalColumn(row.completion_status);
+  const pullRequestOpenStatus = openTarget(row.pull_request_open_status);
+  const completionStatus = completionTarget(row.completion_status);
   return {
     issueTaskCreation: Boolean(row.issue_task_creation),
     autoLinkPullRequests: Boolean(row.auto_link_pull_requests),
@@ -64,8 +75,8 @@ export function parseGitHubAutomationSettings(
 ): GitHubAutomationSettings | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const input = value as Record<string, unknown>;
-  const pullRequestOpenStatus = optionalColumn(input.pullRequestOpenStatus);
-  const completionStatus = optionalColumn(input.completionStatus);
+  const pullRequestOpenStatus = openTarget(input.pullRequestOpenStatus);
+  const completionStatus = completionTarget(input.completionStatus);
   if (
     typeof input.issueTaskCreation !== 'boolean' ||
     typeof input.autoLinkPullRequests !== 'boolean' ||
