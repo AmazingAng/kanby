@@ -717,27 +717,45 @@ export async function listTasks(
   }));
 }
 
-export async function getTask(
+export function getTask(
   projectId: string,
   reference: string,
 ): Promise<TaskRecord | null> {
-  await ensureSchema();
-  const db = database();
   // Preserve the mini API's exact, canonical KANBY-N reference matching.
   const number = /^KANBY-(0|[1-9]\d*)$/.exec(reference)?.[1];
-  const taskNumber = number === undefined ? null : Number(number);
-  if (taskNumber !== null && !Number.isSafeInteger(taskNumber)) return null;
+  const key = number === undefined ? reference : Number(number);
+  if (typeof key === 'number' && !Number.isSafeInteger(key))
+    return Promise.resolve(null);
+  return getTaskByKey(projectId, key);
+}
+
+export function getTaskById(
+  projectId: string,
+  taskId: string,
+  includeArchived = false,
+): Promise<TaskRecord | null> {
+  return getTaskByKey(projectId, taskId, includeArchived);
+}
+
+async function getTaskByKey(
+  projectId: string,
+  key: string | number,
+  includeArchived = false,
+): Promise<TaskRecord | null> {
+  await ensureSchema();
+  const db = database();
   const task = await db
     .prepare(
       `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.parent_task_id,
          ${TURN_ROW_COLUMNS}
        FROM tasks t ${TURN_ROW_JOINS}
-       WHERE t.project_id = ? AND t.archived_at IS NULL
-         AND ${taskNumber === null ? 't.id' : 't.task_number'} = ?`,
+       WHERE t.project_id = ? ${includeArchived ? '' : 'AND t.archived_at IS NULL'}
+         AND ${typeof key === 'number' ? 't.task_number' : 't.id'} = ?`,
     )
-    .bind(projectId, taskNumber ?? reference)
+    .bind(projectId, key)
     .first<TaskRow>();
   if (!task) return null;
+  if (task.archived_at !== null) return hydrateTask(db, projectId, task);
   const { taskPresence } = await import('@/lib/task-presence');
   const [record, state, presence] = await Promise.all([
     hydrateTask(db, projectId, task),
