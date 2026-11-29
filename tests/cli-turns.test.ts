@@ -6,6 +6,8 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { GET as projectsGET } from '@/app/api/v1/projects/route';
+import { appendTaskActivity } from '@/lib/task-activity';
 import { GET as nextGET } from '@/app/api/v1/next/route';
 import { GET as tasksGET, PATCH as tasksPATCH } from '@/app/api/v1/tasks/route';
 
@@ -78,9 +80,11 @@ beforeEach(async () => {
         const handler =
           url.pathname === '/api/v1/next'
             ? nextGET
-            : incoming.method === 'PATCH'
-              ? tasksPATCH
-              : tasksGET;
+            : url.pathname === '/api/v1/projects'
+              ? projectsGET
+              : incoming.method === 'PATCH'
+                ? tasksPATCH
+                : tasksGET;
         const response = await handler(request);
         outgoing.writeHead(response.status, {
           'Content-Type': 'application/json',
@@ -103,6 +107,74 @@ afterEach(async () => {
 });
 
 describe('turn-based CLI commands', () => {
+  it('uses shared checklist and evidence commands and reads context without marking unread', async () => {
+    const run = (...args: string[]) => runCli(['task', ...args, '--json']);
+    expect(
+      await run(
+        'checklist',
+        'add',
+        'KANBY-7',
+        'Exercise real CLI',
+        '--verifier',
+        'agent',
+      ),
+    ).toMatchObject({ status: 0, stderr: '' });
+    expect(
+      await run(
+        'checklist',
+        'check',
+        'KANBY-7',
+        '1',
+        '--evidence',
+        'CLI exercised',
+      ),
+    ).toMatchObject({ status: 0, stderr: '' });
+    expect(
+      await run('evidence', 'add', 'KANBY-7', 'Integration tests passed'),
+    ).toMatchObject({ status: 0, stderr: '' });
+    expect(
+      await run('submit', 'KANBY-7', '--note', 'Verify CLI'),
+    ).toMatchObject({ status: 0, stderr: '' });
+    await appendTaskActivity({
+      projectId: 'project-1',
+      taskId: 'task-cli-0001',
+      source: 'user',
+      kind: 'comment.created',
+      actorId: 'user-1',
+      actorName: 'Alice',
+      summary: 'Please verify',
+      body: 'Review the checks.',
+    });
+    const context = await run('context', 'KANBY-7');
+    expect(context).toMatchObject({ status: 0, stderr: '' });
+    expect(JSON.parse(context.stdout)).toMatchObject({
+      project: { slug: 'project-one' },
+      task: {
+        ref: 'KANBY-7',
+        status: 'building',
+        turn: { reason: 'awaiting_acceptance' },
+        submission: { evidence: ['Integration tests passed'] },
+        acceptanceCriteria: [{ verifier: 'agent', evidence: 'CLI exercised' }],
+      },
+      conversation: {
+        unread: expect.arrayContaining([
+          expect.objectContaining({ body: 'Review the checks.' }),
+        ]),
+      },
+    });
+    // Checklist lookup may already have set a cursor. Context must leave it where it was.
+    const read = () =>
+      database.sqlite.prepare('SELECT * FROM task_read_cursors').all();
+    const before = read();
+    const repeated = await run('context', 'KANBY-7');
+    expect(JSON.parse(repeated.stdout).conversation.unread).toEqual(
+      JSON.parse(context.stdout).conversation.unread,
+    );
+    expect(read()).toEqual(before);
+    expect(await run('get', 'KANBY-7')).toMatchObject({ status: 0 });
+    expect(read()).not.toEqual(before);
+  });
+
   it('hands off, comments with mentions, and shows the queue with new content', async () => {
     const handoff = await runCli([
       'task',

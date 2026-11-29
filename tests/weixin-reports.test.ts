@@ -15,7 +15,8 @@ const { send, recover } = vi.hoisted(() => ({
   send: vi.fn(),
   recover: vi.fn(),
 }));
-vi.mock('@/lib/weixin', () => ({
+vi.mock('@/lib/weixin', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/weixin')>()),
   getWeixinAccount: async () => ({ status: 'active' }),
   weixinEnabled: () => true,
   sendWeixinText: send,

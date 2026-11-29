@@ -52,6 +52,10 @@ The final command explicitly clears the deadline. If an older server omits `due`
 
 ## Start from your turn, finish with a handoff
 
+Run `kanby task context KANBY-42 --json` for the project, card, claim,
+checklist, delivery evidence, GitHub routing, and recent conversation. The
+command leaves your unread cursor unchanged.
+
 CLI 0.7.0+ with a server that provides `/api/v1/next`:
 
 ```bash

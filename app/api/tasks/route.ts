@@ -13,6 +13,7 @@ import {
 } from '@/lib/db';
 import { attachmentStorage } from '@/lib/storage';
 import { TaskSubmissionError } from '@/lib/task-submissions';
+import { taskStatuses, taskTags } from '@/packages/cli/bin/task-protocol.js';
 import { runTaskCommand } from '@/lib/task-commands';
 import {
   isJsonContentType,
@@ -23,8 +24,8 @@ import { isArchiveReason, TaskArchiveError } from '@/lib/task-archive';
 
 export const dynamic = 'force-dynamic';
 
-const statuses = new Set<ColumnId>(['ideas', 'building', 'shipped']);
-const tags = new Set<TaskTag>(['产品', '设计', '代码', '增长']);
+const statuses = new Set<ColumnId>(taskStatuses);
+const tags = new Set<TaskTag>(taskTags);
 
 async function taskJsonBody(request: Request) {
   if (!isJsonContentType(request))

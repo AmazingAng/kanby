@@ -4,6 +4,15 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'CLI task context preserves unread messages',
+    file: 'packages/cli/bin/kanby.js',
+    from: "markRead: '0',\n      threadLimit: '10',",
+    to: "markRead: '1',\n      threadLimit: '10',",
+    test: 'tests/cli-turns.test.ts',
+    testName: 'reads context without marking unread',
+  },
+
+  {
     name: 'shared command policy checks the Agent project',
     file: 'lib/task-commands.ts',
     from: 'actor.identity.projectId === projectId &&',

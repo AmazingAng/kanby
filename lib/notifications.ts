@@ -2,7 +2,10 @@ import { env } from 'cloudflare:workers';
 
 import { database, ensureSchema } from '@/lib/db';
 import { recoverySnapshot } from '@/lib/recovery';
-import { meowUsers, sendMeowText } from '@/lib/meow';
+import {
+  meowProvider,
+  wechatProvider,
+} from '@/lib/integrations/notifications/personal';
 
 export type NotificationKind = 'feishu' | 'wecom';
 export type NotificationEventKind =
@@ -367,7 +370,7 @@ export async function sendTaskNotification(
   const recipientIds = [
     ...new Set(event.recipients.map((item) => item.userId)),
   ];
-  const configuredMeow = await meowUsers(recipientIds);
+  const configuredMeow = await meowProvider.activeUsers(recipientIds);
   const meowResults = await Promise.all(
     [...configuredMeow].map(async (userId) => {
       const channel = `meow:${userId}`;
@@ -375,7 +378,7 @@ export async function sendTaskNotification(
       const names = event.recipients
         .filter((r) => r.userId === userId)
         .map((r) => r.name);
-      const error = await sendMeowText(
+      const error = await meowProvider.send(
         userId,
         notificationText(event, names),
         {
@@ -399,8 +402,7 @@ export async function sendTaskNotification(
   // Members configured for Meow never fall back after an ambiguous send.
   // WeChat (hosted iLink binding) is each member's preferred channel; their
   // personal Feishu/WeCom bots are only a fallback when WeChat cannot deliver.
-  const { activeWeixinUsers, sendWeixinText } = await import('@/lib/weixin');
-  const weixinUsers = await activeWeixinUsers(
+  const weixinUsers = await wechatProvider.activeUsers(
     recipientIds.filter((id) => !configuredMeow.has(id)),
   );
   const deliveredByWeixin = new Set<string>();
@@ -414,7 +416,7 @@ export async function sendTaskNotification(
       const names = event.recipients
         .filter((recipient) => recipient.userId === userId)
         .map((recipient) => recipient.name);
-      const error = await sendWeixinText(
+      const error = await wechatProvider.send(
         userId,
         notificationText(event, names),
       );

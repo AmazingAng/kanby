@@ -5,16 +5,17 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sessionCommand } from './session.js';
+import {
+  archiveReasons,
+  checklistActions,
+  criterionVerifiers,
+  maxDeliveryEvidence,
+  maxDeliveryEvidenceLength,
+  taskTags,
+  turnReasons,
+} from './task-protocol.js';
 
 const DEFAULT_URL = 'https://kanby.dev';
-const TASK_TAGS = ['产品', '设计', '代码', '增长'];
-const TURN_REASONS = [
-  'developing',
-  'awaiting_acceptance',
-  'awaiting_decision',
-  'blocked',
-  'awaiting_review',
-];
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const CONTENT_TYPES = {
   '.png': 'image/png',
@@ -297,6 +298,7 @@ Usage:
   kanby session hooks --client claude-code --json
   kanby next [--json]
   kanby task list [--status ideas|building|shipped] [--json]
+  kanby task context <ref> [--json]
   kanby task get <ref> [--no-mark-read] [--unread-limit 1..50] [--after <cursor>]
                  [--thread-cursor <cursor>] [--thread-limit 1..50] [--json]
   kanby task comment <ref> <text>            (@login or @login/agent mentions notify)
@@ -465,6 +467,77 @@ async function main() {
     );
     return;
   }
+  if (command === 'context') {
+    if (!first) throw new Error('Task ref is required');
+    const auth = await credentials();
+    const params = new URLSearchParams({
+      id: first,
+      markRead: '0',
+      threadLimit: '10',
+    });
+    const [details, projects] = await Promise.all([
+      api(`/api/v1/tasks?${params}`, {}, auth),
+      api('/api/v1/projects', {}, auth),
+    ]);
+    const {
+      claim,
+      githubIssue,
+      thread,
+      threadNextCursor,
+      unread,
+      unreadHasMore,
+      unreadNextCursor,
+      lastRead,
+      lastReadAt,
+      updates: _updates,
+      ...task
+    } = details;
+    const context = {
+      project: projects[0],
+      task,
+      claim,
+      githubIssue,
+      conversation: {
+        thread,
+        threadNextCursor,
+        unread,
+        unreadHasMore,
+        unreadNextCursor,
+        lastRead,
+        lastReadAt,
+      },
+    };
+    out(context, (item) =>
+      [
+        item.project?.name,
+        taskLine(task),
+        turnLine(task.turn),
+        task.note,
+        task.submission
+          ? `\nDelivery: ${task.submission.state}\n${task.submission.evidence.map((entry) => `- ${entry}`).join('\n')}`
+          : '',
+        task.acceptanceCriteria?.length
+          ? `\nAcceptance criteria:\n${checklistLines(task.acceptanceCriteria)}`
+          : '',
+        claim
+          ? `Claimed by ${claim.agentName} until ${date(claim.leaseExpiresAt)}`
+          : '',
+        task.githubLink ? `GitHub: ${task.githubLink.url}` : '',
+        githubIssue?.repositories?.length
+          ? `Issue repositories: ${githubIssue.repositories.map((repository) => repository.repository).join(', ')}`
+          : '',
+        thread?.length
+          ? `\nConversation:\n${thread.map(eventLine).join('\n')}`
+          : '',
+        unread?.length
+          ? `\nUnread: ${unread.length}${unreadHasMore ? '+' : ''} · kanby task get ${first} to acknowledge`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    );
+    return;
+  }
   if (command === 'get') {
     if (!first) throw new Error('Task ref is required');
     const params = new URLSearchParams({ id: first });
@@ -544,9 +617,8 @@ async function main() {
     return;
   }
   if (command === 'checklist') {
-    const operations = new Set(['add', 'edit', 'check', 'uncheck', 'remove']);
     if (!first) throw new Error('Task ref is required');
-    if (!operations.has(first)) {
+    if (!Object.hasOwn(checklistActions, first)) {
       const task = await api(`/api/v1/tasks?id=${encodeURIComponent(first)}`);
       out(task.acceptanceCriteria ?? [], checklistLines);
       return;
@@ -556,12 +628,16 @@ async function main() {
     const evidence = option('evidence', undefined);
     if (verifier === true || workflow === true || evidence === true)
       throw new Error('--verifier, --workflow, and --evidence require a value');
+    if (verifier !== undefined && !criterionVerifiers.includes(verifier))
+      throw new Error(
+        `Verifier must be one of: ${criterionVerifiers.join(', ')}`,
+      );
     const reference = rest[0];
     if (!reference) throw new Error('Task ref is required');
     if (first === 'add') {
       const body = rest.slice(1).join(' ').trim();
       if (!body) throw new Error('Acceptance criterion is required');
-      const data = await mutate(reference, 'checklist.add', {
+      const data = await mutate(reference, checklistActions.add, {
         body,
         verifier,
         workflow,
@@ -586,7 +662,7 @@ async function main() {
       extra.verifier = verifier;
       extra.workflow = workflow;
     }
-    const data = await mutate(reference, `checklist.${first}`, extra);
+    const data = await mutate(reference, checklistActions[first], extra);
     out(data.acceptanceCriteria ?? [], checklistLines);
     return;
   }
@@ -667,8 +743,8 @@ async function main() {
     }
     if (!Object.keys(fields).length)
       throw new Error('Pass at least one field to update');
-    if (fields.tag !== undefined && !TASK_TAGS.includes(fields.tag))
-      throw new Error(`Tag must be one of: ${TASK_TAGS.join(', ')}`);
+    if (fields.tag !== undefined && !taskTags.includes(fields.tag))
+      throw new Error(`Tag must be one of: ${taskTags.join(', ')}`);
     const data = await mutate(first, 'update', fields);
     out(data, (item) => `Updated ${taskLine(item)}`);
     return;
@@ -708,8 +784,8 @@ async function main() {
         'handoff requires --to @login, @login/agent, @login/<agent>, owner, self, or none',
       );
     const reason = option('reason', to === 'none' ? undefined : 'developing');
-    if (reason !== undefined && !TURN_REASONS.includes(reason))
-      throw new Error(`Reason must be one of: ${TURN_REASONS.join(', ')}`);
+    if (reason !== undefined && !turnReasons.includes(reason))
+      throw new Error(`Reason must be one of: ${turnReasons.join(', ')}`);
     const note = option('note', undefined);
     if (note === true) throw new Error('--note requires text');
     const data = await mutate(first, 'handoff', {
@@ -784,6 +860,13 @@ async function main() {
         throw new Error('--evidence requires a link or description');
       return [value];
     });
+    if (
+      evidence.length > maxDeliveryEvidence ||
+      evidence.some((value) => value.length > maxDeliveryEvidenceLength)
+    )
+      throw new Error(
+        `Use up to ${maxDeliveryEvidence} evidence entries of ${maxDeliveryEvidenceLength} characters each`,
+      );
     const data = await mutate(first, 'submit', {
       to,
       note,
@@ -803,9 +886,12 @@ async function main() {
         'Usage: kanby task evidence add <ref> <link-or-description>',
       );
     const [reference, ...description] = rest;
-    const data = await mutate(reference, 'evidence.add', {
-      evidence: description.join(' '),
-    });
+    const evidence = description.join(' ').trim();
+    if (!evidence || evidence.length > maxDeliveryEvidenceLength)
+      throw new Error(
+        `Evidence must have 1–${maxDeliveryEvidenceLength} characters`,
+      );
+    const data = await mutate(reference, 'evidence.add', { evidence });
     out(data, (item) =>
       item.added
         ? `Evidence added to ${reference}`
@@ -821,10 +907,7 @@ async function main() {
   if (command === 'archive') {
     if (!first) throw new Error('Task ref is required');
     const reason = option('reason', undefined);
-    if (
-      reason !== undefined &&
-      !['accepted', 'cancelled', 'duplicate'].includes(reason)
-    )
+    if (reason !== undefined && !archiveReasons.includes(reason))
       throw new Error(
         'Archive reason must be accepted, cancelled, or duplicate',
       );

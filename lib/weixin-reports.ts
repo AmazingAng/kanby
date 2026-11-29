@@ -1,11 +1,13 @@
 import { database } from '@/lib/db';
-import { meowEnabled, meowUsers, sendMeowText } from '@/lib/meow';
+import {
+  meowProvider,
+  wechatProvider,
+} from '@/lib/integrations/notifications/personal';
 import { sessionReport } from '@/lib/interaction-sessions-report';
 import { publicOrigin } from '@/lib/notifications';
 import { recoverySnapshot } from '@/lib/recovery';
 import { metricPeriod } from '@/lib/team-metrics';
 import { readTeamMetrics } from '@/lib/team-metrics-store';
-import { sendWeixinText, weixinEnabled } from '@/lib/weixin';
 
 type Preferences = { daily: boolean; weekly: boolean };
 type PreferenceRow = {
@@ -110,7 +112,11 @@ const availableRecipient = `EXISTS (SELECT 1 FROM project_members m WHERE m.proj
   AND (EXISTS (SELECT 1 FROM meow_accounts a WHERE a.user_id=p.user_id AND a.key_enc IS NOT NULL) OR EXISTS (SELECT 1 FROM weixin_accounts w WHERE w.user_id=p.user_id AND w.status='active' AND w.context_token_enc IS NOT NULL))`;
 
 export async function runWeixinReports(now = Date.now()) {
-  if (recoverySnapshot() || (!weixinEnabled() && !meowEnabled())) return;
+  if (
+    recoverySnapshot() ||
+    (!wechatProvider.isEnabled() && !meowProvider.isEnabled())
+  )
+    return;
   const parts = Object.fromEntries(
     dateTime.formatToParts(now).map(({ type, value }) => [type, value]),
   );
@@ -159,10 +165,10 @@ export async function runWeixinReports(now = Date.now()) {
         `打开 ${publicOrigin()}/${encodeURIComponent(recipient.slug)}/board`,
       ].join('\n\n');
       // Claim before the external send. A transport timeout cannot confirm whether WeChat accepted the message.
-      const configured = (await meowUsers([userId])).has(userId);
+      const configured = (await meowProvider.activeUsers([userId])).has(userId);
       const error = await (
         configured
-          ? sendMeowText(
+          ? meowProvider.send(
               userId,
               text,
               {
@@ -174,7 +180,7 @@ export async function runWeixinReports(now = Date.now()) {
               'result',
               `kanby-report:${projectId}:${userId}:${day}`,
             )
-          : sendWeixinText(userId, text)
+          : wechatProvider.send(userId, text)
       ).catch(() => 'transport error');
       await db
         .prepare(

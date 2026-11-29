@@ -1,4 +1,5 @@
-export const criterionVerifiers = ['human', 'agent', 'ci'] as const;
+import { criterionVerifiers } from '@/packages/cli/bin/task-protocol.js';
+export { criterionVerifiers };
 export type CriterionVerifier = (typeof criterionVerifiers)[number];
 export type CriterionConfiguration = {
   verifier: CriterionVerifier;
