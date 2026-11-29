@@ -41,9 +41,14 @@ function agentPresenceView(session) {
   return { ...session, label: labels.join(' · ') };
 }
 function taskView(task) {
-  const criteria = task.acceptanceCriteria || [];
+  const criteria = (task.acceptanceCriteria || []).map((item) => ({
+    ...item,
+    verifierLabel:
+      { human: '人工', agent: 'Agent', ci: 'GitHub CI' }[item.verifier] || '',
+  }));
   return {
     ...task,
+    acceptanceCriteria: criteria,
     ref: taskRef(task),
     agentPresence: (task.agentPresence || []).map(agentPresenceView),
     githubLinks: task.githubLinks || (task.githubLink ? [task.githubLink] : []),
@@ -515,8 +520,23 @@ Page({
     const item = task.acceptanceCriteria.find(
       (i) => i.id === event.currentTarget.dataset.id,
     );
-    if (!item) return;
+    if (!item || item.verifier === 'agent' || item.verifier === 'ci') return;
     await this.run(async (context) => {
+      let evidence;
+      if (item.verifier === 'human' && !item.completed) {
+        evidence = await new Promise((resolve) =>
+          wx.showModal({
+            title: '记录验收证据',
+            editable: true,
+            placeholderText: '验证结果或链接',
+            success: (result) =>
+              resolve(result.confirm ? (result.content || '').trim() : ''),
+            fail: () => resolve(''),
+          }),
+        );
+        if (!evidence || !this.isCurrent(context) || !this.matchesTask(task))
+          return;
+      }
       await api('tasks', 'POST', {
         action: 'check',
         projectId: context.projectId,
@@ -525,6 +545,7 @@ Page({
         id: item.id,
         itemUpdatedAt: item.updatedAt,
         completed: !item.completed,
+        ...(evidence ? { evidence } : {}),
       });
       if (this.isCurrent(context)) await this.loadContent();
     }, true);

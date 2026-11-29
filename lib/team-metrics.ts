@@ -16,6 +16,11 @@ export type MetricEvent = {
   kind: string;
   state: MetricState;
 };
+export type AcceptanceSample = {
+  taskId: string;
+  acceptedAt: number;
+  submittedAt: number;
+};
 export type MemberEvent = {
   sequence: number;
   userId: string;
@@ -142,10 +147,20 @@ function rosterAtPeriod(members: MemberEvent[], start: number, end: number) {
   return people;
 }
 
+function medianHours(sorted: number[]) {
+  if (!sorted.length) return null;
+  return (
+    (sorted[Math.floor(sorted.length / 2)]! +
+      sorted[Math.floor((sorted.length - 1) / 2)]!) /
+    7_200_000
+  );
+}
+
 export function calculateTeamMetrics(input: {
   period: MetricPeriod;
   events: MetricEvent[];
   members: MemberEvent[];
+  acceptances?: AcceptanceSample[];
   coverageFrom: number;
   now: number;
 }) {
@@ -227,12 +242,19 @@ export function calculateTeamMetrics(input: {
   const cycleValues = delivered
     .flatMap((e) => (cycles.has(e.taskId) ? [cycles.get(e.taskId)!] : []))
     .sort((a, b) => a - b);
-  const middle = Math.floor(cycleValues.length / 2);
-  const median = cycleValues.length
-    ? (cycleValues[middle]! +
-        cycleValues[Math.floor((cycleValues.length - 1) / 2)]!) /
-      2
-    : null;
+  const median = medianHours(cycleValues);
+  const acceptanceValues = (input.acceptances ?? [])
+    .flatMap((sample) => {
+      const state = closing.get(sample.taskId);
+      return state &&
+        !state.parentId &&
+        sample.acceptedAt >= period.start &&
+        sample.acceptedAt < cutoff &&
+        sample.acceptedAt >= sample.submittedAt
+        ? [sample.acceptedAt - sample.submittedAt]
+        : [];
+    })
+    .sort((a, b) => a - b);
   const topLevel = [...closing].filter(([, s]) => !s.parentId && !s.deleted);
   return {
     period: { ...period, cutoff, provisional: input.now < period.end },
@@ -262,7 +284,13 @@ export function calculateTeamMetrics(input: {
       perMemberThroughput:
         complete && equivalents > 0 ? delivered.length / equivalents : null,
       reopened: reopened.size,
-      medianCycleHours: median === null ? null : median / 3_600_000,
+      medianCycleHours: median,
+      ...(input.acceptances
+        ? {
+            medianAcceptanceHours: medianHours(acceptanceValues),
+            acceptanceSampleSize: acceptanceValues.length,
+          }
+        : {}),
       cycleSampleSize: cycleValues.length,
     },
     people: [...people.values()]

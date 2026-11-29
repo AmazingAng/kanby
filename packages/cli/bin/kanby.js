@@ -305,9 +305,9 @@ Usage:
                      [--reason developing|awaiting_acceptance|awaiting_decision|blocked|awaiting_review]
                      [--note <what to check>] [--keep-claim]
   kanby task checklist <ref> [--json]
-  kanby task checklist add <ref> <criterion>
+  kanby task checklist add <ref> <criterion> [--verifier human|agent|ci] [--workflow <id>]
   kanby task checklist edit <ref> <item-number-or-id> <criterion>
-  kanby task checklist check|uncheck|remove <ref> <item-number-or-id>
+  kanby task checklist check|uncheck|remove <ref> <item-number-or-id> [--evidence <text>]
   kanby task create <title> [--status <status>] [--note <text>] [--due YYYY-MM-DD]
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
   kanby task split <ref> <title> [<title> ...]
@@ -381,6 +381,11 @@ async function main() {
         `Planned completion: ${r.team.plannedCompleted}/${r.team.planned} (${r.team.completionRate === null ? 'unavailable' : (100 * r.team.completionRate).toFixed(1) + '%'})`,
         `Member equivalents: ${r.team.memberEquivalents.toFixed(2)}`,
         `Tasks per member equivalent: ${r.team.perMemberThroughput === null ? 'unavailable' : r.team.perMemberThroughput.toFixed(2)}`,
+        ...(r.team.medianAcceptanceHours == null
+          ? []
+          : [
+              `Median delivery-to-acceptance: ${r.team.medianAcceptanceHours.toFixed(1)} h (${r.team.acceptanceSampleSize} samples)`,
+            ]),
         'Task counts are not a productivity ranking or proof of deployment.',
         ...r.people.map(
           (p) =>
@@ -546,12 +551,21 @@ async function main() {
       out(task.acceptanceCriteria ?? [], checklistLines);
       return;
     }
+    const verifier = option('verifier', undefined);
+    const workflow = option('workflow', undefined);
+    const evidence = option('evidence', undefined);
+    if (verifier === true || workflow === true || evidence === true)
+      throw new Error('--verifier, --workflow, and --evidence require a value');
     const reference = rest[0];
     if (!reference) throw new Error('Task ref is required');
     if (first === 'add') {
       const body = rest.slice(1).join(' ').trim();
       if (!body) throw new Error('Acceptance criterion is required');
-      const data = await mutate(reference, 'checklist.add', { body });
+      const data = await mutate(reference, 'checklist.add', {
+        body,
+        verifier,
+        workflow,
+      });
       out(data.acceptanceCriteria ?? [], checklistLines);
       return;
     }
@@ -564,10 +578,13 @@ async function main() {
       itemReference,
     );
     const extra = { criterionId: criterion.id };
+    if (first === 'check' && evidence !== undefined) extra.evidence = evidence;
     if (first === 'edit') {
       const body = rest.slice(2).join(' ').trim();
       if (!body) throw new Error('Acceptance criterion is required');
       extra.body = body;
+      extra.verifier = verifier;
+      extra.workflow = workflow;
     }
     const data = await mutate(reference, `checklist.${first}`, extra);
     out(data.acceptanceCriteria ?? [], checklistLines);

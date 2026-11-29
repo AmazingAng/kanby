@@ -20,6 +20,11 @@ import {
   miniString,
   miniUser,
 } from '@/lib/weixin-mini';
+import {
+  criterionEvidence,
+  CriterionVerificationError,
+} from '@/lib/acceptance-verification';
+
 export const dynamic = 'force-dynamic';
 async function project(userId: string, value: unknown) {
   const id = miniString(value);
@@ -93,6 +98,9 @@ export async function POST(request: Request) {
       throw new MiniError(409, '卡片已更新，请刷新后重试');
     try {
       if (body.action === 'check') {
+        const evidence = criterionEvidence(body.evidence);
+        if (evidence === null)
+          throw new MiniError(400, '验收证据必须是 1–1000 字的内容');
         if (typeof body.completed !== 'boolean')
           throw new MiniError(400, '无效的验收项状态');
         const result = await updateAcceptanceCriterion(
@@ -101,6 +109,7 @@ export async function POST(request: Request) {
           {
             id: miniString(body.id),
             completed: body.completed,
+            evidence,
             expectedUpdatedAt: revision(body.itemUpdatedAt),
             expectedTaskUpdatedAt: expected,
           },
@@ -127,7 +136,10 @@ export async function POST(request: Request) {
       if (!result) throw new MiniError(409, '卡片或负责人已变化，请刷新');
       return miniJson({ task: result });
     } catch (error) {
-      if (error instanceof TaskSubmissionError)
+      if (
+        error instanceof TaskSubmissionError ||
+        error instanceof CriterionVerificationError
+      )
         return miniJson(
           { error: error.message, code: error.code },
           error.status,

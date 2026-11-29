@@ -2150,6 +2150,128 @@ describe('project GitHub automation', () => {
     ]);
   });
 
+  it('verifies CI criteria only for the approved workflow and the current selected PR head', async () => {
+    const { createAcceptanceCriterion } = await import('@/lib/db');
+    const task = seedTask(database, { id: 'c100acce-typed-ci' });
+    const created = await createAcceptanceCriterion(
+      'project-1',
+      task.id,
+      'Workflow check',
+      task.updatedAt,
+      {
+        actorId: 'user-1',
+        actorName: 'Alice',
+        actorLogin: 'alice',
+        actorAvatarUrl: null,
+      },
+      { verifier: 'ci', workflow: '42' },
+    );
+    expect(created?.acceptanceCriteria[0]?.completed).toBe(false);
+    await signedWebhook(
+      'pull_request',
+      'typed-ci-open',
+      pullRequestPayload({
+        action: 'opened',
+        taskReference: 'c100acce',
+        at: '2026-10-01T10:00:00Z',
+      }),
+    );
+    const item = async () =>
+      (await getTask('project-1', task.id))?.acceptanceCriteria[0];
+    const run = async (
+      delivery: string,
+      updates: Record<string, unknown> = {},
+    ) =>
+      signedWebhook('workflow_run', delivery, {
+        action: 'completed',
+        installation: { id: 77 },
+        repository: { id: 1, full_name: 'xapi-labs/kanby' },
+        workflow_run: {
+          id: 99,
+          workflow_id: 42,
+          name: 'CI',
+          head_branch: 'github-automation',
+          head_sha: 'a'.repeat(40),
+          head_repository: { id: 1 },
+          updated_at: '2026-10-01T10:01:00Z',
+          conclusion: 'success',
+          ...updates,
+        },
+      });
+    const { verifyGitHubAcceptanceRun } =
+      await import('@/lib/github-acceptance');
+    const originalBatch = database.batch.bind(database);
+    const race = vi
+      .spyOn(database, 'batch')
+      .mockImplementationOnce(async (statements) => {
+        database.sqlite
+          .prepare(
+            'UPDATE github_task_links SET head_sha = ? WHERE task_id = ?',
+          )
+          .run('b'.repeat(40), task.id);
+        return originalBatch(statements);
+      });
+    try {
+      await verifyGitHubAcceptanceRun({
+        repositoryId: '1',
+        projectIds: ['project-1'],
+        workflow: '42',
+        headSha: 'a'.repeat(40),
+        runId: 99,
+        occurredAt: Date.parse('2026-10-01T10:01:00Z'),
+        passed: true,
+      });
+      expect((await item())?.completed).toBe(false);
+    } finally {
+      race.mockRestore();
+      database.sqlite
+        .prepare('UPDATE github_task_links SET head_sha = ? WHERE task_id = ?')
+        .run('a'.repeat(40), task.id);
+    }
+    expect((await run('typed-ci-unrelated', { workflow_id: 17 })).status).toBe(
+      200,
+    );
+    expect(
+      (await run('typed-ci-old-head', { head_sha: 'b'.repeat(40) })).status,
+    ).toBe(200);
+    expect(
+      (await run('typed-ci-fork', { head_repository: { id: 99 } })).status,
+    ).toBe(200);
+    expect((await item())?.completed).toBe(false);
+    expect((await run('typed-ci-confirmed')).status).toBe(200);
+    expect(await item()).toMatchObject({
+      completed: true,
+      verifier: 'ci',
+      workflow: '42',
+      evidence: 'https://github.com/xapi-labs/kanby/actions/runs/99',
+      verifiedBy: 'github:1',
+    });
+    expect(
+      (
+        await run('typed-ci-older-failure', {
+          updated_at: '2026-10-01T10:00:30Z',
+          conclusion: 'failure',
+        })
+      ).status,
+    ).toBe(200);
+    expect((await item())?.completed).toBe(true);
+    expect(
+      (
+        await signedWebhook(
+          'pull_request',
+          'typed-ci-new-head',
+          pullRequestPayload({
+            action: 'synchronize',
+            headSha: 'b'.repeat(40),
+            at: '2026-10-01T10:02:00Z',
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect((await item())?.completed).toBe(false);
+    expect((await item())?.evidence).toBeUndefined();
+  });
+
   it('shows a failing CI conclusion without changing workflow status, then clears it', async () => {
     const task = seedTask(database, { id: 'task-ci-automation' });
     database.sqlite

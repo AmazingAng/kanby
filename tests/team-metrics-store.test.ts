@@ -68,6 +68,54 @@ describe('transactional metric collection and read boundaries', () => {
       kind: string;
       occurred_at: number;
     }[];
+  it('queries only approval events paired with a recorded submission from this project', async () => {
+    const task = await createTask(user, 'project-1', {
+      title: 'Review',
+      status: 'building',
+    });
+    const start = period().start;
+    db.sqlite
+      .prepare(
+        'UPDATE task_metric_events SET occurred_at = ? WHERE task_id = ?',
+      )
+      .run(start, task.id);
+    await appendTaskActivity({
+      id: 'recorded-delivery',
+      source: 'agent',
+      kind: 'submission.submitted',
+      taskId: task.id,
+      projectId: 'project-1',
+      actorName: 'Agent',
+      summary: 'Submitted',
+      createdAt: start + 1,
+    });
+    await appendTaskActivity({
+      source: 'user',
+      kind: 'submission.accepted',
+      taskId: task.id,
+      projectId: 'project-1',
+      actorName: 'Alice',
+      summary: 'Accepted',
+      metadata: { submissionId: 'recorded-delivery' },
+      createdAt: start + 7_200_001,
+    });
+    await appendTaskActivity({
+      source: 'user',
+      kind: 'submission.accepted',
+      taskId: task.id,
+      projectId: 'project-1',
+      actorName: 'Alice',
+      summary: 'Historical',
+      metadata: { submissionId: 'historical' },
+      createdAt: start + 7_200_002,
+    });
+    expect((await readTeamMetrics('project-1', period())).team).toMatchObject({
+      acceptanceSampleSize: 1,
+      medianAcceptanceHours: 2,
+      throughput: 0,
+    });
+  });
+
   it('records only relevant state changes and captures final assignees atomically', async () => {
     const task = await createTask(user, 'project-1', {
       title: 'Private title',

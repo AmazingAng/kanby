@@ -87,12 +87,19 @@ async function reportSection(projectId: string, day: string, weekly: boolean) {
   const delivery = team
     ? `观察到交付 ${team.throughput} 项${team.completionRate === null ? '' : ` · 计划完成率 ${(team.completionRate * 100).toFixed(1)}%`}`
     : '交付统计暂不可用';
+  const acceptance =
+    weekly && team?.medianAcceptanceHours != null
+      ? [
+          `交付到验收中位数 ${team.medianAcceptanceHours.toFixed(1)} 小时（${team.acceptanceSampleSize} 项）`,
+        ]
+      : [];
   if (sessions.status === 'rejected')
-    return `${title}\n${delivery}\n等待统计暂不可用`;
+    return [title, delivery, ...acceptance, '等待统计暂不可用'].join('\n');
   const { waitAverages, waitTime } = sessions.value;
   return [
     title,
     delivery,
+    ...acceptance,
     `累计等待 人工 ${(waitTime.humanMs / 60_000).toFixed(1)} 分钟 · 外部 ${(waitTime.externalMs / 60_000).toFixed(1)} 分钟`,
     `平均等待人工回复 ${formatAverage(waitAverages.human)} · 期末待回复 ${waitTime.pendingHuman} 个`,
     `平均等待外部解除 ${formatAverage(waitAverages.external)} · 期末待解除 ${waitTime.pendingExternal} 个`,

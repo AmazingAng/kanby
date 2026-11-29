@@ -106,6 +106,105 @@ describe('agent submission and human acceptance', () => {
     };
   }
 
+  it('binds typed verifier checks to the right actor and lets a reviewer pass items separately', async () => {
+    const add = async (body: string, verifier: string) => {
+      const response = await agent('checklist.add', { body, verifier });
+      expect(response.status).toBe(200);
+      const result = (await response.json()) as {
+        data: {
+          acceptanceCriteria: Array<{
+            id: string;
+            body: string;
+            verifier: string;
+          }>;
+        };
+      };
+      const criterion = result.data.acceptanceCriteria.find(
+        (item) => item.body === body,
+      )!;
+      expect(criterion.verifier).toBe(verifier);
+      return criterion;
+    };
+    const delivery = await add('Automated tests pass', 'agent');
+    const review = await add('Verify first flow', 'human');
+    const remaining = await add('Verify second flow', 'human');
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(409);
+    expect(
+      (
+        await agent('checklist.check', {
+          criterionId: review.id,
+          evidence: 'Verified',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await agent('checklist.check', { criterionId: delivery.id })).status,
+    ).toBe(400);
+    expect(
+      (
+        await agent('checklist.check', {
+          criterionId: delivery.id,
+          evidence: 'Tests 42/42',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    const { PATCH: checklist } = await import('@/app/api/task-checklist/route');
+    const verify = async (userId: string, criterionId: string) => {
+      const session = await createSessionToken(
+        { id: userId, login: userId, name: userId, avatarUrl: null },
+        sessionSecret,
+      );
+      const item = (await getTask(projectId, id))?.acceptanceCriteria.find(
+        (criterion) => criterion.id === criterionId,
+      )!;
+      return checklist(
+        new Request(`${origin}/api/task-checklist`, {
+          method: 'PATCH',
+          headers: {
+            Cookie: `${SESSION_COOKIE}=${session}`,
+            Origin: origin,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            projectId,
+            taskId: id,
+            id: criterionId,
+            completed: true,
+            evidence: 'Reviewed on device',
+            taskUpdatedAt: task().updated_at,
+            updatedAt: item.updatedAt,
+          }),
+        }),
+      );
+    };
+    expect((await verify('peer', review.id)).status).toBe(403);
+    expect((await verify('reviewer', review.id)).status).toBe(200);
+    expect(
+      (
+        await human('reviewer', {
+          action: 'approve',
+          updatedAt: task().updated_at,
+        })
+      ).status,
+    ).toBe(409);
+    expect(task().turn_reason).toBe('awaiting_acceptance');
+    expect((await verify('reviewer', remaining.id)).status).toBe(200);
+    expect(
+      (
+        await human('reviewer', {
+          action: 'approve',
+          updatedAt: task().updated_at,
+        })
+      ).status,
+    ).toBe(200);
+    expect(task().status).toBe('shipped');
+  });
+
   it('blocks all Agent entry points to shipped', async () => {
     const old = await agent('complete');
     expect(old.status).toBe(410);
@@ -466,6 +565,7 @@ describe('agent submission and human acceptance', () => {
     for (const file of [
       '0029_github_completion_submission.sql',
       '0030_task_archive_reason.sql',
+      '0031_acceptance_verifiers.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

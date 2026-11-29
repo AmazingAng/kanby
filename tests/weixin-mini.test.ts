@@ -459,6 +459,62 @@ describe('mini identity and member API', () => {
 });
 
 describe('mini adversarial and concurrency checks', () => {
+  it('records typed human-check evidence through the mini client', async () => {
+    const token = await paired();
+    const taskId = 'task-00000001';
+    const row = db.sqlite
+      .prepare('SELECT updated_at FROM tasks WHERE id = ?')
+      .get(taskId);
+    const { createAcceptanceCriterion } = await import('@/lib/db');
+    const created = await createAcceptanceCriterion(
+      'project-1',
+      taskId,
+      'Verify device',
+      Number(row?.updated_at),
+      {
+        actorId: 'user-1',
+        actorName: 'Alice',
+        actorLogin: 'alice',
+        actorAvatarUrl: null,
+      },
+      { verifier: 'human' },
+    );
+    const item = created!.acceptanceCriteria[0]!;
+    const check = (evidence?: string) =>
+      tasks.POST(
+        request(
+          'tasks',
+          'POST',
+          {
+            projectId: 'project-1',
+            taskId,
+            action: 'check',
+            id: item.id,
+            completed: true,
+            updatedAt: created!.taskUpdatedAt,
+            itemUpdatedAt: item.updatedAt,
+            evidence,
+          },
+          token,
+        ),
+      );
+    expect((await check(' ')).status).toBe(400);
+    expect(await (await check()).json()).toMatchObject({
+      code: 'criterion_evidence_required',
+    });
+    expect(
+      await (await check('Device behavior verified')).json(),
+    ).toMatchObject({
+      acceptanceCriteria: [
+        {
+          verifier: 'human',
+          completed: true,
+          evidence: 'Device behavior verified',
+        },
+      ],
+    });
+  });
+
   it('uses the existing mini accept action for fresh submissions and returns the stale code', async () => {
     const token = await paired();
     const agentToken = seedAgentToken(
@@ -1093,7 +1149,7 @@ describe('mini board and scoped detail regressions', () => {
         turn_reason='awaiting_acceptance',turn_since=1 WHERE id='task-00000001';
       INSERT INTO task_assignees VALUES ('project-1','task-00000001','user-2',0,1),('project-1','task-00000001','user-1',1,1);
       INSERT INTO task_attachments VALUES ('attachment-1','project-1','task-00000001','object-1','proof.txt','text/plain',12,'user-1',1);
-      INSERT INTO task_acceptance_items VALUES ('criterion-1','project-1','task-00000001','Verify',1,0,'user-1',1,2);
+      INSERT INTO task_acceptance_items (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at) VALUES ('criterion-1','project-1','task-00000001','Verify',1,0,'user-1',1,2);
       INSERT INTO github_repositories (id,installation_id,name,full_name,html_url,default_branch,private,updated_at) VALUES ('repo-1','install-1','kanby','org/kanby','https://github.com/org/kanby','main',0,1);
       INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,branch,url,title,state,ci_status,updated_at) VALUES ('task-00000001','project-1','repo-1','pull_request',42,NULL,'https://github.com/org/kanby/pull/42','Fix','open','success',1);
     `);
@@ -1290,7 +1346,7 @@ describe('mini board and scoped detail regressions', () => {
           );
         db.sqlite
           .prepare(
-            'INSERT INTO task_acceptance_items VALUES (?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO task_acceptance_items (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
           )
           .run(`c-${i}`, 'project-1', id, 'Other', 0, 0, 'user-1', 1, 1);
         db.sqlite

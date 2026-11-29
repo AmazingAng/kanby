@@ -21,6 +21,8 @@ import {
   type PublishedGitHubIssue,
 } from '@/lib/github-issue-publications';
 
+import { verifyGitHubAcceptanceRun } from '@/lib/github-acceptance';
+
 type WebhookPayload = Record<string, unknown> & {
   action?: string;
   installation?: { id?: number };
@@ -240,6 +242,29 @@ export async function processGitHubWebhook(
     const status = text(run.conclusion) || text(run.status, 'updated');
     targetUrl = text(run.html_url) || null;
     summary = `${repoName} · ${branch || 'workflow'} · ${status}`;
+    const headSha = text(run.head_sha);
+    const workflow = number(run.workflow_id);
+    const runId = number(run.id);
+    const occurredAt = Date.parse(text(run.updated_at));
+    if (
+      action === 'completed' &&
+      text(run.conclusion) &&
+      /^[0-9a-f]{40}$/.test(headSha) &&
+      workflow > 0 &&
+      runId > 0 &&
+      occurredAt > 0 &&
+      String(number(object(run.head_repository).id)) === repositoryId
+    ) {
+      await verifyGitHubAcceptanceRun({
+        repositoryId,
+        projectIds: projects,
+        workflow: String(workflow),
+        headSha,
+        runId,
+        occurredAt,
+        passed: status === 'success',
+      });
+    }
     if (branch)
       await updateLinkedTaskCi(
         repositoryId,

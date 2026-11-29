@@ -218,6 +218,13 @@
       "when": 1795999200010,
       "tag": "0030_task_archive_reason",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1795999200011,
+      "tag": "0031_acceptance_verifiers",
+      "breakpoints": true
     }
   ]
 }

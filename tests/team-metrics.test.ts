@@ -80,6 +80,37 @@ describe('team delivery metrics contract', () => {
         MetricInputError,
       );
   });
+  it('measures only valid top-level submission and approval pairs within the period', () => {
+    const events = [
+      event(1, 'task', start - day),
+      event(2, 'child', start - day, { parentId: 'task' }),
+    ];
+    const sample = calc(events, {
+      acceptances: [
+        {
+          taskId: 'task',
+          submittedAt: start + 1,
+          acceptedAt: start + 3_600_001,
+        },
+        { taskId: 'task', submittedAt: start, acceptedAt: start + 10_800_000 },
+        { taskId: 'child', submittedAt: start, acceptedAt: start + 10 },
+        { taskId: 'missing', submittedAt: start, acceptedAt: start + 10 },
+        { taskId: 'task', submittedAt: start - day, acceptedAt: start - 1 },
+        { taskId: 'task', submittedAt: start, acceptedAt: period.end },
+        { taskId: 'task', submittedAt: start + 10, acceptedAt: start + 9 },
+      ],
+    });
+    expect(sample.team).toMatchObject({
+      acceptanceSampleSize: 2,
+      medianAcceptanceHours: 2,
+      throughput: 0,
+    });
+    expect(calc(events, { acceptances: [] }).team).toMatchObject({
+      acceptanceSampleSize: 0,
+      medianAcceptanceHours: null,
+    });
+  });
+
   it('deduplicates completions and freezes the due-date cohort', () => {
     const r = calc([
       event(1, 'x', start - day),
