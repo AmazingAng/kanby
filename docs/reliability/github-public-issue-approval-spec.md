@@ -1,0 +1,6 @@
+# Public GitHub Issue approval
+
+1. A claimed Agent can route to a selected private repository. A selected public repository returns `public_repository_requires_human` without queuing publication.
+2. Every pending job checks current D1 permission while taking its send claim. Before creating an Issue, the worker also reads the GitHub repository's current identity and visibility. A public or internal target requires explicit approval. Missing visibility cannot authorize publication. Existing `sending` and `uncertain` jobs may still reconcile an Issue already sent.
+3. A project owner can preview and approve the exact outward title and Kanby link for one task in one selected repository. The approval is recorded on the publication with the actor and timestamp. Revoked project access and changed public content prevent dispatch. Replays and concurrent workers still create at most one Issue for an approved publication under the existing reconciliation contract.
+4. No provider calls in tests send real Issues. Verify Agent denial, formerly-private queued jobs, consent scoped to checked content and project owner, and existing private delivery/reconciliation. Use the clean working checkout, current dependencies and CI checks. Public-repository visibility can still change between GitHub's separate read and write operations.

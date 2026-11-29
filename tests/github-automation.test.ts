@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PATCH as patchGitHubSettings } from '@/app/api/github/route';
+import {
+  GET as previewPublicIssue,
+  POST as confirmPublicIssue,
+} from '@/app/api/github/issue-publication/route';
 import { POST as importIssue } from '@/app/api/github/issue-task/route';
 import { DELETE as unlinkItem } from '@/app/api/github/task-link/route';
 import { POST as githubWebhook } from '@/app/api/github/webhook/route';
@@ -219,6 +223,22 @@ describe('project GitHub automation', () => {
       'Builder',
     );
   }
+  function stubPrivateIssueTransport(
+    issueRequest: (request: Request) => Response | Promise<Response>,
+  ) {
+    vi.stubGlobal('fetch', (request: Request) =>
+      new URL(request.url).pathname === '/repos/xapi-labs/kanby'
+        ? Promise.resolve(
+            Response.json({
+              id: 1,
+              full_name: 'xapi-labs/kanby',
+              private: true,
+              visibility: 'private',
+            }),
+          )
+        : issueRequest(request),
+    );
+  }
   async function routeIssue(
     taskId: string,
     token: string,
@@ -236,6 +256,257 @@ describe('project GitHub automation', () => {
       ),
     );
   }
+
+  it('rejects Agent routing to a selected public repository before creating a queue record', async () => {
+    const task = seedTask(database);
+    database.exec(`INSERT INTO github_agent_issue_routing VALUES ('project-1');
+      UPDATE github_repositories SET private=0 WHERE id='1';`);
+    const response = await routeIssue(task.id, issueAgent());
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'public_repository_requires_human' },
+    });
+    expect(
+      database.sqlite.prepare('SELECT * FROM github_issue_publications').all(),
+    ).toEqual([]);
+  });
+
+  it('blocks a queued private route when the local or live repository becomes public', async () => {
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue(null);
+    const token = vi
+      .spyOn(github, 'createInstallationToken')
+      .mockResolvedValue('test-token');
+    const transport = vi.fn(() =>
+      Response.json({
+        id: 1,
+        full_name: 'xapi-labs/kanby',
+        private: false,
+        visibility: 'public',
+      }),
+    );
+    vi.stubGlobal('fetch', transport);
+    try {
+      database.exec(
+        "INSERT INTO github_agent_issue_routing VALUES ('project-1')",
+      );
+      const a = seedTask(database);
+      const b = seedTask(database, { id: 'task-00000002' });
+      const agent = issueAgent();
+      expect((await routeIssue(a.id, agent)).status).toBe(200);
+      expect((await routeIssue(b.id, agent)).status).toBe(200);
+      app.mockReturnValue({
+        appId: '77',
+        slug: 'kanby',
+        privateKey: '',
+        webhookSecret: 'test-webhook-secret',
+      });
+      database.exec("UPDATE github_repositories SET private=0 WHERE id='1'");
+      await runGitHubIssuePublications('project-1', a.id);
+      expect(transport).not.toHaveBeenCalled();
+      database.exec("UPDATE github_repositories SET private=1 WHERE id='1'");
+      await runGitHubIssuePublications('project-1', b.id);
+      expect(
+        transport.mock.calls.map(
+          ([request]: unknown[]) => (request as Request).method,
+        ),
+      ).toEqual(['GET']);
+      expect(
+        database.sqlite
+          .prepare(
+            'SELECT status FROM github_issue_publications ORDER BY task_id',
+          )
+          .all(),
+      ).toEqual([{ status: 'blocked' }, { status: 'blocked' }]);
+    } finally {
+      vi.unstubAllGlobals();
+      token.mockRestore();
+      app.mockRestore();
+    }
+  });
+
+  it('allows a project owner to approve only the previewed Issue content for one repository', async () => {
+    const task = seedTask(database, { title: 'Approved title' });
+    database.exec(`INSERT INTO github_agent_issue_routing VALUES ('project-1');
+      UPDATE github_repositories SET private=0 WHERE id='1';`);
+    const endpoint = `${origin}/api/github/issue-publication?projectId=project-1&taskId=${task.id}`;
+    const session = await createSessionToken(alice, sessionSecret);
+    const headers = {
+      Cookie: `${SESSION_COOKIE}=${session}`,
+      Origin: origin,
+      'Content-Type': 'application/json',
+    };
+    const send = (body: unknown, requestHeaders = headers) =>
+      confirmPublicIssue(
+        new Request(endpoint, {
+          method: 'POST',
+          headers: requestHeaders,
+          body: JSON.stringify(body),
+        }),
+      );
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue(null);
+    const token = vi
+      .spyOn(github, 'createInstallationToken')
+      .mockResolvedValue('test-token');
+    const transport = vi.fn(async (request: Request) => {
+      if (request.method === 'GET')
+        return Response.json({
+          id: 1,
+          full_name: 'xapi-labs/kanby',
+          private: false,
+          visibility: 'public',
+        });
+      const body = (await request.json()) as { title: string; body: string };
+      expect(body.title).toBe('Approved title');
+      expect(body.body).toContain(
+        'Kanby card: https://kanby.test/project-one/board?task=task-00000001',
+      );
+      return Response.json(
+        {
+          number: 23,
+          title: body.title,
+          html_url: 'https://github.com/xapi-labs/kanby/issues/23',
+          state: 'open',
+        },
+        { status: 201 },
+      );
+    });
+    vi.stubGlobal('fetch', transport);
+    try {
+      expect((await previewPublicIssue(new Request(endpoint))).status).toBe(
+        403,
+      );
+      const preview = await previewPublicIssue(
+        new Request(endpoint, { headers }),
+      );
+      expect(preview.status).toBe(200);
+      const { title, cardUrl, repositories } = (await preview.json()) as {
+        title: string;
+        cardUrl: string;
+        repositories: unknown[];
+      };
+      expect(repositories).toEqual([
+        { id: '1', name: 'xapi-labs/kanby', private: false },
+      ]);
+      const approval = {
+        title,
+        cardUrl,
+        repository: 'xapi-labs/kanby',
+        repositoryId: '1',
+      };
+      expect(
+        (await send(approval, { ...headers, Origin: 'https://external.test' }))
+          .status,
+      ).toBe(403);
+      expect(
+        (await send({ ...approval, title: 'Different title' })).status,
+      ).toBe(409);
+      expect(
+        (await send({ ...approval, repository: 'xapi-labs/unconnected' }))
+          .status,
+      ).toBe(409);
+      expect((await send({ ...approval, repositoryId: '2' })).status).toBe(409);
+      database.exec(
+        "UPDATE project_members SET role='member' WHERE user_id='user-1'",
+      );
+      expect((await send(approval)).status).toBe(403);
+      database.exec(
+        "UPDATE project_members SET role='owner' WHERE user_id='user-1'",
+      );
+      expect((await send(approval)).status).toBe(202);
+      expect(
+        database.sqlite
+          .prepare(
+            'SELECT approved_by, approved_title, approved_card_url FROM github_issue_publications',
+          )
+          .get(),
+      ).toEqual({
+        approved_by: 'user-1',
+        approved_title: title,
+        approved_card_url: cardUrl,
+      });
+      database.exec(
+        "UPDATE tasks SET title='Changed after approval' WHERE id='task-00000001'",
+      );
+      app.mockReturnValue({
+        appId: '77',
+        slug: 'kanby',
+        privateKey: '',
+        webhookSecret: 'test-webhook-secret',
+      });
+      await runGitHubIssuePublications();
+      expect(transport).not.toHaveBeenCalled();
+      expect(
+        database.sqlite
+          .prepare('SELECT status FROM github_issue_publications')
+          .get(),
+      ).toEqual({ status: 'blocked' });
+      database.exec(
+        "UPDATE tasks SET title='Approved title' WHERE id='task-00000001'",
+      );
+      expect((await send(approval)).status).toBe(202);
+      await runGitHubIssuePublications();
+      expect((await send(approval)).status).toBe(409);
+      expect(transport.mock.calls.map(([request]) => request.method)).toEqual([
+        'GET',
+        'POST',
+      ]);
+      expect(
+        database.sqlite
+          .prepare('SELECT status,issue_number FROM github_issue_publications')
+          .get(),
+      ).toEqual({ status: 'done', issue_number: 23 });
+    } finally {
+      vi.unstubAllGlobals();
+      token.mockRestore();
+      app.mockRestore();
+    }
+  });
+
+  it.each([
+    [404, {}],
+    [200, { id: 1, full_name: 'xapi-labs/kanby', private: true }],
+    [
+      200,
+      {
+        id: 2,
+        full_name: 'xapi-labs/kanby',
+        private: true,
+        visibility: 'private',
+      },
+    ],
+  ])(
+    'cannot create an Issue when GitHub metadata is unavailable or mismatched: %s %j',
+    async (status, body) => {
+      const task = seedTask(database);
+      database.exec(
+        "INSERT INTO github_agent_issue_routing VALUES ('project-1')",
+      );
+      const token = vi
+        .spyOn(github, 'createInstallationToken')
+        .mockResolvedValue('test-token');
+      const transport = vi.fn((_request: Request) =>
+        Response.json(body, { status }),
+      );
+      vi.stubGlobal('fetch', transport);
+      try {
+        expect((await routeIssue(task.id, issueAgent())).status).toBe(200);
+        expect(transport.mock.calls.map(([request]) => request.method)).toEqual(
+          ['GET'],
+        );
+        expect(
+          database.sqlite
+            .prepare('SELECT status,error FROM github_issue_publications')
+            .get(),
+        ).toEqual({
+          status: 'pending',
+          error: 'GitHub repository visibility could not be verified',
+        });
+      } finally {
+        vi.unstubAllGlobals();
+        token.mockRestore();
+      }
+    },
+  );
 
   it('lets a claimed Agent choose among connected repositories and locks the selected route', async () => {
     const task = seedTask(database);
@@ -319,7 +590,7 @@ describe('project GitHub automation', () => {
         { status: 201 },
       );
     });
-    vi.stubGlobal('fetch', fetch);
+    stubPrivateIssueTransport(fetch);
     try {
       const task = seedTask(database, { title: 'Fix delivery' });
       database.exec(`UPDATE tasks SET task_number = 51 WHERE id = '${task.id}';
@@ -380,7 +651,7 @@ describe('project GitHub automation', () => {
       .fn()
       .mockRejectedValueOnce(new Error('response lost'))
       .mockResolvedValueOnce(Response.json([]));
-    vi.stubGlobal('fetch', fetch);
+    stubPrivateIssueTransport(fetch);
     try {
       const task = seedTask(database);
       database.exec(
@@ -464,7 +735,7 @@ describe('project GitHub automation', () => {
           { status: 201 },
         ),
       );
-    vi.stubGlobal('fetch', fetch);
+    stubPrivateIssueTransport(fetch);
     try {
       const task = seedTask(database);
       database.exec(
@@ -584,7 +855,7 @@ describe('project GitHub automation', () => {
       .spyOn(github, 'createInstallationToken')
       .mockResolvedValue('test-token');
     const fetch = vi.fn(response);
-    vi.stubGlobal('fetch', fetch);
+    stubPrivateIssueTransport(fetch);
     try {
       const routeToken = issueAgent();
       expect((await routeIssue(task.id, routeToken)).status).toBe(200);

@@ -772,6 +772,12 @@ export async function PATCH(request: Request) {
           'Issue routing is disabled or this repository is not connected to this project',
           403,
         );
+      if (result.kind === 'public_repository_requires_human')
+        return reject(
+          result.kind,
+          'Ask a project owner to approve the public Issue on the card, or choose a private repository',
+          403,
+        );
       if (result.kind === 'not_claimed_for_development')
         return reject(
           result.kind,

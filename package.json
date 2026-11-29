@@ -36,7 +36,7 @@
     "test:mutations": "node tools/mutants.mjs",
     "lint": "oxlint",
     "format": "oxfmt",
-    "format:check": "oxfmt --check README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md .github app components/gateway-app.tsx components/home-page.tsx components/kanban-app.tsx components/kanby-shell.tsx components/settings-app.tsx components/mini-account.tsx components/weixin-settings.tsx miniprogram components/team-metrics.tsx db docs drizzle lib proxy.ts packages tests tools vite.config.ts vitest.config.ts package.json",
+    "format:check": "oxfmt --check README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md .github app components/gateway-app.tsx components/github-issue-approval.tsx components/home-page.tsx components/kanban-app.tsx components/kanby-shell.tsx components/settings-app.tsx components/mini-account.tsx components/weixin-settings.tsx miniprogram components/team-metrics.tsx db docs drizzle lib proxy.ts packages tests tools vite.config.ts vitest.config.ts package.json",
     "gauntlet": "bash tools/gauntlet.sh",
     "cli": "kanby",
     "cli:pack:check": "npm pack --workspace @kanby/cli --dry-run",
