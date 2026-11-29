@@ -102,6 +102,11 @@ function parse(args) {
     );
   return { command, id: id || process.env.KANBY_SESSION_ID, options, child };
 }
+function formatWaitAverage(sample) {
+  return sample.averageMs === null
+    ? 'no resolved waits'
+    : `${(sample.averageMs / 60000).toFixed(1)}m (${sample.count} resolved)`;
+}
 function format(data) {
   if (data.people)
     return [
@@ -109,6 +114,11 @@ function format(data) {
       ...(data.waitTime
         ? [
             `Human wait ${Math.round(data.waitTime.humanMs / 60000)}m (${data.waitTime.pendingHuman} open)\tExternal wait ${Math.round(data.waitTime.externalMs / 60000)}m (${data.waitTime.pendingExternal} open)`,
+          ]
+        : []),
+      ...(data.waitAverages
+        ? [
+            `Average human wait ${formatWaitAverage(data.waitAverages.human)}\tAverage external wait ${formatWaitAverage(data.waitAverages.external)}`,
           ]
         : []),
       ...data.people.map(

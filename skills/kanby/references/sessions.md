@@ -123,6 +123,13 @@ requested window. Parallel sessions contribute separately. Pending counts are
 as of the report cutoff. Legacy wrappers wrote acceptance waits on successful
 exit, so older reports can include those historical records.
 
+`waitAverages` reports the full mean duration and sample count for waits resolved
+in the period. Human replies and external unblocks have separate means. An
+unresolved or cancelled wait contributes only to the existing totals and counts.
+No resolved samples yields a null mean. In the team report, project members can
+subscribe their connected WeChat account to yesterday's report, the rolling seven
+complete days, or both. Delivery begins at 09:00 Asia/Shanghai each day.
+
 All CLI prompt/reply events are `agent_reported`, attributed to the authenticated
 Token owner. `/api/sessions` accepts same-origin cookie-authenticated member
 replies as `verified_user`; this means a logged-in member submitted a response,

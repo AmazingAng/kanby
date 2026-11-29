@@ -196,7 +196,7 @@ export type TaskNotification = {
   note: string | null;
 };
 
-function publicOrigin() {
+export function publicOrigin() {
   const runtime = env as unknown as { PUBLIC_APP_ORIGIN?: string };
   const value = (
     runtime.PUBLIC_APP_ORIGIN ??

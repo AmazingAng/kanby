@@ -113,6 +113,10 @@ describe('interaction sessions contract', () => {
       pendingExternal: 0,
     });
     expect(report.people[0].reportedResponses.count).toBe(1);
+    expect(report.waitAverages).toEqual({
+      human: { count: 1, averageMs: 60_000 },
+      external: { count: 1, averageMs: 120_000 },
+    });
     expect(
       (await event(s, 'phase', { reason: 'busy', summary: 'raw prompt' }))
         .status,
@@ -181,6 +185,32 @@ describe('interaction sessions contract', () => {
       pendingHuman: 0,
       pendingExternal: 1,
     });
+    expect(report.waitAverages).toEqual({
+      human: { count: 0, averageMs: null },
+      external: { count: 0, averageMs: null },
+    });
+  });
+  it('averages full response time for completed waits even when they started before the period', async () => {
+    vi.setSystemTime(epoch - 240_000);
+    let first = await start();
+    first = await next(first, 'wait', { reason: 'review' });
+    vi.setSystemTime(epoch);
+    await next(first, 'reply', {
+      requestId: first.wait.id,
+      decision: 'continue',
+    });
+    let second = await start();
+    second = await next(second, 'wait', { reason: 'approval' });
+    vi.setSystemTime(epoch + 60_000);
+    await next(second, 'reply', {
+      requestId: second.wait.id,
+      decision: 'continue',
+    });
+    const report = (
+      await json(await get('view=report&from=2026-09-30&to=2026-09-30'))
+    ).data;
+    expect(report.waitAverages.human).toEqual({ count: 2, averageMs: 150_000 });
+    expect(report.waitTime.humanMs).toBe(60_000);
   });
   it('starts project-only and task sessions without changing cards or claims', async () => {
     const project = await start();

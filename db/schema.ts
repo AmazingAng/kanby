@@ -1,4 +1,5 @@
 import {
+  check,
   index,
   integer,
   primaryKey,
@@ -1093,6 +1094,30 @@ export const weixinAccounts = sqliteTable('weixin_accounts', {
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
+export const weixinReportPreferences = sqliteTable(
+  'weixin_report_preferences',
+  {
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    daily: integer('daily', { mode: 'boolean' }).notNull(),
+    weekly: integer('weekly', { mode: 'boolean' }).notNull(),
+    lastDay: text('last_day'),
+    lastStatus: text('last_status', { enum: ['sending', 'sent', 'failed'] }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.projectId, table.userId] }),
+    check('weixin_report_daily', sql`${table.daily} IN (0, 1)`),
+    check('weixin_report_weekly', sql`${table.weekly} IN (0, 1)`),
+    check(
+      'weixin_report_status',
+      sql`${table.lastStatus} IN ('sending', 'sent', 'failed')`,
+    ),
+  ],
+);
 
 export const weixinLogins = sqliteTable(
   'weixin_logins',

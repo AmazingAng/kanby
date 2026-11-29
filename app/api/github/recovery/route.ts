@@ -1,10 +1,11 @@
+import { env } from 'cloudflare:workers';
 import {
   getAuthConfig,
   getSessionUser,
   isSameOriginMutation,
 } from '@/lib/auth';
 import { getProjectRole } from '@/lib/db';
-import { getGitHubAppConfig, verifyGitHubWebhook } from '@/lib/github';
+import { verifyGitHubWebhook } from '@/lib/github';
 import {
   backfillGitHubProject,
   diagnoseGitHubProject,
@@ -15,6 +16,7 @@ import {
   isJsonContentType,
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
+import { runWeixinReports } from '@/lib/weixin-reports';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,17 +32,28 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const app = getGitHubAppConfig();
-  if (request.headers.get('x-kanby-scheduled') === '1' && app) {
+  if (request.headers.get('x-kanby-scheduled') === '1') {
+    const secret = (
+      env as unknown as { GITHUB_WEBHOOK_SECRET?: string }
+    ).GITHUB_WEBHOOK_SECRET?.trim();
+    if (!secret) return Response.json({ error: 'Forbidden' }, { status: 403 });
     const raw = await request.text();
+    if (raw !== 'kanby-recovery-v1')
+      return Response.json({ error: 'Forbidden' }, { status: 403 });
     const valid = await verifyGitHubWebhook(
       raw,
       request.headers.get('x-kanby-signature'),
-      app.webhookSecret,
+      secret,
     );
-    if (!valid || raw !== 'kanby-recovery-v1')
-      return Response.json({ error: 'Forbidden' }, { status: 403 });
-    return Response.json(await runGitHubRecovery());
+    if (!valid) return Response.json({ error: 'Forbidden' }, { status: 403 });
+    const [github, reports] = await Promise.allSettled([
+      runGitHubRecovery(),
+      runWeixinReports(),
+    ]);
+    if (reports.status === 'rejected')
+      console.error('Kanby WeChat report tick failed');
+    if (github.status === 'rejected') throw github.reason;
+    return Response.json(github.value);
   }
 
   const auth = getAuthConfig();

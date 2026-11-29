@@ -252,6 +252,27 @@ const mutations = [
     test: 'tests/interaction-sessions.test.ts',
   },
   {
+    name: 'session mean uses the full elapsed response time',
+    file: 'lib/interaction-sessions-report.ts',
+    from: 'row.created_at - session.state.wait.since);\n        human.count++',
+    to: 'row.created_at - Math.max(period.start, session.state.wait.since));\n        human.count++',
+    test: 'tests/interaction-sessions.test.ts',
+  },
+  {
+    name: 'WeChat report claim rejects a duplicate day',
+    file: 'lib/weixin-reports.ts',
+    from: "p.weekly=? AND COALESCE(p.last_day,'') < ? AND",
+    to: 'p.weekly=? AND ? IS NOT NULL AND',
+    test: 'tests/weixin-reports.test.ts',
+  },
+  {
+    name: 'WeChat report recipient must still be a project member',
+    file: 'lib/weixin-reports.ts',
+    from: 'EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=p.project_id AND m.user_id=p.user_id)',
+    to: '1',
+    test: 'tests/weixin-reports.test.ts',
+  },
+  {
     name: 'session event replay fingerprint',
     file: 'lib/interaction-sessions-store.ts',
     from: 'replay.fingerprint !== fingerprint',

@@ -39,6 +39,12 @@ function person(id: string, name: string) {
     verified: [] as number[],
   };
 }
+function waitAverage(sample: { count: number; totalMs: number }) {
+  return {
+    count: sample.count,
+    averageMs: sample.count ? sample.totalMs / sample.count : null,
+  };
+}
 export function summarizeSessions(
   rows: ReportRow[],
   members: { id: string; name: string }[],
@@ -48,6 +54,8 @@ export function summarizeSessions(
   const cutoff = Math.min(now, period.end);
   const people = new Map(members.map((m) => [m.id, person(m.id, m.name)]));
   const states = new Map<string, { state: SessionState; userId: string }>();
+  const human = { count: 0, totalMs: 0 };
+  const external = { count: 0, totalMs: 0 };
   const waitTime = {
     humanMs: 0,
     externalMs: 0,
@@ -90,8 +98,17 @@ export function summarizeSessions(
       if (row.kind === 'prompt') p.reportedPrompts++;
       if (row.kind === 'reply' && session.state.wait) {
         const elapsed = Math.max(0, row.created_at - session.state.wait.since);
+        human.count++;
+        human.totalMs += elapsed;
         (row.provenance === 'verified_user' ? p.verified : p.reported).push(
           elapsed,
+        );
+      }
+      if (row.kind === 'unblock' && session.state.wait) {
+        external.count++;
+        external.totalMs += Math.max(
+          0,
+          row.created_at - session.state.wait.since,
         );
       }
       if (row.kind === 'end' && session.state.wait) p.cancelledWaits++;
@@ -119,6 +136,10 @@ export function summarizeSessions(
   return {
     period: { ...period, cutoff, provisional: now < period.end },
     waitTime,
+    waitAverages: {
+      human: waitAverage(human),
+      external: waitAverage(external),
+    },
     people: [...people.values()].map(({ reported, verified, ...p }) => ({
       ...p,
       reportedResponses: responseStats(reported),
@@ -167,6 +188,8 @@ export async function sessionReport(projectId: string, period: MetricPeriod) {
         'Unanswered waits at cutoff, including waits opened before the period. End without reply cancels a wait.',
       waitTime:
         'Calendar time summed across explicit session waits, clipped to the period. Concurrent waits count separately. Permission prompts, idle, and missing telemetry are excluded.',
+      waitAverages:
+        'Mean full calendar duration of explicit waits resolved within the period. Human replies and external unblocks are separate. Open and cancelled waits are excluded.',
       provenance:
         'Agent-reported prompts/replies do not prove human attention or review quality. Verified-user means an authenticated member submitted a reply.',
       staleAfterMs: 300000,
