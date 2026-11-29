@@ -6,6 +6,9 @@ export type TaskActivitySource = 'user' | 'agent' | 'github' | 'system';
 export type TaskActivityEvent = {
   id: string;
   taskId: string;
+  projectId: string;
+  version: number;
+  correlationId: string;
   source: TaskActivitySource;
   kind: string;
   actor: {
@@ -34,6 +37,7 @@ export type TaskActivityInput = {
   body?: string | null;
   metadata?: Record<string, unknown> | null;
   dedupeKey?: string | null;
+  correlationId?: string;
   createdAt?: number;
 };
 
@@ -48,9 +52,15 @@ export type TaskAgentState = {
   latestProgressAt: number | null;
 };
 
-type TaskActivityRow = {
+export const TASK_EVENT_COLUMNS =
+  'id, task_id, source, kind, actor_id, actor_name, actor_login, actor_avatar_url, summary, body, metadata, created_at, project_id, event_version, correlation_id';
+
+export type TaskActivityRow = {
   id: string;
   task_id: string;
+  project_id: string;
+  event_version: number;
+  correlation_id: string | null;
   source: TaskActivitySource;
   kind: string;
   actor_id: string | null;
@@ -82,11 +92,17 @@ type StoredTaskActivityInput = Required<
   body: string | null;
   metadata: Record<string, unknown> | null;
   dedupeKey: string | null;
+  correlationId: string;
 };
 
 function storedInput(input: TaskActivityInput): StoredTaskActivityInput {
+  const id = input.id ?? crypto.randomUUID();
+  const submissionId = input.metadata?.submissionId;
   return {
-    id: input.id ?? crypto.randomUUID(),
+    id,
+    correlationId:
+      input.correlationId ??
+      (typeof submissionId === 'string' ? submissionId : id),
     projectId: input.projectId,
     taskId: input.taskId,
     source: input.source,
@@ -103,7 +119,7 @@ function storedInput(input: TaskActivityInput): StoredTaskActivityInput {
   };
 }
 
-function mapTaskActivity(row: TaskActivityRow): TaskActivityEvent {
+export function mapTaskActivity(row: TaskActivityRow): TaskActivityEvent {
   let metadata: Record<string, unknown> | null = null;
   if (row.metadata) {
     try {
@@ -117,6 +133,13 @@ function mapTaskActivity(row: TaskActivityRow): TaskActivityEvent {
   return {
     id: row.id,
     taskId: row.task_id,
+    projectId: row.project_id,
+    version: row.event_version,
+    correlationId:
+      row.correlation_id ??
+      (typeof metadata?.submissionId === 'string'
+        ? metadata.submissionId
+        : row.id),
     source: row.source,
     kind: row.kind,
     actor: {
@@ -159,8 +182,8 @@ export function prepareTaskActivityStatement(
   return db
     .prepare(
       `INSERT INTO task_events
-       (id, project_id, task_id, source, kind, actor_id, actor_name, actor_login, actor_avatar_url, summary, body, metadata, dedupe_key, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       (id, project_id, task_id, source, kind, actor_id, actor_name, actor_login, actor_avatar_url, summary, body, metadata, dedupe_key, created_at, correlation_id, legacy_agent_update_id)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE (? IS NULL OR EXISTS (
            SELECT 1 FROM tasks
            WHERE id = ? AND project_id = ? AND updated_at = ?
@@ -201,6 +224,8 @@ export function prepareTaskActivityStatement(
       input.metadata ? JSON.stringify(input.metadata) : null,
       input.dedupeKey,
       input.createdAt,
+      input.correlationId,
+      input.dedupeKey ? null : requiredAgentUpdateId,
       expectedTaskUpdatedAt,
       input.taskId,
       input.projectId,
@@ -225,14 +250,14 @@ export async function appendTaskActivity(input: TaskActivityInput) {
   const row = stored.dedupeKey
     ? await db
         .prepare(
-          `SELECT id, task_id, source, kind, actor_id, actor_name, actor_login, actor_avatar_url, summary, body, metadata, created_at
+          `SELECT ${TASK_EVENT_COLUMNS}
            FROM task_events WHERE project_id = ? AND dedupe_key = ?`,
         )
         .bind(stored.projectId, stored.dedupeKey)
         .first<TaskActivityRow>()
     : await db
         .prepare(
-          `SELECT id, task_id, source, kind, actor_id, actor_name, actor_login, actor_avatar_url, summary, body, metadata, created_at
+          `SELECT ${TASK_EVENT_COLUMNS}
            FROM task_events WHERE id = ? AND project_id = ?`,
         )
         .bind(stored.id, stored.projectId)
@@ -266,7 +291,7 @@ export async function listTaskActivity(input: {
   await ensureSchema();
   const cursor = parseCursor(input.cursor);
   const limit = Math.min(Math.max(input.limit ?? 20, 1), 50);
-  const query = `SELECT id, task_id, source, kind, actor_id, actor_name, actor_login, actor_avatar_url, summary, body, metadata, created_at
+  const query = `SELECT ${TASK_EVENT_COLUMNS}
      FROM task_events
      WHERE project_id = ? ${input.taskId ? 'AND task_id = ?' : ''}
        ${cursor ? 'AND (created_at < ? OR (created_at = ? AND id < ?))' : ''}

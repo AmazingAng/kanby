@@ -225,6 +225,13 @@
       "when": 1795999200011,
       "tag": "0031_acceptance_verifiers",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1795999200012,
+      "tag": "0032_task_event_outbox",
+      "breakpoints": true
     }
   ]
 }

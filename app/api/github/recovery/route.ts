@@ -16,6 +16,7 @@ import {
   isJsonContentType,
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
+import { reconcileTaskEvents } from '@/lib/task-event-reconciliation';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { runWeixinReports } from '@/lib/weixin-reports';
 
@@ -47,15 +48,19 @@ export async function POST(request: Request) {
       secret,
     );
     if (!valid) return Response.json({ error: 'Forbidden' }, { status: 403 });
-    const [github, reports, submissions] = await Promise.allSettled([
-      runGitHubRecovery(),
-      runWeixinReports(),
-      runTaskSubmissionNotifications({ scan: true }),
-    ]);
+    const [github, reports, notifications, reconciliation] =
+      await Promise.allSettled([
+        runGitHubRecovery(),
+        runWeixinReports(),
+        runTaskSubmissionNotifications({ scan: true }),
+        reconcileTaskEvents(),
+      ]);
     if (reports.status === 'rejected')
       console.error('Kanby WeChat report tick failed');
-    if (submissions.status === 'rejected')
-      console.error('Kanby submission notification tick failed');
+    if (notifications.status === 'rejected')
+      console.error('Kanby task event notification tick failed');
+    if (reconciliation.status === 'rejected')
+      console.error('Kanby task event reconciliation tick failed');
     if (github.status === 'rejected') throw github.reason;
     return Response.json(github.value);
   }

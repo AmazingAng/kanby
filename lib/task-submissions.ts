@@ -3,6 +3,10 @@ import type { ColumnId, TaskActivityActor } from '@/lib/db';
 import { recoverySnapshot } from '@/lib/recovery';
 import type { TaskNotification } from '@/lib/notifications';
 import { prepareTaskActivityStatement } from '@/lib/task-activity';
+import {
+  prepareTaskEventNotification,
+  runTaskEventOutbox,
+} from '@/lib/task-event-outbox';
 import type { CollabActor } from '@/lib/turns';
 
 export class TaskSubmissionError extends Error {
@@ -145,10 +149,7 @@ export const submissionColumn = `CASE WHEN t.turn_reason = 'awaiting_acceptance'
 const eventExistsSql = 'EXISTS (SELECT 1 FROM task_events WHERE id = ?)';
 
 function enqueue(db: D1Database, eventId: string, event: TaskNotification) {
-  return db
-    .prepare(`INSERT INTO task_submission_outbox (event_id, task_id, payload, next_attempt_at)
-    SELECT ?, ?, ?, ? WHERE ${eventExistsSql}`)
-    .bind(eventId, event.taskId, JSON.stringify(event), Date.now(), eventId);
+  return prepareTaskEventNotification(db, eventId, event, { submission: true });
 }
 
 function reviewNotification(
@@ -564,7 +565,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       return { released: false };
     throw conflict();
   }
-  await dispatchTaskSubmissionNotifications();
+  await dispatchTaskEventNotifications();
   return { released: Boolean(released?.meta.changes) };
 }
 
@@ -830,7 +831,7 @@ export async function requestTaskChanges(
     ...finalizeTaskReview(db, review, now, reason),
   ]);
   if (!result?.meta.changes) throw conflict();
-  await dispatchTaskSubmissionNotifications();
+  await dispatchTaskEventNotifications();
 }
 
 async function queueStaleSubmissions(now: number) {
@@ -860,8 +861,8 @@ async function queueStaleSubmissions(now: number) {
     await db.batch([
       db
         .prepare(`INSERT OR IGNORE INTO task_events
-        (id, project_id, task_id, source, kind, actor_name, summary, body, metadata, created_at)
-        SELECT ?, s.project_id, s.task_id, 'system', 'submission.stale', 'Kanby', '交付已变化', ?, ?, ?
+        (id, project_id, task_id, source, kind, actor_name, summary, body, metadata, created_at, correlation_id)
+        SELECT ?, s.project_id, s.task_id, 'system', 'submission.stale', 'Kanby', '交付已变化', ?, ?, ?, s.id
         FROM task_submissions s JOIN tasks t ON t.id = s.task_id
         WHERE s.task_id = ? AND s.id = ? AND s.status = 'pending' AND t.archived_at IS NULL
           AND NOT (${versionMatchesSql})`)
@@ -881,53 +882,35 @@ async function queueStaleSubmissions(now: number) {
           'system', ? FROM task_submissions s
         WHERE s.task_id = ? AND s.id = ? AND changes() > 0`)
         .bind(eventId, eventId, now, row.task_id, row.id),
-      db
-        .prepare(`INSERT INTO task_submission_outbox (event_id, task_id, payload, next_attempt_at)
-        SELECT ?, ?, ?, ? WHERE changes() > 0`)
-        .bind(
-          eventId,
-          row.task_id,
-          JSON.stringify(
-            reviewNotification(
-              { ...row, id: row.task_id },
-              row.project_id,
-              'Kanby',
-              { userId: row.submitter_user_id, name: row.recipient_name },
-              'submission.stale',
-              null,
-              note,
-            ),
-          ),
-          now,
+      prepareTaskEventNotification(
+        db,
+        eventId,
+        reviewNotification(
+          { ...row, id: row.task_id },
+          row.project_id,
+          'Kanby',
+          { userId: row.submitter_user_id, name: row.recipient_name },
+          'submission.stale',
+          null,
+          note,
         ),
+        {
+          submission: true,
+          availableAt: now,
+          onlyIfPreviousStatementChanged: true,
+        },
+      ),
     ]);
   }
 }
 
-export async function runTaskSubmissionNotifications(
-  options: { scan?: boolean } = {},
+async function eligibleSubmissionRecipients(
+  db: D1Database,
+  eventId: string,
+  payload: TaskNotification,
 ) {
-  const db = database();
-  if (recoverySnapshot()) return;
-  const now = Date.now();
-  if (options.scan) await queueStaleSubmissions(now);
-  const due = await db
-    .prepare(`SELECT event_id, payload, attempts FROM task_submission_outbox
-    WHERE next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 30`)
-    .bind(now)
-    .all<{ event_id: string; payload: string; attempts: number }>();
-  const { sendTaskNotification } = await import('@/lib/notifications');
-  for (const row of due.results) {
-    const claimedUntil = now + 60_000;
-    const claim = await db
-      .prepare(`UPDATE task_submission_outbox SET attempts = attempts + 1, next_attempt_at = ?
-      WHERE event_id = ? AND next_attempt_at <= ? AND attempts = ?`)
-      .bind(claimedUntil, row.event_id, now, row.attempts)
-      .run();
-    if (!claim.meta.changes) continue;
-    const payload = JSON.parse(row.payload) as TaskNotification;
-    const permitted = await db
-      .prepare(`SELECT 1 FROM project_members pm
+  const permitted = await db
+    .prepare(`SELECT 1 FROM project_members pm
       JOIN tasks t ON t.project_id = pm.project_id
       JOIN task_submissions s ON s.task_id = t.id
       JOIN task_events e ON e.id = ? AND e.task_id = t.id
@@ -935,43 +918,27 @@ export async function runTaskSubmissionNotifications(
         AND s.id = json_extract(e.metadata, '$.submissionId')
         AND s.status = CASE WHEN e.kind = 'submission.changes_requested' THEN 'returned' ELSE 'pending' END
         AND (e.kind <> 'submission.stale' OR NOT (${versionMatchesSql}))`)
-      .bind(
-        row.event_id,
-        payload.projectId,
-        payload.recipients[0]?.userId,
-        payload.taskId,
-      )
-      .first();
-    let delivered = !permitted;
-    if (permitted) {
-      try {
-        delivered = await sendTaskNotification(payload, row.event_id);
-      } catch {
-        // Retain the durable row for the next scheduled retry.
-      }
-    }
-    if (delivered) {
-      await db
-        .prepare(
-          'DELETE FROM task_submission_outbox WHERE event_id = ? AND attempts = ?',
-        )
-        .bind(row.event_id, row.attempts + 1)
-        .run();
-    } else {
-      const delay = Math.min(24 * 60, 2 ** Math.min(row.attempts, 11)) * 60_000;
-      await db
-        .prepare(
-          'UPDATE task_submission_outbox SET next_attempt_at = ? WHERE event_id = ? AND attempts = ?',
-        )
-        .bind(now + delay, row.event_id, row.attempts + 1)
-        .run();
-    }
-  }
+    .bind(
+      eventId,
+      payload.projectId,
+      payload.recipients[0]?.userId,
+      payload.taskId,
+    )
+    .first();
+  return permitted ? payload.recipients : [];
 }
 
-export async function dispatchTaskSubmissionNotifications() {
+export async function runTaskSubmissionNotifications(
+  options: { scan?: boolean } = {},
+) {
+  if (recoverySnapshot()) return;
+  if (options.scan) await queueStaleSubmissions(Date.now());
+  await runTaskEventOutbox(eligibleSubmissionRecipients);
+}
+
+export async function dispatchTaskEventNotifications() {
   const work = runTaskSubmissionNotifications().catch(() =>
-    console.error('Kanby submission notification dispatch failed'),
+    console.error('Kanby task event notification dispatch failed'),
   );
   const runtime = await import('cloudflare:workers');
   if (typeof runtime.waitUntil === 'function') {
