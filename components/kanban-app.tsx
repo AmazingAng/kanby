@@ -122,7 +122,13 @@ import {
   type TurnQueueEntry,
 } from '@/components/turn-panel';
 import { cn } from '@/lib/utils';
-import { mergePolledTasks, shouldCloseTaskEditor } from '@/lib/task-sync';
+import {
+  mergePolledTasks,
+  mergeReviewPoll,
+  reconcileReviewedDraft,
+  reviewActionRevision,
+  shouldCloseTaskEditor,
+} from '@/lib/task-sync';
 import {
   activityLabel,
   type TaskAgentPresence,
@@ -375,6 +381,19 @@ type DropIndicator = {
   taskId?: string;
   edge: 'before' | 'after';
 };
+
+function taskDraftFromTask(task: Task): TaskDraft {
+  return {
+    id: task.id,
+    title: task.title,
+    note: task.note,
+    tag: task.tag,
+    ownerIds: taskOwners(task).map((owner) => owner.id),
+    due: task.due ?? '',
+    status: task.status,
+    updatedAt: task.updatedAt,
+  };
+}
 
 function taskDraftFingerprint(draft: TaskDraft) {
   return JSON.stringify([
@@ -1483,13 +1502,7 @@ export function KanbanApp({
               current,
               taskPayload.tasks,
               editingTaskId,
-              (local, fresh) => ({
-                ...local,
-                agentState: fresh.agentState,
-                agentPresence: fresh.agentPresence,
-                submission: fresh.submission,
-                turn: fresh.turn,
-              }),
+              mergeReviewPoll,
             ),
           );
           for (const task of taskPayload.tasks) {
@@ -1862,16 +1875,7 @@ export function KanbanApp({
 
   function openTask(task: Task) {
     if (taskOpenIsSuppressed(suppressTaskOpenUntil.current)) return;
-    const draft = {
-      id: task.id,
-      title: task.title,
-      note: task.note,
-      tag: task.tag,
-      ownerIds: taskOwners(task).map((owner) => owner.id),
-      due: task.due ?? '',
-      status: task.status,
-      updatedAt: task.updatedAt,
-    } satisfies TaskDraft;
+    const draft = taskDraftFromTask(task);
     setReviewReason('');
     setReviewReturning(false);
     lastSavedTask.current = taskDraftFingerprint(draft);
@@ -2372,6 +2376,7 @@ export function KanbanApp({
     setReviewSaving(true);
     try {
       if (!(await queueTaskSave(taskDraft, true))) return;
+      await taskSaveQueue.current;
       mutationInFlight.current = true;
       const response = await fetch('/api/tasks', {
         method: 'PATCH',
@@ -2380,8 +2385,11 @@ export function KanbanApp({
           action,
           projectId: activeProjectId,
           id: taskDraft.id,
-          updatedAt:
-            latestTaskRevision.current.get(taskDraft.id) ?? taskDraft.updatedAt,
+          submissionId: editedTask.submission.id,
+          updatedAt: reviewActionRevision(
+            editedTask.updatedAt,
+            latestTaskRevision.current.get(taskDraft.id),
+          ),
           reason: reviewReason.trim(),
         }),
       });
@@ -2396,17 +2404,15 @@ export function KanbanApp({
       setTasks((current) =>
         current.map((task) => (task.id === reviewed.id ? reviewed : task)),
       );
-      const draft = {
-        ...taskDraft,
-        status: reviewed.status,
-        updatedAt: reviewed.updatedAt,
-      };
-      const fingerprint = taskDraftFingerprint(draft);
-      lastSavedTask.current = fingerprint;
-      setLastSavedFingerprint(fingerprint);
-      setTaskDraft((current) =>
-        current?.id === reviewed.id ? draft : current,
-      );
+      const savedDraft = taskDraftFromTask(reviewed);
+      if (taskDraftRef.current?.id === reviewed.id) {
+        const fingerprint = taskDraftFingerprint(savedDraft);
+        lastSavedTask.current = fingerprint;
+        setLastSavedFingerprint(fingerprint);
+        setTaskDraft((current) =>
+          reconcileReviewedDraft(current, taskDraft, savedDraft),
+        );
+      }
       setTurnQueue((current) =>
         current.filter(
           (item) => item.taskId !== reviewed.id || item.type === 'mention',
@@ -3007,12 +3013,12 @@ export function KanbanApp({
   });
 
   useEffect(() => {
-    if (!taskDraft) return;
+    if (!taskDraft || reviewSaving) return;
     const timeout = window.setTimeout(() => {
       saveTaskFromEffect(taskDraft);
     }, 650);
     return () => window.clearTimeout(timeout);
-  }, [taskDraft]);
+  }, [taskDraft, reviewSaving]);
 
   async function closeTaskEditor() {
     if (!taskDraft) return;

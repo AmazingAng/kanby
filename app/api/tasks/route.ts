@@ -211,6 +211,8 @@ export async function PATCH(request: Request) {
   if (body.action === 'approve' || body.action === 'request_changes') {
     const id = typeof body.id === 'string' ? body.id : '';
     const updatedAt = body.updatedAt;
+    const submissionId =
+      typeof body.submissionId === 'string' ? body.submissionId : undefined;
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
     if (
       !id ||
@@ -218,6 +220,8 @@ export async function PATCH(request: Request) {
       typeof updatedAt !== 'number' ||
       !Number.isSafeInteger(updatedAt) ||
       updatedAt < 1 ||
+      (body.submissionId !== undefined &&
+        (!submissionId || submissionId.length > 120)) ||
       (body.action === 'request_changes' && (!reason || reason.length > 1000))
     )
       return Response.json({ error: '无效的验收操作' }, { status: 400 });
@@ -230,12 +234,14 @@ export async function PATCH(request: Request) {
               type: 'request_changes',
               taskId: id,
               expectedUpdatedAt: updatedAt,
+              expectedSubmissionId: submissionId,
               reason,
             }
           : {
               type: 'approve',
               taskId: id,
               expectedUpdatedAt: updatedAt,
+              expectedSubmissionId: submissionId,
               mode: 'submission',
             },
       );

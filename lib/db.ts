@@ -1681,6 +1681,7 @@ export async function updateTask(
     expectedUpdatedAt: number;
     agentTokenId?: string;
     requireSubmission?: boolean;
+    expectedSubmissionId?: string;
     requireCompleteChecklist?: boolean;
     activity?: {
       actor: TaskActivityActor;
@@ -1741,6 +1742,7 @@ export async function updateTask(
           input.activity?.actor,
           'approve',
           input.requireSubmission,
+          input.expectedSubmissionId,
         )
       : null;
   if (input.requireSubmission && !review)

@@ -285,6 +285,63 @@ describe('agent submission and human acceptance', () => {
     expect(task().turn_user_id).toBe('user-1');
   });
 
+  it('rejects approval and return of a different submission even with the current revision', async () => {
+    const submit = () => agent('submit', { to: '@bob', evidence: [evidence] });
+    expect((await submit()).status).toBe(200);
+    const original = (await getTask(projectId, id))!.submission!.id;
+    expect(
+      (await agent('evidence.add', { evidence: 'One more check' })).status,
+    ).toBe(200);
+    expect((await submit()).status).toBe(200);
+    const current = (await getTask(projectId, id))!.submission!.id;
+    expect(current).not.toBe(original);
+    const decision = (action: string, submissionId: string) =>
+      human('reviewer', {
+        action,
+        submissionId,
+        reason: 'Verify the new version',
+        updatedAt: task().updated_at,
+      });
+    expect((await decision('request_changes', original)).status).toBe(409);
+    expect((await decision('approve', original)).status).toBe(409);
+    expect(task().status).toBe('building');
+    expect((await decision('approve', current)).status).toBe(200);
+  });
+
+  it('returns work to the current card owner if the submitter has left the project', async () => {
+    db.sqlite
+      .prepare("UPDATE tasks SET owner_id = 'peer' WHERE id = ?")
+      .run(id);
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    db.sqlite
+      .prepare(
+        "DELETE FROM project_members WHERE project_id = ? AND user_id = 'user-1'",
+      )
+      .run(projectId);
+    const returned = await human('reviewer', {
+      action: 'request_changes',
+      reason: 'Restore a missing check',
+      updatedAt: task().updated_at,
+    });
+    expect(returned.status).toBe(200);
+    expect(task()).toMatchObject({
+      turn_user_id: 'peer',
+      turn_reason: 'developing',
+      turn_token_id: null,
+    });
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT metadata FROM task_events WHERE kind = 'submission.changes_requested'",
+        )
+        .get(),
+    ).toMatchObject({
+      metadata: expect.stringContaining('"returnedToUserId":"peer"'),
+    });
+  });
+
   it('binds typed verifier checks to the right actor and lets a reviewer pass items separately', async () => {
     const add = async (body: string, verifier: string) => {
       const response = await agent('checklist.add', { body, verifier });

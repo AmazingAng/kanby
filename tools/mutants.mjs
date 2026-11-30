@@ -35,6 +35,22 @@ const mutations = [
     test: 'tests/task-submissions.test.ts',
     testName: 'normalizes quoted arrays',
   },
+  {
+    name: 'review honors the displayed submission identity',
+    file: 'lib/task-submissions.ts',
+    from: 'expectedSubmissionId && submission?.id !== expectedSubmissionId',
+    to: 'false',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'rejects approval and return of a different submission',
+  },
+  {
+    name: 'task review retains in-flight note edits',
+    file: 'lib/task-sync.ts',
+    from: 'note: current.note === sent.note ? saved.note : current.note,',
+    to: 'note: saved.note,',
+    test: 'tests/task-sync.test.ts',
+    testName: 'keeps edits made during review',
+  },
 
   {
     name: 'CLI task context preserves unread messages',
