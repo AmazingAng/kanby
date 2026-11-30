@@ -4,6 +4,15 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'GitHub history keeps the actual head repository',
+    file: 'lib/github-recovery.ts',
+    from: 'item.headRepositoryId\n                      ? { id: item.headRepositoryId }\n                      : null',
+    to: '{ id: Number(repository.id) }',
+    test: 'tests/github-automation.test.ts',
+    testName: 'keeps fork PRs unlinked',
+  },
+
+  {
     name: 'drag limits state changes to the moved card',
     file: 'lib/db.ts',
     from: 'activity?.movedTaskId ?? (items.length === 1 ? items[0].id : undefined)',

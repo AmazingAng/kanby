@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +18,7 @@ import { PATCH as webTask } from '@/app/api/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import * as github from '@/lib/github';
 import { getTask } from '@/lib/db';
+import { backfillGitHubProject } from '@/lib/github-recovery';
 import { processGitHubWebhook } from '@/lib/github-webhook';
 import { runGitHubIssuePublications } from '@/lib/github-issue-publications';
 import { setTaskTurn, userCollabActor } from '@/lib/turns';
@@ -325,6 +327,89 @@ describe('project GitHub automation', () => {
       ),
     );
   }
+
+  it('keeps fork PRs unlinked and recovers missing heads from previously seen history', async () => {
+    const task = seedTask(database);
+    database.sqlite
+      .prepare('UPDATE tasks SET task_number=42 WHERE id=?')
+      .run(task.id);
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
+      appId: '77',
+      slug: 'kanby',
+      privateKey,
+      webhookSecret: 'test-webhook-secret',
+    });
+    const updated_at = '2026-11-29T12:00:00Z';
+    const headSha = 'a'.repeat(40);
+    const pull = (number: number, headId: number | null) => ({
+      id: 900 + number,
+      number,
+      title: 'Project pull',
+      body: 'Kanby-Task: KANBY-42',
+      html_url: `https://github.com/xapi-labs/kanby/pull/${number}`,
+      state: 'open',
+      updated_at,
+      head: {
+        ref: 'change',
+        repo: headId === null ? null : { id: headId },
+        sha: headSha,
+      },
+    });
+    vi.stubGlobal('fetch', async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/access_tokens'))
+        return Response.json({ token: 'test-token' });
+      if (path.endsWith('/pulls'))
+        return Response.json([pull(41, 999), pull(42, null), pull(43, 1)]);
+      return Response.json([]);
+    });
+    try {
+      expect(await backfillGitHubProject('project-1')).toEqual({ count: 3 });
+      const links = () =>
+        database.sqlite
+          .prepare(
+            'SELECT item_number, head_sha, head_updated_at FROM github_task_links',
+          )
+          .all();
+      expect(links()).toEqual([
+        {
+          item_number: 43,
+          head_sha: headSha,
+          head_updated_at: Date.parse(updated_at),
+        },
+      ]);
+      database.sqlite.exec(
+        'UPDATE github_task_links SET head_sha=NULL, head_updated_at=NULL',
+      );
+      expect(await backfillGitHubProject('project-1')).toEqual({ count: 0 });
+      expect(links()).toEqual([
+        {
+          item_number: 43,
+          head_sha: headSha,
+          head_updated_at: Date.parse(updated_at),
+        },
+      ]);
+      database.sqlite
+        .prepare('UPDATE github_task_links SET head_sha=?, head_updated_at=?')
+        .run('b'.repeat(40), Date.parse(updated_at) + 100);
+      await backfillGitHubProject('project-1');
+      expect(links()).toEqual([
+        {
+          item_number: 43,
+          head_sha: 'b'.repeat(40),
+          head_updated_at: Date.parse(updated_at) + 100,
+        },
+      ]);
+    } finally {
+      app.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('rejects Agent routing to a selected public repository before creating a queue record', async () => {
     const task = seedTask(database);

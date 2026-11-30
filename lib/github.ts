@@ -298,6 +298,8 @@ export type GitHubHistoryItem = {
   state: string;
   branch: string;
   merged: boolean;
+  headRepositoryId?: number;
+  headSha?: string;
   actorLogin: string;
   actorAvatarUrl: string | null;
   createdAt: number;
@@ -336,7 +338,7 @@ export async function listRepositoryHistory(
         merged_at: string | null;
         html_url: string;
         updated_at: string;
-        head?: { ref?: string };
+        head?: { ref?: string; repo?: { id?: number } | null; sha?: string };
         user?: { login?: string; avatar_url?: string };
       }>
     >(
@@ -383,6 +385,11 @@ export async function listRepositoryHistory(
     url: item.html_url,
     state: item.merged_at ? 'merged' : item.state,
     branch: item.head?.ref ?? '',
+    headRepositoryId: item.head?.repo?.id,
+    headSha:
+      item.head?.sha && /^[0-9a-f]{40}$/i.test(item.head.sha)
+        ? item.head.sha
+        : undefined,
     merged: Boolean(item.merged_at),
     actorLogin: item.user?.login ?? 'github',
     actorAvatarUrl: item.user?.avatar_url ?? null,
