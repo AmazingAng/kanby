@@ -9,6 +9,8 @@
     <button size="mini" wx:if="{{authenticated}}" class="account-button" bindtap="accountMenu" aria-label="账号菜单"><text class="account-name">{{user.name}}</text><text class="account-chevron">⌄</text></button>
   </view>
 
+  <view wx:if="{{demoMode}}" class="demo-notice">演示项目 · 更改仅在本次体验中保留</view>
+
   <view wx:if="{{error}}" class="error" role="alert"><text>{{error}}</text><button size="mini" wx:if="{{authenticated}}" class="error-retry" bindtap="refresh" disabled="{{busy}}">重试</button></view>
 
   <view wx:if="{{!authenticated}}" class="login-panel" id="login-panel">
@@ -17,6 +19,7 @@
     <view class="login-intro"><view>在微信里查看待办、留下反馈，</view><view>把每一张卡片推进到完成。</view></view>
     <button size="mini" class="primary login-button" loading="{{busy}}" disabled="{{busy}}" bindtap="login">{{pairingCode ? '已完成绑定，进入工作台' : '微信登录'}}</button>
     <view class="login-caption">使用微信登录，连接已有的 Kanby 账号</view>
+    <button size="mini" class="text-action demo-entry" disabled="{{writing}}" bindtap="enterDemo">体验演示项目</button>
     <block wx:if="{{pairingCode}}" id="pairing-panel">
       <view class="pairing-panel">
         <view class="section-label">连接你的账号</view>

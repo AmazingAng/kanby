@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, it, expect, vi } from 'vitest';
+import fc from 'fast-check';
+const reviewDemo = { exports: {} };
+runInNewContext(readFileSync('miniprogram/utils/review-demo.js', 'utf8'), {
+  module: reviewDemo,
+});
 type ClientTask = {
   id: string;
   projectId?: string;
@@ -49,7 +54,13 @@ function page(api: ReturnType<typeof vi.fn>, token = 'token') {
   type MiniPage = {
     data: Data;
     setData(update: Partial<Data>): void;
-    onLoad(query: { projectId: string; taskId: string }): Promise<void>;
+    onLoad(query: {
+      projectId?: string;
+      taskId?: string;
+      demo?: string;
+    }): Promise<void>;
+    enterDemo(): Promise<void>;
+    inputComment(event: { detail: { value: string } }): void;
     login(): Promise<void>;
     comment(): Promise<void>;
     accept(): Promise<void>;
@@ -88,7 +99,10 @@ function page(api: ReturnType<typeof vi.fn>, token = 'token') {
     Page: (value: MiniPage) => {
       definition = value;
     },
-    require: () => ({ api, tokenKey: 'miniToken' }),
+    require: (id: string) =>
+      id === '../../utils/review-demo'
+        ? reviewDemo.exports
+        : { api, tokenKey: 'miniToken' },
     wx,
     console,
   });
@@ -131,6 +145,110 @@ describe('native mini page behavior', () => {
     );
     expect(visible(loginRegion, instance.data)).toBe(true);
     expect(visible(pairingRegion, instance.data)).toBe(false);
+  });
+  it('opens the visible demo without logging in and supports queue, board, comments and acceptance', async () => {
+    const api = vi.fn();
+    const { instance, wx } = page(api, '');
+    expect(template).toMatch(/bindtap="enterDemo"[^>]*>体验演示项目/);
+    await instance.enterDemo();
+    expect(instance.data.projects.map((project) => project.name)).toEqual([
+      'Kanby 演示项目',
+    ]);
+    const taskId = instance.data.items[0]?.taskId;
+    expect(taskId).toBe('demo-review');
+    await instance.openTask({ currentTarget: { dataset: { id: taskId } } });
+    expect(instance.data.task?.title).toBe('验收帮助中心更新');
+    await instance.accept();
+    expect(instance.data.task?.status).toBe('building');
+    expect(instance.data.error).toContain('全部验收项');
+    await instance.refresh();
+    instance.inputComment({ detail: { value: '审核测试评论' } });
+    await instance.comment();
+    expect(instance.data.activity[0]?.body).toBe('审核测试评论');
+    await instance.check({ currentTarget: { dataset: { id: 'demo-check' } } });
+    expect(instance.data.task?.acceptanceCriteria?.[0]?.completed).toBe(true);
+    await instance.accept();
+    expect(instance.data.task?.status).toBe('shipped');
+    await instance.back();
+    expect(instance.data.items).toHaveLength(0);
+    await instance.switchView({
+      currentTarget: { dataset: { view: 'board' } },
+    });
+    expect(instance.data.boardColumns.map((column) => column.count)).toEqual([
+      1, 0, 2,
+    ]);
+    expect(wx.getStorageSync).not.toHaveBeenCalled();
+    await instance.logout();
+    expect(instance.data.authenticated).toBe(false);
+    await instance.enterDemo();
+    expect(instance.data.items[0]?.taskId).toBe(taskId);
+    await instance.openTask({ currentTarget: { dataset: { id: taskId } } });
+    expect(
+      instance.data.activity.some((entry) => entry.body === '审核测试评论'),
+    ).toBe(false);
+    expect(api).not.toHaveBeenCalled();
+    expect(wx.login).not.toHaveBeenCalled();
+    expect(wx.setStorageSync).not.toHaveBeenCalled();
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+  });
+
+  it('ignores production launch arguments and leaves an existing real session intact', async () => {
+    const api = vi
+      .fn()
+      .mockResolvedValue({ user: { name: 'Real User' }, projects: [] });
+    const { instance, storage, wx } = page(api, 'real-token');
+    await instance.onLoad({
+      demo: '1',
+      projectId: 'real-project',
+      taskId: 'KANBY-144',
+    });
+    expect(instance.data.projectId).toBe('demo-project');
+    expect(instance.data.taskId).toBe('');
+    await instance.openTask({
+      currentTarget: { dataset: { id: 'KANBY-144' } },
+    });
+    expect(instance.data.task).toBeNull();
+    expect(instance.data.error).toContain('演示卡片');
+    await instance.login();
+    expect(wx.login).not.toHaveBeenCalled();
+    expect(api).not.toHaveBeenCalled();
+    await instance.logout();
+    expect(storage.token).toBe('real-token');
+    expect(api.mock.calls).toEqual([['tasks']]);
+    expect(instance.data.user?.name).toBe('Real User');
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+  });
+
+  it('contains arbitrary demo launch inputs inside the synthetic project', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.string(), fc.string(), async (projectId, taskId) => {
+        const api = vi.fn();
+        const { instance, wx } = page(api);
+        await instance.onLoad({ demo: '1', projectId, taskId });
+        expect(instance.data.projectId).toBe('demo-project');
+        expect(instance.data.taskId).toBe('');
+        expect(api).not.toHaveBeenCalled();
+        expect(wx.getStorageSync).not.toHaveBeenCalled();
+      }),
+      { seed: 66201, numRuns: 100 },
+    );
+  });
+  it('does not let an unfinished real request restore account data over the demo', async () => {
+    let deliver: (response: object) => void = () => {};
+    const api = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          deliver = resolve;
+        }),
+    );
+    const { instance } = page(api);
+    const loading = instance.onLoad({});
+    await instance.enterDemo();
+    deliver({ user: { name: 'Real User' }, projects: [] });
+    await loading;
+    expect(instance.data.user?.name).toBe('演示成员');
+    expect(instance.data.projectId).toBe('demo-project');
+    expect(api.mock.calls).toEqual([['tasks']]);
   });
   it('switches away from login and pairing after a bound user signs in', async () => {
     const api = vi
