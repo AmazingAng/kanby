@@ -1183,6 +1183,7 @@ export function KanbanApp({
   const [mobileColumn, setMobileColumn] = useState<ColumnId>('ideas');
   const [memberFilter, setMemberFilter] = useState('all');
   const [turnQueue, setTurnQueue] = useState<TurnQueueEntry[]>([]);
+  const turnQueueCount = new Set(turnQueue.map((entry) => entry.taskId)).size;
   const [boardView, setBoardView] = useState<'turns' | 'board' | null>(null);
   const [initialTaskLink] = useState(() => {
     const params = new URLSearchParams(
@@ -3333,7 +3334,7 @@ export function KanbanApp({
                     [
                       [
                         'turns',
-                        `轮到我${turnQueue.length ? ` ${turnQueue.length}` : ''}`,
+                        `轮到我${turnQueueCount ? ` ${turnQueueCount}` : ''}`,
                       ],
                       ['board', '看板'],
                     ] as const
@@ -3350,7 +3351,7 @@ export function KanbanApp({
                           ? 'bg-card text-ink shadow-sm'
                           : 'text-ink-subtle hover:text-ink',
                         view === 'turns' &&
-                          turnQueue.length > 0 &&
+                          turnQueueCount > 0 &&
                           (boardView ?? 'board') !== view &&
                           'text-ink',
                       )}

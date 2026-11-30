@@ -1,6 +1,7 @@
 const project = { id: 'demo-project', name: 'Kanby 演示项目' };
 const user = { id: 'demo-member', name: '演示成员' };
 const turn = {
+  kind: 'member',
   reason: 'awaiting_acceptance',
   reasonLabel: '待验收',
   note: '请检查更新后的帮助中心说明，勾选验收项后确认完成。',
@@ -67,7 +68,12 @@ function createReviewDemo() {
       return {
         items: cards
           .filter((card) => card.turn)
-          .map((card) => ({ ...card, type: 'turn', taskId: card.id })),
+          .map((card) => ({
+            ...card,
+            type: 'turn',
+            taskId: card.id,
+            since: card.updatedAt,
+          })),
       };
     }
 

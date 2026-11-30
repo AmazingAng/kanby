@@ -1,5 +1,6 @@
 const { api, tokenKey } = require('../../utils/api');
 const { createReviewDemo } = require('../../utils/review-demo');
+const { groupTurnQueue, waitingLabel } = require('../../utils/turn-queue');
 const listFreshnessMs = 30_000;
 function listIsFresh(entry) {
   return entry?.updatedAt && Date.now() - entry.updatedAt < listFreshnessMs;
@@ -108,7 +109,9 @@ Page({
     projectIndex: 0,
     projectId: '',
     taskId: '',
-    items: [],
+    queueGroups: [],
+    queueCount: 0,
+    agentQueueExpanded: false,
     task: null,
     activity: [],
     nextCursor: null,
@@ -196,7 +199,9 @@ Page({
     this._cacheToken = this.sessionToken();
     this.clearDetail();
     this.setData({
-      items: [],
+      queueGroups: [],
+      queueCount: 0,
+      agentQueueExpanded: false,
       boardTasks: [],
       boardColumns: boardColumns(),
       boardColumnIndex: 0,
@@ -391,17 +396,25 @@ Page({
             boardColumns: boardColumns(tasks),
           });
         } else {
-          this.setData({
-            items: result.items.map((item, index) => ({
+          const now = Date.now();
+          const queueGroups = groupTurnQueue(result.items).map((group) => ({
+            ...group,
+            items: group.items.map((item) => ({
               ...item,
-              key: `${item.type}-${item.taskId}-${index}`,
               displayReason:
                 item.type === 'mention'
-                  ? '提到了你'
+                  ? item.mention?.by || '提到你'
                   : item.turn?.reasonLabel || '轮到你',
-              displayNote: item.mention?.body || item.turn?.note || '',
-              needsAcceptance: item.turn?.reason === 'awaiting_acceptance',
+              displayNote: item.turn?.note || item.mention?.body || '',
+              waitLabel: item.since > 0 ? waitingLabel(item.since, now) : '',
             })),
+          }));
+          this.setData({
+            queueGroups,
+            queueCount: queueGroups.reduce(
+              (count, group) => count + group.items.length,
+              0,
+            ),
           });
         }
         entry.updatedAt = Date.now();
@@ -446,6 +459,9 @@ Page({
     if (!entry?.pending && listIsFresh(entry)) return;
     await this.run(() => this.loadContent());
   },
+  toggleAgentQueue() {
+    this.setData({ agentQueueExpanded: !this.data.agentQueueExpanded });
+  },
   selectBoardColumn(event) {
     this.setData({ boardColumnIndex: event.currentTarget.dataset.index });
   },
@@ -481,7 +497,8 @@ Page({
     if (!taskId || !this.cancelRead()) return;
     // Initialize the cache before reading the list, so cache setup cannot erase preview.
     this.detailCache();
-    const known = [...this.data.items, ...this.data.boardTasks].find(
+    const queueItems = this.data.queueGroups.flatMap((group) => group.items);
+    const known = [...queueItems, ...this.data.boardTasks].find(
       (task) =>
         task.taskId === taskId ||
         task.id === taskId ||

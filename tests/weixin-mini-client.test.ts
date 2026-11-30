@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, it, expect, vi } from 'vitest';
 import fc from 'fast-check';
+import * as turnQueue from '../miniprogram/utils/turn-queue.js';
 const reviewDemo = { exports: {} };
 runInNewContext(readFileSync('miniprogram/utils/review-demo.js', 'utf8'), {
   module: reviewDemo,
@@ -39,7 +40,17 @@ function page(api: ReturnType<typeof vi.fn>, token = 'token') {
       tasks: ClientTask[];
     }>;
     boardTasks: ClientTask[];
-    items: Array<{ taskId: string; title: string; ref: string }>;
+    queueGroups: Array<{
+      id: string;
+      items: Array<{
+        taskId: string;
+        title: string;
+        ref: string;
+        mentionCount: number;
+      }>;
+    }>;
+    queueCount: number;
+    agentQueueExpanded: boolean;
     activity: Array<{ id: string; body?: string }>;
     nextCursor: string | null;
     selectedPreview: { title: string; ref: string } | null;
@@ -66,6 +77,7 @@ function page(api: ReturnType<typeof vi.fn>, token = 'token') {
     accept(): Promise<void>;
     check(event: CardEvent): Promise<void>;
     switchView(event: CardEvent): Promise<void>;
+    toggleAgentQueue(): void;
     selectBoardColumn(event: {
       currentTarget: { dataset: { index: number } };
     }): void;
@@ -102,7 +114,9 @@ function page(api: ReturnType<typeof vi.fn>, token = 'token') {
     require: (id: string) =>
       id === '../../utils/review-demo'
         ? reviewDemo.exports
-        : { api, tokenKey: 'miniToken' },
+        : id === '../../utils/turn-queue'
+          ? turnQueue
+          : { api, tokenKey: 'miniToken' },
     wx,
     console,
   });
@@ -146,6 +160,71 @@ describe('native mini page behavior', () => {
     expect(visible(loginRegion, instance.data)).toBe(true);
     expect(visible(pairingRegion, instance.data)).toBe(false);
   });
+  it('groups the queue, combines mentions, and folds agent turns until expanded', async () => {
+    const items = [
+      {
+        taskId: 'agent',
+        type: 'turn',
+        since: 1,
+        turn: { kind: 'agent', reason: 'developing' },
+      },
+      {
+        taskId: 'review',
+        type: 'turn',
+        since: 2,
+        turn: { kind: 'member', reason: 'awaiting_review' },
+      },
+      {
+        taskId: 'agent-ping',
+        type: 'turn',
+        since: 2,
+        turn: { kind: 'agent', reason: 'developing' },
+      },
+      {
+        taskId: 'review',
+        type: 'mention',
+        since: 3,
+        mention: { targetKind: 'member' },
+      },
+      {
+        taskId: 'agent-ping',
+        type: 'mention',
+        since: 3,
+        mention: { targetKind: 'member' },
+      },
+      {
+        taskId: 'decision',
+        type: 'turn',
+        since: 4,
+        turn: { kind: 'member', reason: 'blocked' },
+      },
+    ];
+    const api = vi.fn(async (path) => {
+      if (path === 'tasks') return { projects: [{ id: 'p', name: 'Kanby' }] };
+      return path.endsWith('board') ? { tasks: [] } : { items };
+    });
+    const { instance } = page(api);
+    await instance.onLoad({});
+    expect(instance.data.queueCount).toBe(4);
+    expect(
+      instance.data.queueGroups.map(({ id, items }) => [
+        id,
+        items.map((item) => [item.taskId, item.mentionCount]),
+      ]),
+    ).toEqual([
+      ['decision', [['decision', 0]]],
+      ['acceptance', [['review', 1]]],
+      ['mentions', [['agent-ping', 1]]],
+      ['agent', [['agent', 0]]],
+    ]);
+    const cardList = /<view\b[^>]*class="inbox-items"[^>]*>/;
+    const visibleToAgent = () =>
+      visible(cardList, { ...instance.data, group: { id: 'agent' } });
+    expect(visibleToAgent()).toBe(false);
+    instance.toggleAgentQueue();
+    expect(visibleToAgent()).toBe(true);
+  });
+
   it('opens the visible demo without logging in and supports queue, board, comments and acceptance', async () => {
     const api = vi.fn();
     const { instance, wx } = page(api, '');
@@ -154,7 +233,7 @@ describe('native mini page behavior', () => {
     expect(instance.data.projects.map((project) => project.name)).toEqual([
       'Kanby 演示项目',
     ]);
-    const taskId = instance.data.items[0]?.taskId;
+    const taskId = instance.data.queueGroups[0]?.items[0]?.taskId;
     expect(taskId).toBe('demo-review');
     await instance.openTask({ currentTarget: { dataset: { id: taskId } } });
     expect(instance.data.task?.title).toBe('验收帮助中心更新');
@@ -170,7 +249,7 @@ describe('native mini page behavior', () => {
     await instance.accept();
     expect(instance.data.task?.status).toBe('shipped');
     await instance.back();
-    expect(instance.data.items).toHaveLength(0);
+    expect(instance.data.queueCount).toBe(0);
     await instance.switchView({
       currentTarget: { dataset: { view: 'board' } },
     });
@@ -181,7 +260,7 @@ describe('native mini page behavior', () => {
     await instance.logout();
     expect(instance.data.authenticated).toBe(false);
     await instance.enterDemo();
-    expect(instance.data.items[0]?.taskId).toBe(taskId);
+    expect(instance.data.queueGroups[0]?.items[0]?.taskId).toBe(taskId);
     await instance.openTask({ currentTarget: { dataset: { id: taskId } } });
     expect(
       instance.data.activity.some((entry) => entry.body === '审核测试评论'),
@@ -391,7 +470,15 @@ function readyPage(api: ReturnType<typeof vi.fn>) {
       { id: 'p', name: 'Project' },
       { id: 'q', name: 'Other' },
     ],
-    items: [{ taskId: 't', title: 'Known card', ref: 'KANBY-1' }],
+    queueCount: 1,
+    queueGroups: [
+      {
+        id: 'personal',
+        items: [
+          { taskId: 't', title: 'Known card', ref: 'KANBY-1', mentionCount: 0 },
+        ],
+      },
+    ],
   });
   return result;
 }
@@ -467,14 +554,14 @@ describe('mini board and fresh detail navigation', () => {
       .mockReturnValueOnce(prefetch.promise);
     const { instance } = page(api);
     await instance.onLoad({ projectId: 'p', taskId: '' });
-    expect(instance.data.items).toHaveLength(1);
+    expect(instance.data.queueCount).toBe(1);
     prefetch.reject(
       Object.assign(new Error('项目访问权限已变更'), { status: 403 }),
     );
     await vi.waitFor(() =>
       expect(instance.data.error).toBe('项目访问权限已变更'),
     );
-    expect(instance.data.items).toEqual([]);
+    expect(instance.data.queueGroups).toEqual([]);
     expect(instance.data.loaded).toBe(false);
   });
 
@@ -531,7 +618,8 @@ describe('mini board and fresh detail navigation', () => {
     const { instance } = readyPage(api);
     instance.setData({
       viewMode: 'board',
-      items: [],
+      queueGroups: [],
+      queueCount: 0,
       boardTasks: [
         { id: 't', number: 145, title: 'Numbered card', status: 'building' },
       ],
@@ -633,7 +721,7 @@ describe('mini board and fresh detail navigation', () => {
       expect(instance.data.task).toBeNull();
       expect(instance.data.activity).toEqual([]);
       expect(instance.data.boardTasks).toEqual([]);
-      expect(instance.data.items).toEqual([]);
+      expect(instance.data.queueGroups).toEqual([]);
       expect(instance.data.selectedPreview).toBeNull();
       expect(instance.data.detailReady).toBe(false);
       expect(instance.data.error).toBe('denied');
