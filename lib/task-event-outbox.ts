@@ -2,6 +2,8 @@ import { database } from '@/lib/db';
 import type { TaskNotification } from '@/lib/notifications';
 import { recoverySnapshot } from '@/lib/recovery';
 
+const MAX_ATTEMPTS = 8;
+const MAX_AGE_MS = 24 * 60 * 60_000;
 const outboxTables = ['task_event_outbox', 'task_submission_outbox'] as const;
 type OutboxTable = (typeof outboxTables)[number];
 type PendingEvent = {
@@ -9,6 +11,7 @@ type PendingEvent = {
   payload: string;
   attempts: number;
   review_guard: number;
+  created_at: number | null;
 };
 export type NotificationRecipients = (
   db: D1Database,
@@ -53,7 +56,10 @@ async function eligibleRecipients(
       JOIN tasks t ON t.id = e.task_id AND t.project_id = e.project_id
       JOIN project_members pm ON pm.project_id = e.project_id
       WHERE e.id = ? AND e.project_id = ? AND e.task_id = ?
-        AND (e.kind = 'comment.created' OR t.archived_at IS NULL)
+        AND (e.kind = 'comment.created' OR (
+          t.archived_at IS NULL AND t.turn_user_id = pm.user_id AND t.turn_since = e.created_at
+          AND t.turn_reason = COALESCE(json_extract(e.metadata, '$.to.reason'), json_extract(e.metadata, '$.reason'))
+        ))
         AND pm.user_id IN (SELECT value FROM json_each(?))`)
     .bind(
       eventId,
@@ -73,8 +79,9 @@ async function drainOutbox(
   reviewRecipients: NotificationRecipients,
 ) {
   const due = await db
-    .prepare(`SELECT event_id, payload, attempts, ${table === 'task_event_outbox' ? 'review_guard' : '1 AS review_guard'} FROM ${table}
-    WHERE next_attempt_at <= ? ORDER BY next_attempt_at, event_id LIMIT 30`)
+    .prepare(`SELECT event_id, payload, attempts, ${table === 'task_event_outbox' ? 'review_guard' : '1 AS review_guard'},
+      (SELECT created_at FROM task_events e WHERE e.id = ${table}.event_id) AS created_at
+    FROM ${table} WHERE next_attempt_at <= ? ORDER BY next_attempt_at, event_id LIMIT 30`)
     .bind(now)
     .all<PendingEvent>();
   const { sendTaskNotification } = await import('@/lib/notifications');
@@ -86,31 +93,39 @@ async function drainOutbox(
       .bind(attempts, Date.now() + 60_000, row.event_id, now, row.attempts)
       .run();
     if (!claim.meta.changes) continue;
+    const expired =
+      row.created_at === null || Date.now() - row.created_at >= MAX_AGE_MS;
     let delivered = false;
     try {
-      const event = JSON.parse(row.payload) as TaskNotification;
-      const recipients =
-        row.review_guard === 1
-          ? await reviewRecipients(db, row.event_id, event)
-          : await eligibleRecipients(db, row.event_id, event);
-      delivered =
-        !recipients.length ||
-        (await sendTaskNotification({ ...event, recipients }, row.event_id));
+      if (!expired && attempts <= MAX_ATTEMPTS) {
+        const event = JSON.parse(row.payload) as TaskNotification;
+        const recipients =
+          row.review_guard === 1
+            ? await reviewRecipients(db, row.event_id, event)
+            : await eligibleRecipients(db, row.event_id, event);
+        delivered =
+          !recipients.length ||
+          (await sendTaskNotification({ ...event, recipients }, row.event_id));
+      }
     } catch {
       // A failed HTTP request or membership check can be retried by the next scheduled tick.
     }
-    if (delivered) {
+    if (delivered || expired || attempts >= MAX_ATTEMPTS) {
       await db
         .prepare(`DELETE FROM ${table} WHERE event_id = ? AND attempts = ?`)
         .bind(row.event_id, attempts)
         .run();
     } else {
-      const delay = Math.min(24 * 60, 2 ** Math.min(row.attempts, 11)) * 60_000;
+      const delay = 2 ** row.attempts * 60_000;
       await db
         .prepare(
           `UPDATE ${table} SET next_attempt_at = ? WHERE event_id = ? AND attempts = ?`,
         )
-        .bind(Date.now() + delay, row.event_id, attempts)
+        .bind(
+          Math.min(Date.now() + delay, (row.created_at ?? now) + MAX_AGE_MS),
+          row.event_id,
+          attempts,
+        )
         .run();
     }
   }

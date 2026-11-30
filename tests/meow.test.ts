@@ -183,6 +183,32 @@ it('reuses the Meow idempotency key when retrying a queued submission notificati
   ]);
 });
 
+it('does not fall back when a recipient disconnects Meow after an uncertain send', async () => {
+  const { sendTaskNotification } = await import('@/lib/notifications');
+  await saveMeowAccount('user-1', key);
+  db.sqlite
+    .exec(`INSERT INTO notification_channels(id,project_id,user_id,kind,webhook_url,secret,enabled,created_by,created_at,updated_at)
+    VALUES ('personal','project-1','user-1','wecom','https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fixture',NULL,1,'user-1',1,1)`);
+  const event = {
+    projectId: 'project-1',
+    projectSlug: 'project-one',
+    taskId: 'task-1',
+    taskRef: 'P-1',
+    taskTitle: 'Review',
+    kind: 'mention' as const,
+    actorName: 'Agent',
+    recipients: [{ userId: 'user-1', name: 'Alice' }],
+    reasonLabel: null,
+    note: null,
+  };
+  vi.mocked(fetch).mockRejectedValueOnce(new Error('provider response lost'));
+  expect(await sendTaskNotification(event, 'uncertain-event')).toBe(false);
+  await unlinkMeow('user-1');
+  vi.mocked(fetch).mockClear();
+  expect(await sendTaskNotification(event, 'uncertain-event')).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it('settings API enforces browser ownership and same origin', async () => {
   const { GET, POST, DELETE } = await import('@/app/api/meow/route');
   const { createSessionToken, SESSION_COOKIE } = await import('@/lib/auth');

@@ -51,6 +51,22 @@ const mutations = [
     test: 'tests/task-sync.test.ts',
     testName: 'keeps edits made during review',
   },
+  {
+    name: 'outbox caps failed attempts',
+    file: 'lib/task-event-outbox.ts',
+    from: 'const MAX_ATTEMPTS = 8;',
+    to: 'const MAX_ATTEMPTS = 9;',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'stops deliveries after the attempt limit',
+  },
+  {
+    name: 'outbox ignores superseded handoffs',
+    file: 'lib/task-event-outbox.ts',
+    from: "t.archived_at IS NULL AND t.turn_user_id = pm.user_id AND t.turn_since = e.created_at\n          AND t.turn_reason = COALESCE(json_extract(e.metadata, '$.to.reason'), json_extract(e.metadata, '$.reason'))",
+    to: 't.archived_at IS NULL',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'discards a retry after the turn',
+  },
 
   {
     name: 'CLI task context preserves unread messages',
