@@ -15,6 +15,7 @@ import { GET as turnsGET } from '@/app/api/turns/route';
 import { GET as nextGET } from '@/app/api/v1/next/route';
 import { GET as tasksGET, PATCH } from '@/app/api/v1/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
+import { wechatProvider } from '@/lib/integrations/notifications/personal';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import {
   maskWebhookUrl,
@@ -417,6 +418,101 @@ describe('handoff', () => {
     expect(
       database.sqlite.prepare('SELECT event_id FROM task_event_outbox').all(),
     ).toEqual([]);
+  });
+
+  it('retries personal WeChat if a project webhook succeeded', async () => {
+    const active = vi
+      .spyOn(wechatProvider, 'activeUsers')
+      .mockResolvedValue(new Set(['user-1']));
+    const wechat = vi
+      .spyOn(wechatProvider, 'send')
+      .mockResolvedValueOnce('temporary failure')
+      .mockResolvedValueOnce(null);
+    seedChannel(database, 'project-bot', null, 'feishu', feishuUrl);
+    expect(
+      (
+        await patch(bobToken, {
+          id: 'task-00000001',
+          action: 'comment',
+          body: '@alice Review notes',
+        })
+      ).status,
+    ).toBe(200);
+    expect(active).toHaveBeenCalledWith(['user-1']);
+    expect(
+      database.sqlite.prepare('SELECT attempts FROM task_event_outbox').get(),
+    ).toEqual({ attempts: 1 });
+    database.sqlite.exec('UPDATE task_event_outbox SET next_attempt_at=0');
+    await runTaskSubmissionNotifications();
+    expect(wechat).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      database.sqlite.prepare('SELECT attempts FROM task_event_outbox').all(),
+    ).toEqual([]);
+  });
+
+  it('discards a retry after the turn is handed to someone else', async () => {
+    seedChannel(database, 'alice-bot', 'user-1', 'wecom', wecomUrl);
+    fetchMock.mockRejectedValue(new TypeError('network down'));
+    expect(
+      (
+        await patch(bobToken, {
+          id: 'task-00000001',
+          action: 'handoff',
+          to: '@alice',
+          reason: 'awaiting_review',
+        })
+      ).status,
+    ).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await patch(bobToken, {
+          id: 'task-00000001',
+          action: 'handoff',
+          to: '@bob',
+          reason: 'developing',
+        })
+      ).status,
+    ).toBe(200);
+    database.sqlite.exec('UPDATE task_event_outbox SET next_attempt_at=0');
+    fetchMock.mockClear();
+    await runTaskSubmissionNotifications();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      database.sqlite.prepare('SELECT attempts FROM task_event_outbox').all(),
+    ).toEqual([]);
+  });
+
+  it('stops deliveries after the attempt limit or the maximum age', async () => {
+    seedChannel(database, 'alice-bot', 'user-1', 'wecom', wecomUrl);
+    fetchMock.mockRejectedValue(new TypeError('network down'));
+    const mention = (body: string) =>
+      patch(bobToken, { id: 'task-00000001', action: 'comment', body });
+    expect((await mention('@alice Bounded attempts')).status).toBe(200);
+    database.sqlite.exec(
+      'UPDATE task_event_outbox SET next_attempt_at=0, attempts=7',
+    );
+    fetchMock.mockClear();
+    await runTaskSubmissionNotifications();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      database.sqlite.prepare('SELECT attempts FROM task_event_outbox').all(),
+    ).toEqual([]);
+
+    expect((await mention('@alice Expired notification')).status).toBe(200);
+    database.sqlite
+      .exec(`UPDATE task_events SET created_at=1 WHERE id IN (SELECT event_id FROM task_event_outbox);
+      INSERT INTO task_submission_outbox (event_id, task_id, payload, next_attempt_at)
+      SELECT event_id, task_id, payload, 0 FROM task_event_outbox;
+      UPDATE task_event_outbox SET next_attempt_at=0;`);
+    fetchMock.mockClear();
+    await runTaskSubmissionNotifications();
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (const table of ['task_event_outbox', 'task_submission_outbox'])
+      expect(
+        database.sqlite.prepare(`SELECT attempts FROM ${table}`).all(),
+      ).toEqual([]);
   });
 
   it('rolls back the turn and event if its outbox insert fails', async () => {

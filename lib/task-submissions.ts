@@ -968,6 +968,10 @@ async function eligibleSubmissionRecipients(
       WHERE pm.project_id = ? AND pm.user_id = ? AND t.id = ? AND t.archived_at IS NULL
         AND s.id = json_extract(e.metadata, '$.submissionId')
         AND s.status = CASE WHEN e.kind = 'submission.changes_requested' THEN 'returned' ELSE 'pending' END
+        AND (e.kind <> 'submission.submitted' OR
+          (t.turn_user_id = pm.user_id AND t.turn_reason = 'awaiting_acceptance'))
+        AND (e.kind <> 'submission.changes_requested' OR
+          (t.turn_user_id = pm.user_id AND t.turn_reason = 'developing' AND t.turn_since = e.created_at))
         AND (e.kind <> 'submission.stale' OR NOT (${versionMatchesSql}))`)
     .bind(
       eventId,

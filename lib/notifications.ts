@@ -370,14 +370,44 @@ export async function sendTaskNotification(
   const recipientIds = [
     ...new Set(event.recipients.map((item) => item.userId)),
   ];
-  const configuredMeow = await meowProvider.activeUsers(recipientIds);
+  const activeMeow = await meowProvider.activeUsers(recipientIds);
+  const configuredMeow = new Set(activeMeow);
+  if (outboxId) {
+    const previous = await database()
+      .prepare(`SELECT channel_id FROM notification_deliveries
+      WHERE id IN (SELECT value FROM json_each(?))`)
+      .bind(
+        JSON.stringify(
+          recipientIds.map((userId) => deliveryId(`meow:${userId}`)),
+        ),
+      )
+      .all<{ channel_id: string }>();
+    for (const row of previous.results)
+      configuredMeow.add(row.channel_id.slice('meow:'.length));
+  }
   const meowResults = await Promise.all(
-    [...configuredMeow].map(async (userId) => {
+    [...activeMeow].map(async (userId) => {
       const channel = `meow:${userId}`;
       if (await alreadySent(channel)) return true;
       const names = event.recipients
         .filter((r) => r.userId === userId)
         .map((r) => r.name);
+      const id = deliveryId(channel);
+      if (id) {
+        await database()
+          .prepare(`INSERT INTO notification_deliveries
+          (id, project_id, channel_id, task_id, event_kind, status, error, created_at)
+          VALUES (?, ?, ?, ?, ?, 'sending', NULL, ?) ON CONFLICT(id) DO NOTHING`)
+          .bind(
+            id,
+            event.projectId,
+            channel,
+            event.taskId,
+            event.kind,
+            Date.now(),
+          )
+          .run();
+      }
       const error = await meowProvider.send(
         userId,
         notificationText(event, names),
@@ -388,14 +418,9 @@ export async function sendTaskNotification(
           session_id: event.taskId,
         },
         'attention',
-        deliveryId(channel),
+        id,
       );
-      await recordDelivery(
-        { id: channel, kind: 'meow' },
-        event,
-        error,
-        deliveryId(channel),
-      );
+      await recordDelivery({ id: channel, kind: 'meow' }, event, error, id);
       return !error;
     }),
   );
@@ -476,9 +501,7 @@ export async function sendTaskNotification(
     results.every((result) => result.sent) &&
     [...weixinUsers].every(
       (userId) =>
-        deliveredByWeixin.has(userId) ||
-        fallbackRecipients.has(userId) ||
-        fallbackRecipients.has(null),
+        deliveredByWeixin.has(userId) || fallbackRecipients.has(userId),
     )
   );
 }
