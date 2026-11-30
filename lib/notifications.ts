@@ -226,19 +226,25 @@ function clip(value: string, max: number) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-export function notificationText(
+function notificationHeadline(
   event: TaskNotification,
   recipientNames: string[],
 ) {
   const who = recipientNames.join('、');
-  const headline =
-    event.kind === 'submission.stale'
-      ? `${event.taskRef} 交付已变化，请重新提交验收`
-      : event.kind === 'mention'
-        ? `${event.actorName} 在 ${event.taskRef} 提到了 ${who}`
-        : event.kind === 'turn.rejected'
-          ? `${event.taskRef} 验收被 ${event.actorName} 打回，轮到 ${who}`
-          : `${event.taskRef} 轮到 ${who}${event.reasonLabel ? `（${event.reasonLabel}）` : ''}`;
+  return event.kind === 'submission.stale'
+    ? `${event.taskRef} 交付已变化，请重新提交验收`
+    : event.kind === 'mention'
+      ? `${event.actorName} 在 ${event.taskRef} 提到了 ${who}`
+      : event.kind === 'turn.rejected'
+        ? `${event.taskRef} 验收被 ${event.actorName} 打回，轮到 ${who}`
+        : `${event.taskRef} 轮到 ${who}${event.reasonLabel ? `（${event.reasonLabel}）` : ''}`;
+}
+
+export function notificationText(
+  event: TaskNotification,
+  recipientNames: string[],
+) {
+  const headline = notificationHeadline(event, recipientNames);
   return [
     `[Kanby] ${headline}`,
     `任务：${clip(event.taskTitle, 120)}`,
@@ -248,6 +254,51 @@ export function notificationText(
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+function wechatSections(
+  headline: string,
+  fields: [label: string, value: string][],
+) {
+  return [
+    `[Kanby] ${headline}`,
+    ...fields
+      .filter(([, value]) => value)
+      .map(([label, value]) => `【${label}】 ${value}`),
+  ].join('\n');
+}
+
+function wechatPreview(value: string, limit: number) {
+  const characters = Array.from(value.replace(/\s+/gu, ' ').trim());
+  return characters.length <= limit
+    ? characters.join('')
+    : `${characters.slice(0, limit - 1).join('')}…`;
+}
+
+export function wechatNotificationText(
+  event: TaskNotification,
+  recipientNames: string[],
+) {
+  const summary = (event.note ?? '')
+    .replace(/\[([^\n\]]+)\]\(https?:\/\/[^\s)]+\)/giu, '$1')
+    .replace(/https?:\/\/[^\s<>"'、，。；！？）》）]+/giu, '');
+  return wechatSections(notificationHeadline(event, recipientNames), [
+    ['任务', wechatPreview(event.taskTitle, 96)],
+    [
+      '来自',
+      event.kind === 'mention' ? '' : wechatPreview(event.actorName, 48),
+    ],
+    ['摘要', wechatPreview(summary, 72)],
+    ['打开卡片', taskLink(event)],
+  ]);
+}
+
+export function wechatNotificationTestText() {
+  return wechatSections('微信通知测试', [
+    ['任务', '通知排版预览'],
+    ['摘要', '检查任务、摘要和链接是否清晰。'],
+    ['打开 Kanby', publicOrigin()],
+  ]);
 }
 
 async function feishuSignature(secret: string, timestamp: number) {
@@ -443,7 +494,7 @@ export async function sendTaskNotification(
         .map((recipient) => recipient.name);
       const error = await wechatProvider.send(
         userId,
-        notificationText(event, names),
+        wechatNotificationText(event, names),
       );
       if (!error) deliveredByWeixin.add(userId);
       await recordDelivery(
