@@ -4,6 +4,39 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'drag limits state changes to the moved card',
+    file: 'lib/db.ts',
+    from: 'activity?.movedTaskId ?? (items.length === 1 ? items[0].id : undefined)',
+    to: 'items[0]?.id',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'does not apply a stale neighboring status',
+  },
+  {
+    name: 'drag checks the client revision before applying a move',
+    file: 'lib/db.ts',
+    from: 'activity?.requireClientRevision &&',
+    to: 'false &&',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'rejects a direct cross-column drag',
+  },
+  {
+    name: 'Agent cannot rewrite the human verifier contract',
+    file: 'lib/db.ts',
+    from: "(current.verifier === 'human' || current.verifier === 'ci')",
+    to: "(current.verifier === 'ci')",
+    test: 'tests/task-submissions.test.ts',
+    testName: 'protects human criterion contracts',
+  },
+  {
+    name: 'legacy snapshot migration retains recorded proof',
+    file: 'drizzle/0033_canonical_delivery_snapshots.sql',
+    from: "'$.evidence', json(json_extract(snapshot, '$.evidence')),",
+    to: "'$.evidence', json('[]'),",
+    test: 'tests/task-submissions.test.ts',
+    testName: 'normalizes quoted arrays',
+  },
+
+  {
     name: 'CLI task context preserves unread messages',
     file: 'packages/cli/bin/kanby.js',
     from: "markRead: '0',\n      threadLimit: '10',",

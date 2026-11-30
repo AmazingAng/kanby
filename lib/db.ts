@@ -1048,6 +1048,25 @@ async function pendingCriterionReview(
     .first<{ acceptor_user_id: string }>();
 }
 
+function criterionMaintainerRequired() {
+  return new CriterionVerificationError(
+    403,
+    'requires_human_criterion_editor',
+    '人工或 CI 验收条件须由成员维护，CI 工作流须由项目负责人确认',
+  );
+}
+
+async function requireCriterionWorkflowOwner(
+  projectId: string,
+  actor: TaskActivityActor,
+) {
+  if (
+    (actor.source ?? 'user') !== 'user' ||
+    (await getProjectRole(projectId, actor.actorId)) !== 'owner'
+  )
+    throw criterionMaintainerRequired();
+}
+
 function criterionContractLocked() {
   return new CriterionVerificationError(
     409,
@@ -1068,6 +1087,8 @@ export async function createAcceptanceCriterion(
   const db = database();
   if (configuration && (await pendingCriterionReview(db, projectId, taskId)))
     throw criterionContractLocked();
+  if (configuration?.verifier === 'ci')
+    await requireCriterionWorkflowOwner(projectId, actor);
   const id = crypto.randomUUID();
   const now = Math.max(Date.now(), expectedTaskUpdatedAt + 1);
   const position = await db
@@ -1214,11 +1235,17 @@ export async function updateAcceptanceCriterion(
     nextBody !== current.body ||
     verifier !== current.verifier ||
     workflow !== current.workflow;
-  const pending =
-    verifier || current.verifier
-      ? await pendingCriterionReview(db, projectId, taskId)
-      : null;
+  const pending = await pendingCriterionReview(db, projectId, taskId);
   if (pending && contractChanged) throw criterionContractLocked();
+  if (contractChanged) {
+    if (
+      actor.source === 'agent' &&
+      (current.verifier === 'human' || current.verifier === 'ci')
+    )
+      throw criterionMaintainerRequired();
+    if (verifier === 'ci' || current.verifier === 'ci')
+      await requireCriterionWorkflowOwner(projectId, actor);
+  }
   const checking =
     input.completed !== undefined || input.evidence !== undefined;
   if (checking && verifier) {
@@ -1384,8 +1411,12 @@ export async function deleteAcceptanceCriterion(
     .bind(input.id, taskId, projectId)
     .first<Pick<TaskAcceptanceCriterionRow, 'body' | 'verifier'>>();
   if (!current) return null;
-  if (current.verifier && (await pendingCriterionReview(db, projectId, taskId)))
+  if (await pendingCriterionReview(db, projectId, taskId))
     throw criterionContractLocked();
+  if (current.verifier === 'human' && actor.source === 'agent')
+    throw criterionMaintainerRequired();
+  if (current.verifier === 'ci')
+    await requireCriterionWorkflowOwner(projectId, actor);
   const now = Math.max(
     Date.now(),
     input.expectedUpdatedAt + 1,
@@ -1684,13 +1715,13 @@ export async function updateTask(
   } = await import('@/lib/task-submissions');
   if (
     input.agentTokenId &&
-    existing.status !== 'shipped' &&
-    input.status === 'shipped'
+    input.status !== existing.status &&
+    (existing.status === 'shipped' || input.status === 'shipped')
   )
     throw new TaskSubmissionError(
       403,
       'requires_human_acceptance',
-      '只有人可以通过验收',
+      '只有人可以通过验收或重开已完成的卡片',
     );
   if (input.status === 'ideas' && existing.status === 'building') {
     const pending = await db
@@ -2357,107 +2388,129 @@ export async function reorderTasks(
   activity?: {
     movedTaskId?: string;
     actor: TaskActivityActor;
-    requireReviewRevision?: boolean;
+    requireClientRevision?: boolean;
   },
 ): Promise<void> {
   await ensureSchema();
   const db = database();
   const { finalizeTaskReview, prepareTaskReview, statusReviewGuard } =
     await import('@/lib/task-submissions');
-  const rows = await db
-    .prepare(`SELECT id, status, updated_at, ${pendingSubmissionSql} AS pending
-    FROM tasks WHERE project_id = ? AND archived_at IS NULL
-      AND id IN (SELECT value FROM json_each(?))`)
-    .bind(projectId, JSON.stringify(items.map(({ id }) => id)))
-    .all<{
-      id: string;
-      status: ColumnId;
-      updated_at: number;
-      pending: number;
-    }>();
-  const before = new Map(rows.results.map((row) => [row.id, row]));
-  const now = Math.max(
-    Date.now(),
-    ...rows.results.map((row) => row.updated_at + 1),
-  );
-  const commands = await Promise.all(
-    items.map(async (item) => {
-      const previous = before.get(item.id);
-      if (!previous) return null;
-      if (previous.pending && item.status === 'ideas')
-        throw submissionPendingError();
-      const review =
-        item.status === 'shipped' && previous.status !== 'shipped'
-          ? await prepareTaskReview(
-              db,
-              projectId,
-              item.id,
-              activity?.actor,
-              'approve',
-            )
-          : null;
-      if (
-        review &&
-        activity?.requireReviewRevision &&
-        item.updatedAt !== previous.updated_at
-      )
-        throw new TaskRevisionConflictError(previous.updated_at);
-      const guard = statusReviewGuard(item.status, review);
-      return { item, previous, review, guard };
-    }),
-  );
+  const movedId =
+    activity?.movedTaskId ?? (items.length === 1 ? items[0].id : undefined);
+  const moved = items.find((item) => item.id === movedId);
+  const previous = moved
+    ? await db
+        .prepare(`SELECT status, updated_at, ${pendingSubmissionSql} AS pending
+        FROM tasks WHERE id = ? AND project_id = ? AND archived_at IS NULL`)
+        .bind(moved.id, projectId)
+        .first<{ status: ColumnId; updated_at: number; pending: number }>()
+    : null;
+
+  if (activity?.movedTaskId && (!moved || !previous))
+    throw new TaskRevisionConflictError(previous?.updated_at ?? Date.now());
   const statements: D1PreparedStatement[] = [];
-  const statusWrites: number[] = [];
-  for (const command of commands) {
-    if (!command) continue;
-    const { item, previous, review, guard } = command;
-    if (item.status !== previous.status) statusWrites.push(statements.length);
+  let transition:
+    | { id: string; revision: number; eventId: string | null }
+    | undefined;
+  if (moved && previous && moved.status !== previous.status) {
+    if (
+      activity?.requireClientRevision &&
+      moved.updatedAt !== previous.updated_at
+    )
+      throw new TaskRevisionConflictError(previous.updated_at);
+    if (previous.pending && moved.status === 'ideas')
+      throw submissionPendingError();
+    const review =
+      moved.status === 'shipped'
+        ? await prepareTaskReview(
+            db,
+            projectId,
+            moved.id,
+            activity?.actor,
+            'approve',
+          )
+        : null;
+    const guard = statusReviewGuard(moved.status, review);
+    const revision = Math.max(Date.now(), previous.updated_at + 1);
+    const eventId =
+      activity?.movedTaskId === moved.id ? crypto.randomUUID() : null;
+    transition = { id: moved.id, revision, eventId };
     statements.push(
       db
         .prepare(`UPDATE tasks SET status = ?, position = ?, updated_at = ?
       WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ? AND ${guard.sql}`)
         .bind(
-          item.status,
-          item.position,
-          now,
-          item.id,
+          moved.status,
+          moved.position,
+          revision,
+          moved.id,
           projectId,
           previous.updated_at,
           ...guard.values,
         ),
     );
-    if (review) statements.push(...finalizeTaskReview(db, review, now));
-    if (
-      activity &&
-      activity.movedTaskId === item.id &&
-      previous.status !== item.status
-    ) {
+    if (eventId && activity) {
       const { prepareTaskActivityStatement } =
         await import('@/lib/task-activity');
       statements.push(
         prepareTaskActivityStatement(
           db,
           {
+            id: eventId,
             projectId,
-            taskId: item.id,
+            taskId: moved.id,
             source: 'user',
             kind: 'task.moved',
             ...activity.actor,
             summary: `${activity.actor.actorName} 移动了任务`,
-            metadata: { from: previous.status, to: item.status },
-            createdAt: now,
+            metadata: { from: previous.status, to: moved.status },
+            createdAt: revision,
           },
-          { onlyIfTaskUpdatedAt: now },
+          { onlyIfPreviousStatementChanged: true },
         ),
       );
     }
+    if (review) statements.push(...finalizeTaskReview(db, review, revision));
+  }
+
+  // Neighboring cards keep their server-side column and revision. Stale rows are skipped.
+  const neighbors = items.filter((item) => item.id !== transition?.id);
+  if (neighbors.length) {
+    statements.push(
+      db
+        .prepare(`WITH ordering AS (
+      SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.status') AS status,
+        json_extract(value, '$.position') AS position, json_extract(value, '$.updatedAt') AS revision
+      FROM json_each(?)
+    )
+    UPDATE tasks SET position = ordering.position
+    FROM ordering
+    WHERE tasks.id = ordering.id AND tasks.project_id = ? AND tasks.archived_at IS NULL
+      AND tasks.status = ordering.status AND (ordering.revision IS NULL OR tasks.updated_at = ordering.revision)
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM task_events WHERE id = ?))`)
+        .bind(
+          JSON.stringify(neighbors),
+          projectId,
+          transition?.eventId ?? null,
+          transition?.eventId ?? null,
+        ),
+    );
   }
   statements.push(
     db
-      .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
-      .bind(now, projectId),
+      .prepare(
+        'UPDATE projects SET updated_at = MAX(updated_at, ?) WHERE id = ?',
+      )
+      .bind(transition?.revision ?? Date.now(), projectId),
   );
   const results = await db.batch(statements);
-  if (statusWrites.some((index) => !results[index]?.meta.changes))
-    throw new TaskRevisionConflictError(now);
+  if (transition && !results[0]?.meta.changes) {
+    const current = await db
+      .prepare('SELECT updated_at FROM tasks WHERE id = ? AND project_id = ?')
+      .bind(transition.id, projectId)
+      .first<{ updated_at: number }>();
+    throw new TaskRevisionConflictError(
+      current?.updated_at ?? transition.revision,
+    );
+  }
 }

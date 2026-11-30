@@ -4306,7 +4306,10 @@ export function KanbanApp({
                               defaultValue={item.body}
                               disabled={
                                 acceptanceSaving === item.id ||
-                                Boolean(item.verifier && editedTask.submission)
+                                Boolean(editedTask.submission) ||
+                                (item.verifier === 'ci' &&
+                                  !isDemo &&
+                                  activeProject?.role !== 'owner')
                               }
                               maxLength={240}
                               onBlur={(event) => {
@@ -4340,7 +4343,10 @@ export function KanbanApp({
                               size="icon-sm"
                               disabled={
                                 Boolean(acceptanceSaving) ||
-                                Boolean(item.verifier && editedTask.submission)
+                                Boolean(editedTask.submission) ||
+                                (item.verifier === 'ci' &&
+                                  !isDemo &&
+                                  activeProject?.role !== 'owner')
                               }
                               onClick={() => void removeAcceptanceItem(item)}
                               className="shrink-0 rounded-full text-ink-faint opacity-60 hover:text-[#9d3026] group-hover:opacity-100"
@@ -4415,7 +4421,15 @@ export function KanbanApp({
                         }
                       >
                         {criterionVerifiers.map((value) => (
-                          <option key={value} value={value}>
+                          <option
+                            key={value}
+                            value={value}
+                            disabled={
+                              value === 'ci' &&
+                              !isDemo &&
+                              activeProject?.role !== 'owner'
+                            }
+                          >
                             {criterionVerifierLabels[value]}
                           </option>
                         ))}

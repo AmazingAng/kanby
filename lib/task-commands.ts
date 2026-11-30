@@ -208,7 +208,7 @@ export async function runTaskCommand(
       return reorderTasks(projectId, input.items, {
         movedTaskId: input.movedTaskId,
         actor: activityActor,
-        requireReviewRevision: true,
+        requireClientRevision: true,
       });
     case 'approve': {
       const task = await getTaskById(projectId, input.taskId);

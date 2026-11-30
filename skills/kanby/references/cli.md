@@ -85,7 +85,7 @@ kanby task progress <ref> "Verified deadline persistence and rejection of invali
 kanby task checklist check <ref> <first-verified-item-id> --json
 kanby task checklist check <ref> <second-verified-item-id> --json
 kanby task checklist <ref> --json
-# Only the user runs this after accepting the full deliverable:
+# The Agent submits the verified delivery. The reviewer accepts it in Kanby.
 kanby task submit <ref> --evidence "Deadline creation verified; all acceptance criteria passed" --json
 ```
 

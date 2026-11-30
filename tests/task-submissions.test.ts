@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -105,6 +106,184 @@ describe('agent submission and human acceptance', () => {
       updated_at: number;
     };
   }
+
+  async function approve() {
+    return human('reviewer', {
+      action: 'approve',
+      updatedAt: task().updated_at,
+    });
+  }
+
+  it('does not apply a stale neighboring status while moving a different card', async () => {
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    const stale = task();
+    const other = seedTask(db, { id: 'other-dragged' });
+    expect((await approve()).status).toBe(200);
+    expect(
+      (
+        await human('peer', {
+          movedTaskId: other.id,
+          items: [
+            {
+              id,
+              status: 'building',
+              position: 1,
+              updatedAt: stale.updated_at,
+            },
+            { ...other, status: 'building', position: 0 },
+          ],
+        })
+      ).status,
+    ).toBe(200);
+    expect(task().status).toBe('shipped');
+    expect((await getTask(projectId, other.id))?.status).toBe('building');
+  });
+
+  it('rejects a direct cross-column drag using a stale revision', async () => {
+    const stale = task().updated_at;
+    expect((await agent('update', { title: 'Recently edited' })).status).toBe(
+      200,
+    );
+    const response = await human('peer', {
+      movedTaskId: id,
+      items: [{ id, status: 'building', position: 0, updatedAt: stale }],
+    });
+    expect(response.status).toBe(409);
+    expect(task().status).toBe('ideas');
+  });
+
+  it('skips the reorder and its activity when the dragged card changes before the write', async () => {
+    const moving = seedTask(db, { id: 'card-drag-race' });
+    const originalBatch = db.batch.bind(db);
+    const race = vi.spyOn(db, 'batch').mockImplementationOnce((statements) => {
+      db.sqlite
+        .prepare('UPDATE tasks SET updated_at = updated_at + 1 WHERE id = ?')
+        .run(moving.id);
+      return originalBatch(statements);
+    });
+    const result = await human('peer', {
+      movedTaskId: moving.id,
+      items: [
+        { ...moving, status: 'building', position: 0 },
+        { id, status: 'ideas', position: 12, updatedAt: task().updated_at },
+      ],
+    });
+    expect(race).toHaveBeenCalledOnce();
+    expect(result.status).toBe(409);
+    expect((await getTask(projectId, moving.id))?.status).toBe('ideas');
+    expect((await getTask(projectId, id))?.position).toBe(0);
+    expect(
+      db.sqlite
+        .prepare("SELECT id FROM task_events WHERE kind='task.moved'")
+        .all(),
+    ).toEqual([]);
+  });
+
+  it('protects human criterion contracts before submission', async () => {
+    expect(
+      (
+        await agent('checklist.add', {
+          body: 'Human review',
+          verifier: 'human',
+        })
+      ).status,
+    ).toBe(200);
+    const [criterion] = (await getTask(projectId, id))!.acceptanceCriteria;
+    expect(
+      (
+        await agent('checklist.edit', {
+          criterionId: criterion.id,
+          body: 'Bypass',
+          verifier: 'agent',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await agent('checklist.remove', { criterionId: criterion.id })).status,
+    ).toBe(403);
+    expect(
+      (
+        await agent('checklist.add', {
+          body: 'Unapproved workflow',
+          verifier: 'ci',
+          workflow: '42',
+        })
+      ).status,
+    ).toBe(403);
+    expect((await getTask(projectId, id))?.acceptanceCriteria).toMatchObject([
+      { body: 'Human review', verifier: 'human', completed: false },
+    ]);
+  });
+
+  it('freezes untyped legacy criteria while a submission is pending', async () => {
+    expect(
+      (await agent('checklist.add', { body: 'Legacy criterion' })).status,
+    ).toBe(200);
+    const [criterion] = (await getTask(projectId, id))!.acceptanceCriteria;
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    expect(
+      (await agent('checklist.remove', { criterionId: criterion.id })).status,
+    ).toBe(409);
+    expect((await approve()).status).toBe(409);
+  });
+
+  it('allows Agent notes on an accepted card but prevents an Agent reopening it', async () => {
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    expect((await approve()).status).toBe(200);
+    expect((await agent('update', { note: 'Follow-up context' })).status).toBe(
+      200,
+    );
+    expect((await agent('update', { status: 'building' })).status).toBe(403);
+    expect(task().status).toBe('shipped');
+  });
+
+  it('requires a new submission after return and intentional human reopening', async () => {
+    const submit = () => agent('submit', { to: '@bob', evidence: [evidence] });
+    const drag = (status: string) =>
+      human('peer', {
+        movedTaskId: id,
+        items: [{ id, status, position: 0, updatedAt: task().updated_at }],
+      });
+    expect((await submit()).status).toBe(200);
+    expect(
+      (
+        await human('reviewer', {
+          action: 'request_changes',
+          reason: 'Recheck',
+          updatedAt: task().updated_at,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await drag('shipped')).status).toBe(409);
+    expect((await submit()).status).toBe(200);
+    expect((await approve()).status).toBe(200);
+    expect((await drag('building')).status).toBe(200);
+    expect((await drag('shipped')).status).toBe(409);
+    expect((await submit()).status).toBe(200);
+    expect((await approve()).status).toBe(200);
+  });
+
+  it('keeps owner on the legacy acceptance handoff scoped to the token member', async () => {
+    db.sqlite
+      .prepare("UPDATE tasks SET owner_id = 'reviewer' WHERE id = ?")
+      .run(id);
+    expect(
+      (
+        await agent('handoff', {
+          to: 'owner',
+          reason: 'awaiting_acceptance',
+          evidence: [evidence],
+        })
+      ).status,
+    ).toBe(200);
+    expect(task().turn_user_id).toBe('user-1');
+  });
 
   it('binds typed verifier checks to the right actor and lets a reviewer pass items separately', async () => {
     const add = async (body: string, verifier: string) => {
@@ -539,6 +718,64 @@ describe('agent submission and human acceptance', () => {
     ]);
   });
 
+  it('normalizes quoted arrays without replacing historical evidence or refreshing a stale snapshot', async () => {
+    db.close();
+    db = new TestD1Database();
+    applyMigrations(db, 32);
+    configureEnvironment(db);
+    seedProject(db);
+    seedTask(db);
+    const original = {
+      pullRequests: [],
+      attachments: [],
+      evidence: ['Original delivery'],
+      checks: [['check-id', 1, 'Original proof', null]],
+    };
+    const quoted = Object.fromEntries(
+      Object.entries(original).map(([field, value]) => [
+        field,
+        JSON.stringify(value),
+      ]),
+    );
+    db.sqlite
+      .prepare(`INSERT INTO task_submissions
+      (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, submitted_at)
+      VALUES (?, ?, 'old-snapshot', 'user-1', 'user-1', 'pending', ?, 1)`)
+      .run(id, projectId, JSON.stringify(quoted));
+    db.sqlite
+      .prepare(
+        "UPDATE tasks SET status='building', turn_reason='awaiting_acceptance' WHERE id=?",
+      )
+      .run(id);
+    db.sqlite
+      .prepare(
+        "INSERT INTO task_delivery_evidence (task_id, value) VALUES (?, 'More recent evidence')",
+      )
+      .run(id);
+
+    db.exec(
+      readFileSync('drizzle/0033_canonical_delivery_snapshots.sql', 'utf8'),
+    );
+
+    const migrated = db.sqlite
+      .prepare('SELECT snapshot FROM task_submissions WHERE task_id=?')
+      .get(id) as { snapshot: string };
+    expect(JSON.parse(migrated.snapshot)).toEqual(original);
+    expect((await getTask(projectId, id))?.submission).toMatchObject({
+      id: 'old-snapshot',
+      state: 'stale',
+      evidence: ['Original delivery'],
+    });
+    const fresh = db.sqlite
+      .prepare('SELECT snapshot FROM task_delivery_inputs WHERE task_id=?')
+      .get(id) as { snapshot: string };
+    expect(JSON.parse(fresh.snapshot)).toEqual({
+      pullRequests: [],
+      attachments: [],
+      evidence: ['More recent evidence'],
+    });
+  });
+
   it('backfills only active historical acceptance and keeps its original wait', async () => {
     db.close();
     db = new TestD1Database();
@@ -567,6 +804,7 @@ describe('agent submission and human acceptance', () => {
       '0030_task_archive_reason.sql',
       '0031_acceptance_verifiers.sql',
       '0032_task_event_outbox.sql',
+      '0033_canonical_delivery_snapshots.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),
