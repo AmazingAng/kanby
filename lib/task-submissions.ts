@@ -151,7 +151,10 @@ export const submissionColumn = `CASE WHEN t.turn_reason = 'awaiting_acceptance'
       ORDER BY value
     ))), 'submittedAt', s.submitted_at)
   FROM task_submissions s WHERE s.task_id = t.id AND s.status = 'pending'
-) END AS submission_json`;
+) END AS submission_json,
+  (t.status = 'shipped' AND EXISTS (
+    SELECT 1 FROM task_submissions history WHERE history.task_id = t.id
+  )) AS reopen_requires_submission`;
 
 const eventExistsSql = 'EXISTS (SELECT 1 FROM task_events WHERE id = ?)';
 

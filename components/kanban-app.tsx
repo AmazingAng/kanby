@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import Image from 'next/image';
 import Link from 'next/link';
 import { zhCN } from 'date-fns/locale/zh-CN';
@@ -122,12 +123,16 @@ import {
   type TurnQueueEntry,
 } from '@/components/turn-panel';
 import { cn } from '@/lib/utils';
+import { ReorderQueue } from '@/lib/task-reorder';
 import {
+  mergeLiveFields,
   mergePolledTasks,
-  mergeReviewPoll,
+  rebaseDraft,
   reconcileReviewedDraft,
-  reviewActionRevision,
+  resolveConflict,
   shouldCloseTaskEditor,
+  syncOpenCard,
+  type DraftField,
 } from '@/lib/task-sync';
 import {
   activityLabel,
@@ -193,6 +198,7 @@ type Task = {
   githubLinks?: TaskGitHubLink[];
   turn?: ClientTurn;
   submission?: TaskSubmission;
+  reopenRequiresSubmission?: boolean;
   agentPresence?: TaskAgentPresence[];
   agentState?: {
     agentName: string;
@@ -299,6 +305,10 @@ function nextDemoRevision(...revisions: number[]) {
   return Math.max(Date.now(), ...revisions.map((revision) => revision + 1));
 }
 
+function taskOpenSuppressionEnd() {
+  return Date.now() + 200;
+}
+
 function taskOpenIsSuppressed(suppressUntil: number) {
   return Date.now() < suppressUntil;
 }
@@ -375,6 +385,43 @@ type TaskDraft = {
   status: ColumnId;
   updatedAt: number;
 };
+
+const draftFieldLabels: Record<DraftField, string> = {
+  title: '标题',
+  note: '描述',
+  tag: '标签',
+  ownerIds: '负责人',
+  due: '截止日',
+  status: '状态',
+};
+
+function draftFieldNames(fields: DraftField[]) {
+  return fields.map((field) => draftFieldLabels[field]).join('、');
+}
+
+function remoteFieldText(task: Task, field: DraftField) {
+  if (field === 'ownerIds')
+    return taskOwners(task)
+      .map((owner) => owner.name)
+      .join('、');
+  if (field === 'status')
+    return columns.find((column) => column.id === task.status)?.title;
+  return task[field];
+}
+
+// Every Web control that reopens a delivered card asks first, since only a new
+// submission can complete it again. A card just approved by a drag still
+// carries its submission until the next poll.
+function confirmReopen(task: Task | null | undefined, status: ColumnId) {
+  return (
+    task?.status !== 'shipped' ||
+    status === 'shipped' ||
+    !(task.reopenRequiresSubmission || task.submission) ||
+    window.confirm(
+      `重新打开“${task.title}”？之后需要重新提交交付并验收，才能再次完成。`,
+    )
+  );
+}
 
 type DropIndicator = {
   status: ColumnId;
@@ -1254,7 +1301,15 @@ export function KanbanApp({
   const mutationInFlight = useRef(false);
   const taskSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const queuedTaskSaves = useRef(new Map<string, Promise<boolean>>());
+  const reorderQueue = useRef(new ReorderQueue());
+  const reviewInFlight = useRef(false);
   const lastSavedTask = useRef('');
+  const draftBase = useRef<TaskDraft | null>(null);
+  const [draftConflict, setDraftConflict] = useState<{
+    remote: Task;
+    fields: DraftField[];
+  } | null>(null);
+  const [unseenChanges, setUnseenChanges] = useState<DraftField[]>([]);
   const latestTaskRevision = useRef(new Map<string, number>());
   const taskDraftRef = useRef<TaskDraft | null>(null);
   const taskEditSessionId = useRef('');
@@ -1423,6 +1478,90 @@ export function KanbanApp({
     return () => window.removeEventListener('popstate', selectFromLocation);
   }, [isDemo, projects]);
 
+  // Moves the open card to another revision. The card, saved baseline, write
+  // revision and draft change together, so a revision never covers unseen text.
+  function adoptRemoteTask(
+    remote: Task,
+    resolveDraft: (current: TaskDraft, remoteDraft: TaskDraft) => TaskDraft,
+  ) {
+    const remoteDraft = taskDraftFromTask(remote);
+    draftBase.current = remoteDraft;
+    lastSavedTask.current = taskDraftFingerprint(remoteDraft);
+    latestTaskRevision.current.set(remote.id, remote.updatedAt);
+    setLastSavedFingerprint(lastSavedTask.current);
+    setTasks((current) =>
+      current.map((task) => (task.id === remote.id ? remote : task)),
+    );
+    setTaskDraft((current) =>
+      current?.id === remote.id ? resolveDraft(current, remoteDraft) : current,
+    );
+    setDraftConflict(null);
+  }
+
+  // Submitting a card changes its status, so status alone needs no second look.
+  function noteUnseenChanges(fields: DraftField[]) {
+    setUnseenChanges((current) => [
+      ...new Set([...current, ...fields.filter((field) => field !== 'status')]),
+    ]);
+  }
+
+  function resolveDraftConflict(keep: 'mine' | 'remote') {
+    const base = draftBase.current;
+    if (!draftConflict || !taskDraft || !base) return;
+    const { remote, fields } = draftConflict;
+    const remoteDraft = taskDraftFromTask(remote);
+    const resolved = resolveConflict({
+      base,
+      current: taskDraft,
+      remote: remoteDraft,
+      shown: fields,
+      keep,
+    });
+    if (!resolved) {
+      setDraftConflict({
+        remote,
+        fields: rebaseDraft(base, taskDraft, remoteDraft).conflicts,
+      });
+      return;
+    }
+    adoptRemoteTask(remote, () => resolved.draft);
+    noteUnseenChanges(resolved.updated);
+  }
+
+  const applyPolledTasks = useEffectEvent((incoming: Task[]) => {
+    const editing = taskDraftRef.current;
+    const base = draftBase.current;
+    setTasks((current) =>
+      mergePolledTasks(current, incoming, editing?.id ?? null, mergeLiveFields),
+    );
+    for (const task of incoming) {
+      if (task.id !== editing?.id)
+        latestTaskRevision.current.set(task.id, task.updatedAt);
+    }
+    const remote = incoming.find((task) => task.id === editing?.id);
+    if (!editing || !remote || base?.id !== editing.id) return;
+    const result = syncOpenCard({
+      base,
+      current: editing,
+      remote: taskDraftFromTask(remote),
+      revision: latestTaskRevision.current.get(editing.id) ?? editing.updatedAt,
+    });
+    if (result.kind === 'conflict') {
+      setDraftConflict({ remote, fields: result.conflicts });
+    } else if (result.kind === 'rebased') {
+      // Commit now so a click or autosave cannot pair the old draft with the
+      // new revision.
+      flushSync(() => {
+        adoptRemoteTask(
+          remote,
+          (current, remoteDraft) =>
+            rebaseDraft(base, current, remoteDraft).draft,
+        );
+        noteUnseenChanges(result.updated);
+      });
+    }
+  });
+
   useEffect(() => {
     if (isDemo || !auth?.user || !activeProjectId) return;
     const projectId = activeProjectId;
@@ -1494,22 +1633,12 @@ export function KanbanApp({
         if (
           !dragging.current &&
           !mutationInFlight.current &&
+          !reviewInFlight.current &&
+          pendingTaskSaves.current === 0 &&
+          reorderQueue.current.pending === 0 &&
           !attachmentMutation.current
-        ) {
-          const editingTaskId = taskDraftRef.current?.id ?? null;
-          setTasks((current) =>
-            mergePolledTasks(
-              current,
-              taskPayload.tasks,
-              editingTaskId,
-              mergeReviewPoll,
-            ),
-          );
-          for (const task of taskPayload.tasks) {
-            if (task.id !== editingTaskId)
-              latestTaskRevision.current.set(task.id, task.updatedAt);
-          }
-        }
+        )
+          applyPolledTasks(taskPayload.tasks);
         if (!mutationInFlight.current) {
           setMembers(memberPayload.members);
           const memberCount = memberPayload.members.filter(
@@ -1659,7 +1788,7 @@ export function KanbanApp({
 
   function handleDragCancel(_event: DragCancelEvent) {
     dragging.current = false;
-    suppressTaskOpenUntil.current = Date.now() + 200;
+    suppressTaskOpenUntil.current = taskOpenSuppressionEnd();
     if (dragStartTasks.current) setTasks(dragStartTasks.current);
     dragStartTasks.current = null;
     dragProjectedTasks.current = null;
@@ -1674,7 +1803,7 @@ export function KanbanApp({
     dragStartTasks.current = null;
     dragProjectedTasks.current = null;
     dragging.current = false;
-    suppressTaskOpenUntil.current = Date.now() + 200;
+    suppressTaskOpenUntil.current = taskOpenSuppressionEnd();
     setDropIndicator(null);
     setActiveId(null);
     if (!over) {
@@ -1693,40 +1822,78 @@ export function KanbanApp({
       overId,
       insertAfter,
     );
+    const before = snapshot.find((task) => task.id === active.id);
+    const after = nextTasks.find((task) => task.id === active.id);
+    const confirmed = !after || confirmReopen(before, after.status);
+    // The dialog can outlast the suppression, and the drag's click comes after it.
+    suppressTaskOpenUntil.current = taskOpenSuppressionEnd();
+    if (!confirmed) {
+      setTasks(snapshot);
+      return;
+    }
     setTasks(nextTasks);
-    if (!isDemo && auth?.user && activeProjectId) {
-      mutationInFlight.current = true;
-      void fetch('/api/tasks', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId: activeProjectId,
-          movedTaskId: String(active.id),
-          items: nextTasks.map(({ id, status, position, updatedAt }) => ({
-            id,
-            status,
-            position,
-            updatedAt,
-          })),
-        }),
-      })
-        .then(async (response) => {
-          if (response.ok) return;
+    if (!isDemo && auth?.user && activeProjectId)
+      void saveTaskOrder(
+        activeProjectId,
+        String(active.id),
+        nextTasks,
+        snapshot,
+      );
+  }
+
+  async function saveTaskOrder(
+    projectId: string,
+    movedTaskId: string,
+    nextTasks: Task[],
+    snapshot: Task[],
+  ) {
+    const queue = reorderQueue.current;
+    try {
+      const saved = await queue.enqueue(
+        nextTasks.map(({ id, status, position, updatedAt }) => ({
+          id,
+          status,
+          position,
+          updatedAt,
+        })),
+        async (items) => {
+          const response = await fetch('/api/tasks', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ projectId, movedTaskId, items }),
+          });
           const result = (await response.json().catch(() => null)) as {
             error?: string;
+            moved?: { id: string; updatedAt: number } | null;
           } | null;
-          setTasks(snapshot);
-          setSyncError(result?.error ?? '排序保存失败，请刷新后重试。');
-        })
-        .catch(() => {
-          setTasks(snapshot);
-          setSyncError('排序保存失败，请刷新后重试。');
-        })
-        .finally(() => {
-          mutationInFlight.current = false;
-        });
+          if (!response.ok) throw new Error(result?.error);
+          return result?.moved ?? null;
+        },
+      );
+      // An open card advances only through applyPolledTasks.
+      if (!saved || taskDraftRef.current?.id === movedTaskId) return;
+      const known = latestTaskRevision.current.get(movedTaskId);
+      if (known !== undefined)
+        latestTaskRevision.current.set(
+          movedTaskId,
+          queue.latestRevision({ id: movedTaskId, updatedAt: known }),
+        );
+      setTasks((current) =>
+        current.map((task) =>
+          task.id === movedTaskId
+            ? { ...task, updatedAt: queue.latestRevision(task) }
+            : task,
+        ),
+      );
+    } catch (error) {
+      setTasks((current) => queue.restoreOrder(current, snapshot));
+      setSyncError(
+        (error instanceof Error && error.message) ||
+          '排序保存失败，请刷新后重试。',
+      );
     }
   }
+
   async function addTask(event: React.SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!newTitle.trim() || !composer) return;
@@ -1878,6 +2045,9 @@ export function KanbanApp({
     const draft = taskDraftFromTask(task);
     setReviewReason('');
     setReviewReturning(false);
+    draftBase.current = draft;
+    setDraftConflict(null);
+    setUnseenChanges([]);
     lastSavedTask.current = taskDraftFingerprint(draft);
     setLastSavedFingerprint(lastSavedTask.current);
     latestTaskRevision.current.set(task.id, task.updatedAt);
@@ -2302,6 +2472,7 @@ export function KanbanApp({
   async function toggleSubtaskStatus(task: Task) {
     if (subtaskStatusSaving) return;
     const status: ColumnId = task.status === 'shipped' ? 'ideas' : 'shipped';
+    if (!confirmReopen(task, status)) return;
     setSubtaskStatusSaving(task.id);
     mutationInFlight.current = true;
     try {
@@ -2374,6 +2545,7 @@ export function KanbanApp({
     )
       return;
     setReviewSaving(true);
+    reviewInFlight.current = true;
     try {
       if (!(await queueTaskSave(taskDraft, true))) return;
       await taskSaveQueue.current;
@@ -2386,10 +2558,8 @@ export function KanbanApp({
           projectId: activeProjectId,
           id: taskDraft.id,
           submissionId: editedTask.submission.id,
-          updatedAt: reviewActionRevision(
-            editedTask.updatedAt,
-            latestTaskRevision.current.get(taskDraft.id),
-          ),
+          updatedAt:
+            latestTaskRevision.current.get(taskDraft.id) ?? taskDraft.updatedAt,
           reason: reviewReason.trim(),
         }),
       });
@@ -2407,6 +2577,7 @@ export function KanbanApp({
       const savedDraft = taskDraftFromTask(reviewed);
       if (taskDraftRef.current?.id === reviewed.id) {
         const fingerprint = taskDraftFingerprint(savedDraft);
+        draftBase.current = savedDraft;
         lastSavedTask.current = fingerprint;
         setLastSavedFingerprint(fingerprint);
         setTaskDraft((current) =>
@@ -2426,6 +2597,7 @@ export function KanbanApp({
       );
     } finally {
       setReviewSaving(false);
+      reviewInFlight.current = false;
       mutationInFlight.current = false;
     }
   }
@@ -2891,6 +3063,11 @@ export function KanbanApp({
     }
     const fingerprint = taskDraftFingerprint(draft);
     if (fingerprint === lastSavedTask.current) return Promise.resolve(true);
+    if (draftConflict?.remote.id === draft.id) {
+      if (reportInvalid)
+        setSyncError('这张卡片有冲突，请先选择保留哪一份内容。');
+      return Promise.resolve(false);
+    }
     const saveKey = `${draft.id}:${fingerprint}`;
     const queued = queuedTaskSaves.current.get(saveKey);
     if (queued) return queued;
@@ -2952,6 +3129,8 @@ export function KanbanApp({
           throw new Error(response.status === 409 ? 'conflict' : 'update');
         const payload = (await response.json()) as { task: Task };
         latestTaskRevision.current.set(payload.task.id, payload.task.updatedAt);
+        if (draftBase.current?.id === payload.task.id)
+          draftBase.current = taskDraftFromTask(payload.task);
         setTasks((current) =>
           current.map((task) => {
             if (task.id === payload.task.id) return payload.task;
@@ -3958,6 +4137,47 @@ export function KanbanApp({
                 <X />
               </Button>
             </div>
+            {draftConflict?.remote.id === taskDraft.id && (
+              <div
+                role="alert"
+                className="mb-4 max-h-[40dvh] shrink-0 space-y-3 overflow-y-auto rounded-2xl border border-[#9d3026]/30 bg-canvas p-3.5"
+              >
+                <p className="text-sm font-semibold">
+                  你和其他人同时修改了
+                  {draftFieldNames(draftConflict.fields)}
+                </p>
+                <dl className="space-y-2 text-xs">
+                  {draftConflict.fields.map((field) => (
+                    <div key={field}>
+                      <dt className="text-ink-faint">
+                        最新的{draftFieldLabels[field]}
+                      </dt>
+                      <dd className="whitespace-pre-wrap break-words">
+                        {remoteFieldText(draftConflict.remote, field) ||
+                          '（空）'}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => resolveDraftConflict('remote')}
+                  >
+                    使用最新内容
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => resolveDraftConflict('mine')}
+                  >
+                    保留我的修改
+                  </Button>
+                </div>
+              </div>
+            )}
             <div className="-mx-1 grid min-h-0 flex-1 gap-5 overflow-y-auto px-1 pb-1 lg:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] lg:items-start lg:gap-6">
               <div className="space-y-5">
                 <div className="space-y-2">
@@ -4036,14 +4256,18 @@ export function KanbanApp({
                     <Label htmlFor="task-status">状态</Label>
                     <Select
                       value={taskDraft.status}
-                      onValueChange={(value) =>
-                        value &&
+                      onValueChange={(value) => {
+                        if (
+                          !value ||
+                          !confirmReopen(editedTask, value as ColumnId)
+                        )
+                          return;
                         setTaskDraft((current) =>
                           current
                             ? { ...current, status: value as ColumnId }
                             : current,
-                        )
-                      }
+                        );
+                      }}
                     >
                       <SelectTrigger
                         id="task-status"
@@ -4947,6 +5171,23 @@ export function KanbanApp({
                           ))}
                         </ul>
                       )}
+                      {unseenChanges.length > 0 && (
+                        <output className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink/10 bg-card p-2.5 text-xs">
+                          <span>
+                            打开后有更新：{draftFieldNames(unseenChanges)}
+                            。请查看后再验收。
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={reviewSaving}
+                            onClick={() => setUnseenChanges([])}
+                          >
+                            已查看
+                          </Button>
+                        </output>
+                      )}
                       {(auth?.user?.id === editedTask.submission.acceptorId ||
                         activeProject?.role === 'owner') &&
                         (reviewReturning ? (
@@ -4993,6 +5234,8 @@ export function KanbanApp({
                               size="sm"
                               disabled={
                                 reviewSaving ||
+                                unseenChanges.length > 0 ||
+                                draftConflict !== null ||
                                 editedTask.submission.state === 'stale' ||
                                 editedTask.acceptanceCriteria?.some(
                                   (item) => !item.completed,

@@ -53,7 +53,7 @@ async function authorizeTaskCommandActor(
 type CommandResults = {
   create: Awaited<ReturnType<typeof createTask>>;
   update: Awaited<ReturnType<typeof updateTask>>;
-  reorder: void;
+  reorder: Awaited<ReturnType<typeof reorderTasks>>;
   archive: Awaited<ReturnType<typeof setTaskArchived>>;
   restore: Awaited<ReturnType<typeof setTaskArchived>>;
   approve: Awaited<ReturnType<typeof updateTask>>;

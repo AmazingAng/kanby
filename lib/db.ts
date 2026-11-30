@@ -68,6 +68,7 @@ export type TaskRecord = {
   agentPresence?: TaskAgentPresence[];
   turn?: TaskTurn;
   submission?: TaskSubmission;
+  reopenRequiresSubmission?: boolean;
 };
 
 export type TaskAcceptanceCriterionRecord = {
@@ -130,6 +131,7 @@ export type ProjectMemberRecord = {
 
 type TaskRow = Partial<TurnRow> & {
   submission_json?: string | null;
+  reopen_requires_submission?: number;
   id: string;
   task_number: number | null;
   title: string;
@@ -319,6 +321,9 @@ function mapTask(
     agentState,
     ...(row.submission_json
       ? { submission: JSON.parse(row.submission_json) as TaskSubmission }
+      : {}),
+    ...(row.reopen_requires_submission
+      ? { reopenRequiresSubmission: true }
       : {}),
     turn: mapTurn({
       turn_kind: row.turn_kind ?? null,
@@ -2392,7 +2397,7 @@ export async function reorderTasks(
     actor: TaskActivityActor;
     requireClientRevision?: boolean;
   },
-): Promise<void> {
+): Promise<{ id: string; updatedAt: number } | null> {
   await ensureSchema();
   const db = database();
   const { finalizeTaskReview, prepareTaskReview, statusReviewGuard } =
@@ -2515,4 +2520,7 @@ export async function reorderTasks(
       current?.updated_at ?? transition.revision,
     );
   }
+  return transition
+    ? { id: transition.id, updatedAt: transition.revision }
+    : null;
 }
