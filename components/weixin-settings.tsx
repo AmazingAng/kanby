@@ -126,24 +126,32 @@ export function WeixinSettings() {
     }
   }
 
-  async function run(action: 'sync' | 'test') {
+  async function run(action: 'sync' | 'test' | 'resync') {
     setBusy(true);
     setMessage('');
     try {
-      const payload = await post({ action });
+      if (action !== 'test') {
+        const payload = await post({ action: 'sync' });
+        const synced = payload.account as Account | null;
+        setAccount(synced);
+        if (synced?.lastError) {
+          setMessage(`同步失败：${synced.lastError}`);
+          return;
+        }
+        if (synced?.status !== 'active') {
+          setMessage('还没收到你的消息，发一句话给机器人后再试。');
+          return;
+        }
+        if (action === 'sync') {
+          setMessage('已激活。');
+          return;
+        }
+      }
+      const payload = await post({ action: 'test' });
       if (payload.account) setAccount(payload.account as Account);
-      if (action === 'sync')
-        setMessage(
-          (payload.account as Account | null)?.status === 'active'
-            ? '已激活。'
-            : '还没收到你的消息，发一句话给机器人后再试。',
-        );
-      else
-        setMessage(
-          payload.ok
-            ? '测试消息已发送。'
-            : `发送失败：${String(payload.error)}`,
-        );
+      setMessage(
+        payload.ok ? '测试消息已发送。' : `发送失败：${String(payload.error)}`,
+      );
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '操作失败');
     } finally {
@@ -160,6 +168,8 @@ export function WeixinSettings() {
     setProgress(null);
     setBusy(false);
   }
+
+  const needsSync = Boolean(account?.lastError);
 
   return (
     <section
@@ -207,6 +217,11 @@ export function WeixinSettings() {
             <p className="leading-5 text-ink-subtle">
               用微信给刚绑定的机器人随便发一句话（例如「你好」），然后点「我已发送」。
               微信要求先由你发起对话，Kanby 才能给你发通知。
+            </p>
+          )}
+          {account?.status === 'active' && needsSync && (
+            <p className="leading-5 text-ink-subtle">
+              先在微信里给已绑定的机器人发一句「你好」，再点「我已发送，重新测试」。
             </p>
           )}
           {login && (
@@ -274,10 +289,10 @@ export function WeixinSettings() {
                 size="sm"
                 variant="outline"
                 disabled={busy}
-                onClick={() => void run('test')}
+                onClick={() => void run(needsSync ? 'resync' : 'test')}
                 className="rounded-xl"
               >
-                发送测试消息
+                {needsSync ? '我已发送，重新测试' : '发送测试消息'}
               </Button>
             )}
             {account && (

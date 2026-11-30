@@ -32,6 +32,7 @@ let calls: Array<{
   auth: string | null;
 }>;
 let sendResult: Record<string, unknown>;
+let inboundContext: string;
 let statusGate: Promise<void> | null;
 
 function iLinkResponder(url: string, init?: RequestInit) {
@@ -80,7 +81,7 @@ function iLinkResponder(url: string, init?: RequestInit) {
         },
         {
           from_user_id: 'owner@im.wechat',
-          context_token: 'ctx-owner',
+          context_token: inboundContext,
           message_type: 1,
           item_list: [{ type: 1, text_item: { text: 'hi' } }],
         },
@@ -134,6 +135,7 @@ beforeEach(() => {
   seedTask(database, { id: 'task-00000001', title: 'WeChat turn' });
   calls = [];
   sendResult = { ret: 0 };
+  inboundContext = 'ctx-owner';
   statusGate = null;
   vi.stubGlobal(
     'fetch',
@@ -223,6 +225,34 @@ describe('WeChat binding flow', () => {
         .prepare('SELECT COUNT(*) AS n FROM weixin_accounts')
         .get(),
     ).toEqual({ n: 0 });
+  });
+
+  it('refreshes an active binding and retries with the new conversation context', async () => {
+    await bindAndActivate();
+    calls = [];
+    sendResult = { ret: -2 };
+    const failed = await POST(await web('POST', { action: 'test' }));
+    expect(failed.status).toBe(409);
+    expect(await failed.json()).toMatchObject({
+      account: { status: 'active', lastError: 'sendmessage failed (-2)' },
+    });
+
+    inboundContext = 'ctx-owner-fresh';
+    sendResult = { ret: 0 };
+    const refreshed = await POST(await web('POST', { action: 'sync' }));
+    expect(await refreshed.json()).toMatchObject({
+      account: { status: 'active', lastError: null },
+    });
+    const sent = await POST(await web('POST', { action: 'test' }));
+    expect(sent.status).toBe(200);
+    expect(calls.map(({ path }) => path)).toEqual([
+      'ilink/bot/sendmessage',
+      'ilink/bot/getupdates',
+      'ilink/bot/sendmessage',
+    ]);
+    expect(calls[2]?.body).toMatchObject({
+      msg: { context_token: 'ctx-owner-fresh' },
+    });
   });
 
   it('prefers WeChat for notifications and falls back to personal bots', async () => {
