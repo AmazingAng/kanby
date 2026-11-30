@@ -9,11 +9,36 @@ import {
   archiveReasons,
   checklistActions,
   criterionVerifiers,
+  githubDeliveryRoles,
   maxDeliveryEvidence,
   maxDeliveryEvidenceLength,
   taskTags,
   turnReasons,
 } from './task-protocol.js';
+
+function githubLinksText(task) {
+  const links = task.githubLinks ?? (task.githubLink ? [task.githubLink] : []);
+  if (!links.length) return '';
+  return [
+    'GitHub:',
+    ...links.map((link) => {
+      const label =
+        link.kind === 'pull_request'
+          ? `PR (${link.deliveryRole ?? 'required'})`
+          : link.primaryIssue
+            ? 'Main Issue'
+            : 'Issue';
+      const details = [
+        link.repository && link.number
+          ? `${link.repository}#${link.number}`
+          : link.url,
+        link.state,
+        link.ciStatus ? `CI ${link.ciStatus}` : null,
+      ].filter(Boolean);
+      return `- ${label}: ${details.join(' · ')}${details[0] !== link.url ? ` — ${link.url}` : ''}`;
+    }),
+  ].join('\n');
+}
 
 const DEFAULT_URL = 'https://kanby.dev';
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -317,7 +342,7 @@ Usage:
   kanby task issue <ref> --repo <owner/repo> [--json]
   kanby task heartbeat <ref> [--lease 15]
   kanby task progress <ref> <message>
-  kanby task link <ref> <github-issue-or-pr-url>
+  kanby task link <ref> <github-issue-or-pr-url> [--role required|reference]
   kanby task attach <ref> <file> [--name <name>] [--type <mime>]  (10 MB/file, 10 per task)
   kanby task attachments <ref> [--json]
   kanby task download <attachment-id> [--output <path>] [--force]
@@ -522,7 +547,7 @@ async function main() {
         claim
           ? `Claimed by ${claim.agentName} until ${date(claim.leaseExpiresAt)}`
           : '',
-        task.githubLink ? `GitHub: ${task.githubLink.url}` : '',
+        githubLinksText(task),
         githubIssue?.repositories?.length
           ? `Issue repositories: ${githubIssue.repositories.map((repository) => repository.repository).join(', ')}`
           : '',
@@ -581,7 +606,7 @@ async function main() {
         item.claim
           ? `\nClaimed by ${item.claim.agentName} until ${date(item.claim.leaseExpiresAt)}`
           : '',
-        item.githubLink ? `\nGitHub: ${item.githubLink.url}` : '',
+        githubLinksText(item),
         item.updates?.length
           ? `\nActivity:\n${item.updates.map((update) => `- ${update.agentName}: ${update.message}`).join('\n')}`
           : '',
@@ -841,10 +866,17 @@ async function main() {
   if (command === 'link') {
     const url = rest[0] || option('url', '');
     if (!url) throw new Error('GitHub issue or pull request URL is required');
-    const data = await mutate(first, 'link', { url });
+    const deliveryRole = option('role', undefined);
+    if (
+      deliveryRole !== undefined &&
+      !githubDeliveryRoles.includes(deliveryRole)
+    )
+      throw new Error('--role must be required or reference');
+    const data = await mutate(first, 'link', { url, deliveryRole });
     out(
       data,
-      (item) => `Linked ${item.repository}#${item.number}: ${item.url}`,
+      (item) =>
+        `Linked ${item.repository}#${item.number}${item.deliveryRole ? ` (${item.deliveryRole})` : ''}: ${item.url}`,
     );
     return;
   }

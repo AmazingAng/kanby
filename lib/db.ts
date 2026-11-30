@@ -1,3 +1,8 @@
+import {
+  linkedGitHubRoleColumns,
+  mapGitHubLinkRole,
+  type GitHubDeliveryRole,
+} from '@/lib/github-link-role';
 import { env } from 'cloudflare:workers';
 
 import type { AuthUser } from '@/lib/auth';
@@ -91,6 +96,8 @@ export type TaskGitHubLinkRecord = {
   title: string;
   state: string;
   ciStatus: string | null;
+  deliveryRole?: GitHubDeliveryRole;
+  primaryIssue?: boolean;
 };
 
 export type TaskAttachmentRecord = {
@@ -197,6 +204,8 @@ type TaskGitHubLinkRow = {
   title: string;
   state: string;
   ci_status: string | null;
+  delivery_role: GitHubDeliveryRole;
+  primary_issue: number;
 };
 
 type DbBindings = { DB?: D1Database };
@@ -344,6 +353,7 @@ function mapTaskGitHubLink(row: TaskGitHubLinkRow): TaskGitHubLinkRecord {
     title: row.title,
     state: row.state,
     ciStatus: row.ci_status,
+    ...mapGitHubLinkRole(row),
   };
 }
 
@@ -697,7 +707,7 @@ export async function listTasks(
       .all<TaskAssigneeRow>(),
     db
       .prepare(
-        `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status
+        `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, ${linkedGitHubRoleColumns}
        FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.project_id = ?
        ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
       )
@@ -1995,7 +2005,7 @@ async function hydrateTask(
         .all<TaskAssigneeRow>(),
       db
         .prepare(
-          `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status
+          `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, ${linkedGitHubRoleColumns}
      FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.task_id = ? AND gtl.project_id = ?
      ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
         )

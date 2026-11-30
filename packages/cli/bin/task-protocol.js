@@ -1,3 +1,7 @@
+export const githubDeliveryRoles = Object.freeze(
+  /** @type {const} */ (['required', 'reference']),
+);
+
 // Wire vocabulary used by the published CLI and the server command schema.
 export const taskStatuses = Object.freeze(
   /** @type {const} */ (['ideas', 'building', 'shipped']),

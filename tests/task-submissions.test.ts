@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 
 import {
   PATCH as agentPatch,
@@ -7,6 +8,7 @@ import {
 } from '@/app/api/v1/tasks/route';
 import { PATCH as webPatch, PUT as webPut } from '@/app/api/tasks/route';
 import { POST as setTurn } from '@/app/api/task-turn/route';
+import { PATCH as setLinkRole } from '@/app/api/github/task-link/route';
 import { getTask } from '@/lib/db';
 import { updateLinkedTasksFromGitHub } from '@/lib/github-db';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
@@ -634,6 +636,155 @@ describe('agent submission and human acceptance', () => {
     ).toBe(200);
   });
 
+  it('waits for required PRs and keeps reference PRs outside the delivery snapshot', async () => {
+    const add = db.sqlite.prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
+      VALUES (?, ?, ?, 'pull_request', ?, ?, ?, 'open', 1, ?)`);
+    const requiredUrl = 'https://github.com/team/server/pull/8';
+    const referenceUrl = 'https://github.com/team/client/pull/3';
+    add.run(id, projectId, 'server', 8, requiredUrl, 'Server', 'required-head');
+    add.run(id, projectId, 'client', 3, referenceUrl, 'Client', null);
+    const submit = () => agent('submit', { to: '@bob', evidence: [evidence] });
+    const notReady = await submit();
+    expect(notReady.status).toBe(409);
+    expect(await notReady.json()).toMatchObject({
+      error: { code: 'required_pull_requests_unmerged' },
+    });
+
+    const session = await createSessionToken(
+      { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
+      sessionSecret,
+    );
+    const setRole = (requestOrigin: string) =>
+      setLinkRole(
+        new Request(`${origin}/api/github/task-link`, {
+          method: 'PATCH',
+          headers: {
+            Cookie: `${SESSION_COOKIE}=${session}`,
+            Origin: requestOrigin,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            projectId,
+            taskId: id,
+            url: referenceUrl,
+            deliveryRole: 'reference',
+          }),
+        }),
+      );
+    expect((await setRole('https://other.test')).status).toBe(403);
+    expect((await setRole(origin)).status).toBe(200);
+    expect((await submit()).status).toBe(409);
+    db.sqlite
+      .prepare("UPDATE github_task_links SET state = 'merged' WHERE url = ?")
+      .run(requiredUrl);
+    expect((await submit()).status).toBe(200);
+    const snapshot = db.sqlite
+      .prepare('SELECT snapshot FROM task_submissions WHERE task_id = ?')
+      .get(id) as { snapshot: string };
+    expect(JSON.parse(snapshot.snapshot).pullRequests).toEqual([
+      ['server', 8, 'required-head'],
+    ]);
+
+    db.sqlite
+      .prepare(
+        "UPDATE github_task_links SET head_sha = 'new-reference' WHERE url = ?",
+      )
+      .run(referenceUrl);
+    expect((await getTask(projectId, id))?.submission?.state).toBe('pending');
+    db.sqlite
+      .prepare(
+        "UPDATE github_task_links SET head_sha = 'new-required' WHERE url = ?",
+      )
+      .run(requiredUrl);
+    expect((await getTask(projectId, id))?.submission?.state).toBe('stale');
+  });
+
+  it('rejects a required PR reopened while committing a submission', async () => {
+    db.sqlite
+      .prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
+      VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/team/server/pull/42', 'PR', 'merged', 1, 'head')`)
+      .run(id, projectId);
+    const batch = db.batch.bind(db);
+    const observed = vi
+      .spyOn(db, 'batch')
+      .mockImplementation(async (statements) => {
+        if (
+          statements.some((statement) =>
+            String(Reflect.get(statement, 'query')).includes(
+              "SET status = 'building',",
+            ),
+          )
+        ) {
+          db.sqlite
+            .prepare(
+              "UPDATE github_task_links SET state = 'open' WHERE task_id = ?",
+            )
+            .run(id);
+        }
+        return batch(statements);
+      });
+    try {
+      expect(
+        (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+      ).toBe(409);
+      expect(
+        db.sqlite.prepare('SELECT COUNT(*) AS n FROM task_submissions').get(),
+      ).toEqual({ n: 0 });
+    } finally {
+      observed.mockRestore();
+    }
+  });
+
+  it('projects only the required PRs in a mixed delivery regardless of ordering', () => {
+    const insert = db.sqlite.prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha, delivery_role)
+      VALUES (?, ?, ?, 'pull_request', ?, ?, 'PR', 'merged', 1, ?, ?)`);
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            repo: fc.constantFrom('api', 'web', 'worker'),
+            role: fc.constantFrom('required', 'reference'),
+          }),
+          { maxLength: 14 },
+        ),
+        (pullRequests) => {
+          db.sqlite
+            .prepare('DELETE FROM github_task_links WHERE task_id = ?')
+            .run(id);
+          pullRequests.forEach(({ repo, role }, index) =>
+            insert.run(
+              id,
+              projectId,
+              repo,
+              index + 1,
+              `https://github.com/team/${repo}/pull/${index + 1}`,
+              `head-${index}`,
+              role,
+            ),
+          );
+          const expected = pullRequests
+            .flatMap(({ repo, role }, index) =>
+              role === 'required'
+                ? [{ repo, number: index + 1, head: `head-${index}` }]
+                : [],
+            )
+            .sort((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number)
+            .map(({ repo, number, head }) => [repo, number, head]);
+          const record = db.sqlite
+            .prepare(
+              'SELECT snapshot FROM task_delivery_inputs WHERE task_id = ?',
+            )
+            .get(id) as { snapshot: string };
+          expect(JSON.parse(record.snapshot).pullRequests).toEqual(expected);
+        },
+      ),
+      { seed: 4438, numRuns: 50 },
+    );
+  });
+
   it('invalidates approval when a linked PR changes and queues exactly one reminder to the submitting Agent', async () => {
     const tokenId = '212a52eb-f680-4372-b9a8-7a0f4e81a4be';
     db.sqlite
@@ -818,6 +969,7 @@ describe('agent submission and human acceptance', () => {
       .prepare('SELECT snapshot FROM task_submissions WHERE task_id=?')
       .get(id) as { snapshot: string };
     expect(JSON.parse(migrated.snapshot)).toEqual(original);
+    db.exec(readFileSync('drizzle/0034_github_pr_delivery_roles.sql', 'utf8'));
     expect((await getTask(projectId, id))?.submission).toMatchObject({
       id: 'old-snapshot',
       state: 'stale',
@@ -831,6 +983,32 @@ describe('agent submission and human acceptance', () => {
       attachments: [],
       evidence: ['More recent evidence'],
     });
+  });
+
+  it('migrates existing PRs as required without changing submitted delivery versions', () => {
+    db.close();
+    db = new TestD1Database();
+    applyMigrations(db, 33);
+    seedProject(db);
+    seedTask(db);
+    db.sqlite
+      .prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
+      VALUES (?, ?, 'repo', 'pull_request', 1, 'https://github.com/team/api/pull/1', 'API', 'merged', 1, 'head')`)
+      .run(id, projectId);
+    const input = db.sqlite.prepare(
+      'SELECT snapshot FROM task_delivery_inputs WHERE task_id = ?',
+    );
+    const before = input.get(id);
+    db.exec(readFileSync('drizzle/0034_github_pr_delivery_roles.sql', 'utf8'));
+    expect(input.get(id)).toEqual(before);
+    expect(
+      db.sqlite
+        .prepare(
+          'SELECT delivery_role FROM github_task_links WHERE task_id = ?',
+        )
+        .get(id),
+    ).toEqual({ delivery_role: 'required' });
   });
 
   it('backfills only active historical acceptance and keeps its original wait', async () => {
@@ -862,6 +1040,7 @@ describe('agent submission and human acceptance', () => {
       '0031_acceptance_verifiers.sql',
       '0032_task_event_outbox.sql',
       '0033_canonical_delivery_snapshots.sql',
+      '0034_github_pr_delivery_roles.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

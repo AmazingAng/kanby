@@ -3,12 +3,14 @@ import {
   getSessionUser,
   isSameOriginMutation,
 } from '@/lib/auth';
+import { isGitHubDeliveryRole } from '@/lib/github-link-role';
 import { getProjectRole, taskBelongsToProject } from '@/lib/db';
 import {
   deleteGitHubTaskLink,
   listGitHubTaskLinks,
   saveGitHubTaskLink,
   selectedGitHubRepository,
+  setGitHubPullRequestRole,
 } from '@/lib/github-db';
 import {
   getGitHubAppConfig,
@@ -78,6 +80,15 @@ export async function POST(request: Request) {
     !(await taskBelongsToProject(taskId, projectId))
   )
     return Response.json({ error: 'Invalid link' }, { status: 400 });
+  const deliveryRole = body.deliveryRole;
+  if (
+    deliveryRole !== undefined &&
+    (parsed.kind !== 'pull_request' || !isGitHubDeliveryRole(deliveryRole))
+  )
+    return Response.json(
+      { error: 'Choose required or reference for a pull request' },
+      { status: 400 },
+    );
   const repository = await selectedGitHubRepository(projectId, parsed.fullName);
   if (!repository)
     return Response.json(
@@ -97,7 +108,14 @@ export async function POST(request: Request) {
       taskId,
       repository.id,
       item,
+      undefined,
+      deliveryRole,
     );
+    if (!link)
+      return Response.json(
+        { error: 'Card or repository was changed' },
+        { status: 409 },
+      );
     return Response.json(
       { link, links: await listGitHubTaskLinks(projectId, taskId) },
       { status: 201 },
@@ -108,6 +126,50 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+}
+
+export async function PATCH(request: Request) {
+  const auth = getAuthConfig();
+  const user = await getSessionUser(request);
+  if (!auth || !user || !isSameOriginMutation(request, auth))
+    return Response.json({ error: 'Forbidden' }, { status: 403 });
+  if (!isJsonContentType(request))
+    return Response.json({ error: 'JSON required' }, { status: 415 });
+  const parsed = await readJsonObjectWithLimit(request);
+  if (!parsed.ok)
+    return Response.json(
+      { error: 'Invalid JSON' },
+      { status: parsed.reason === 'too_large' ? 413 : 400 },
+    );
+  const { projectId, taskId, url, deliveryRole } = parsed.body;
+  if (
+    typeof projectId !== 'string' ||
+    typeof taskId !== 'string' ||
+    typeof url !== 'string' ||
+    url.length > 500 ||
+    parseGitHubItemUrl(url)?.kind !== 'pull_request' ||
+    !isGitHubDeliveryRole(deliveryRole)
+  )
+    return Response.json(
+      { error: 'Choose required or reference for a linked pull request' },
+      { status: 400 },
+    );
+  if (!(await getProjectRole(projectId, user.id)))
+    return Response.json({ error: 'Forbidden' }, { status: 403 });
+  if (
+    !(await setGitHubPullRequestRole(
+      projectId,
+      taskId,
+      url,
+      deliveryRole,
+      user.id,
+    ))
+  )
+    return Response.json(
+      { error: 'Editable pull request link not found' },
+      { status: 404 },
+    );
+  return Response.json({ links: await listGitHubTaskLinks(projectId, taskId) });
 }
 
 export async function DELETE(request: Request) {

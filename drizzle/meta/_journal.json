@@ -239,6 +239,13 @@
       "when": 1795999200013,
       "tag": "0033_canonical_delivery_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1795999200014,
+      "tag": "0034_github_pr_delivery_roles",
+      "breakpoints": true
     }
   ]
 }

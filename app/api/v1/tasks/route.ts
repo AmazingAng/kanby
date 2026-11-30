@@ -858,7 +858,7 @@ export async function PATCH(request: Request) {
       const url = typeof body.url === 'string' ? body.url : '';
       response = {
         ok: true,
-        data: await linkAgentGitHubItem(auth, task.id, url),
+        data: await linkAgentGitHubItem(auth, task.id, url, body.deliveryRole),
       };
     } else if (action === 'update') {
       const title =

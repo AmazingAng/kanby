@@ -1,3 +1,8 @@
+import {
+  linkedGitHubRoleColumns,
+  mapGitHubLinkRole,
+  type GitHubDeliveryRole,
+} from '@/lib/github-link-role';
 import { pendingSubmissionSql } from '@/lib/task-submissions';
 import { database, ensureSchema, type ColumnId } from '@/lib/db';
 import type {
@@ -51,6 +56,8 @@ export type GitHubTaskLinkRecord = {
   title: string;
   state: string;
   ciStatus: string | null;
+  deliveryRole?: GitHubDeliveryRole;
+  primaryIssue?: boolean;
   updatedAt: number;
 };
 
@@ -411,6 +418,7 @@ export async function saveGitHubTaskLink(
   repositoryId: string,
   item: GitHubLinkedItem,
   agentTokenId?: string,
+  deliveryRole?: GitHubDeliveryRole,
 ) {
   await ensureSchema();
   const now = Date.now();
@@ -419,8 +427,8 @@ export async function saveGitHubTaskLink(
   const [result] = await db.batch([
     db
       .prepare(
-        `INSERT INTO github_task_links (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at, head_sha, head_updated_at, issue_updated_at)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?
+        `INSERT INTO github_task_links (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at, head_sha, head_updated_at, issue_updated_at, delivery_role)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?
      WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND archived_at IS NULL)
        AND EXISTS (SELECT 1 FROM github_project_repositories WHERE project_id = ? AND repository_id = ?)
        AND (? IS NULL OR NOT EXISTS (
@@ -456,6 +464,7 @@ export async function saveGitHubTaskLink(
         item.headSha ?? null,
         item.headUpdatedAt ?? null,
         item.issueUpdatedAt ?? null,
+        deliveryRole ?? 'required',
         taskId,
         projectId,
         projectId,
@@ -500,11 +509,42 @@ function touchGitHubLinkTask(
   ];
 }
 
+export async function setGitHubPullRequestRole(
+  projectId: string,
+  taskId: string,
+  url: string,
+  deliveryRole: GitHubDeliveryRole,
+  userId: string,
+) {
+  await ensureSchema();
+  const now = Date.now();
+  const db = database();
+  const [result] = await db.batch([
+    db
+      .prepare(`UPDATE github_task_links SET delivery_role = ?
+      WHERE task_id = ? AND project_id = ? AND kind = 'pull_request' AND url = ?
+        AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND archived_at IS NULL AND status <> 'shipped')
+        AND EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)`)
+      .bind(
+        deliveryRole,
+        taskId,
+        projectId,
+        url,
+        taskId,
+        projectId,
+        projectId,
+        userId,
+      ),
+    ...touchGitHubLinkTask(db, projectId, taskId, now),
+  ]);
+  return Number(result.meta.changes ?? 0) > 0;
+}
+
 export async function listGitHubTaskLinks(projectId: string, taskId: string) {
   await ensureSchema();
   const row = await database()
     .prepare(
-      `SELECT gtl.task_id, gtl.repository_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.updated_at
+      `SELECT gtl.task_id, gtl.repository_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.updated_at, ${linkedGitHubRoleColumns}
      FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id
      WHERE gtl.project_id = ? AND gtl.task_id = ?
      ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
@@ -520,6 +560,8 @@ export async function listGitHubTaskLinks(projectId: string, taskId: string) {
       title: string;
       state: string;
       ci_status: string | null;
+      delivery_role: GitHubDeliveryRole;
+      primary_issue: number;
       updated_at: number;
     }>();
   return row.results.map(
@@ -533,6 +575,7 @@ export async function listGitHubTaskLinks(projectId: string, taskId: string) {
       title: row.title,
       state: row.state,
       ciStatus: row.ci_status,
+      ...mapGitHubLinkRole(row),
       updatedAt: Number(row.updated_at),
     }),
   );
@@ -1080,10 +1123,22 @@ export async function updateLinkedTasksFromGitHub(input: {
         ),
       db
         .prepare(
-          `UPDATE tasks SET status = CASE WHEN status = 'shipped' OR ${pendingSubmissionSql} THEN status ELSE COALESCE(?, status) END,
+          `UPDATE tasks SET status = CASE WHEN status = 'shipped' OR ${pendingSubmissionSql} OR (
+              ? = 'pull_request' AND NOT EXISTS (
+                SELECT 1 FROM github_task_links l WHERE l.task_id = tasks.id AND l.project_id = tasks.project_id
+                  AND l.kind = 'pull_request' AND l.repository_id = ? AND l.item_number = ? AND l.delivery_role = 'required'
+              )) THEN status ELSE COALESCE(?, status) END,
             updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND project_id = ? AND archived_at IS NULL`,
         )
-        .bind(targetStatus, taskUpdatedAt, link.task_id, link.project_id),
+        .bind(
+          input.kind,
+          input.repositoryId,
+          input.number,
+          targetStatus,
+          taskUpdatedAt,
+          link.task_id,
+          link.project_id,
+        ),
       db
         .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
         .bind(taskUpdatedAt, link.project_id),

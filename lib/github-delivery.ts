@@ -39,7 +39,7 @@ export async function applyGitHubDeliverySignal(event: DeliveryEvent) {
       AND pr.repository_id = pilot.repository_id
       AND t.project_id IN (SELECT value FROM json_each(?))
       AND t.archived_at IS NULL AND t.status <> 'shipped'
-      AND pr.state = 'open'
+      AND pr.state = 'open' AND pr.delivery_role = 'required'
   `)
     .bind(
       event.signal.userId,
@@ -85,7 +85,7 @@ export async function applyGitHubDeliverySignal(event: DeliveryEvent) {
           AND EXISTS (SELECT 1 FROM github_delivery_repositories WHERE project_id = tasks.project_id AND repository_id = ?)
           AND EXISTS (SELECT 1 FROM github_task_links current_pr WHERE current_pr.project_id = tasks.project_id
             AND current_pr.task_id = tasks.id AND current_pr.repository_id = ? AND current_pr.kind = 'pull_request'
-            AND current_pr.item_number = ? AND current_pr.state = 'open')
+            AND current_pr.item_number = ? AND current_pr.state = 'open' AND current_pr.delivery_role = 'required')
           AND NOT EXISTS (SELECT 1 FROM task_events manual WHERE manual.project_id = tasks.project_id
             AND manual.task_id = tasks.id AND manual.kind IN ('turn.changed', 'turn.rejected')
             AND manual.source IN ('user', 'agent') AND manual.created_at >= ?)

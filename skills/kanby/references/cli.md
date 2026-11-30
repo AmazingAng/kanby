@@ -46,6 +46,8 @@ Task refs are the short prefixes returned by list/create. Mutations accept `--id
 
 Deadlines are date-only values in `YYYY-MM-DD` format. Set one only when the user or authoritative task context supplies an unambiguous date; never invent or infer it. `task create --due` sends the deadline in the creation request (CLI 0.3.0+ and a server with deadline creation support). Confirm the returned `due`; an older server may ignore a field it does not know. When it is absent, update the returned task reference with `task update --due` instead of creating another card. Clear an existing deadline with `--due ""` only when explicitly requested.
 
+Link each PR separately. PRs default to required and must be merged before submission. For a new reference-only PR, add `--role reference` to `task link`. Project members can change an existing PR’s role in the web card.
+
 Task tags are exactly `产品`, `设计`, `代码`, or `增长`. The archive command returns a confirmation link for a signed-in project member. Select `cancelled` or `duplicate` for unfinished work. Accepted cards default to `accepted`. The archive view shows the reason and offers restore.
 
 Checklist item numbers are one-based and match the current display order; item IDs and unambiguous ID prefixes are also accepted. Re-list after concurrent changes. When the installed CLI supports checklist commands, put acceptance conditions in the structured checklist and check them only with supporting evidence. Older CLIs may lack those commands; use `task get` and `progress` to record evidence and remaining work without implying the checklist was checked.

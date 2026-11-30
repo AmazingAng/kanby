@@ -1,3 +1,4 @@
+import { isGitHubDeliveryRole } from '@/lib/github-link-role';
 import { recordAgentUpdate, type AgentIdentity } from '@/lib/agent';
 import {
   getGitHubAppConfig,
@@ -21,6 +22,7 @@ export async function linkAgentGitHubItem(
   identity: AgentIdentity,
   taskId: string,
   url: string,
+  deliveryRole?: unknown,
 ) {
   const reference = parseGitHubItemUrl(url);
   const config = getGitHubAppConfig();
@@ -29,6 +31,15 @@ export async function linkAgentGitHubItem(
       'invalid_github_link',
       400,
       'A GitHub issue or pull request URL is required',
+    );
+  if (
+    deliveryRole !== undefined &&
+    (reference.kind !== 'pull_request' || !isGitHubDeliveryRole(deliveryRole))
+  )
+    throw new GitHubTaskLinkError(
+      'invalid_delivery_role',
+      400,
+      'Choose required or reference for a pull request',
     );
   const repository = await selectedGitHubRepository(
     identity.projectId,
@@ -53,6 +64,7 @@ export async function linkAgentGitHubItem(
     repository.id,
     item,
     identity.tokenId,
+    deliveryRole,
   );
   if (!link)
     throw new GitHubTaskLinkError(
