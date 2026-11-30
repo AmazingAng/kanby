@@ -407,7 +407,9 @@ describe('unified task activity', () => {
         editSessionId: 'editor-session-12345678',
       }),
     );
-    await secondEditResponse.json();
+    const secondEdit = (await secondEditResponse.json()) as {
+      task: typeof created.task;
+    };
 
     await patchBrowserTask(
       request('PATCH', {
@@ -420,7 +422,14 @@ describe('unified task activity', () => {
       request('PATCH', {
         projectId: 'project-1',
         movedTaskId: created.task.id,
-        items: [{ id: created.task.id, status: 'building', position: 0 }],
+        items: [
+          {
+            id: created.task.id,
+            status: 'building',
+            position: 0,
+            updatedAt: secondEdit.task.updatedAt,
+          },
+        ],
       }),
     );
     const afterMove = database.sqlite

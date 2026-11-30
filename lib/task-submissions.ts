@@ -86,6 +86,9 @@ const checklistCompleteSql = `NOT EXISTS (
   SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
 )`;
 
+const anySubmissionSql =
+  'EXISTS (SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id)';
+
 const uncheckedTypedCriterionSql = `EXISTS (
   SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.verifier IS NOT NULL AND c.completed = 0
 )`;
@@ -142,11 +145,11 @@ export const submissionColumn = `CASE WHEN t.turn_reason = 'awaiting_acceptance'
   SELECT json_object('id', s.id, 'acceptorId', s.acceptor_user_id,
     'state', CASE WHEN (${versionMatchesSql}) THEN 'pending' ELSE 'stale' END,
     'historical', json(CASE WHEN s.snapshot IS NULL THEN 'true' ELSE 'false' END),
-    'evidence', (SELECT json_group_array(value) FROM (
+    'evidence', json((SELECT json_group_array(value) FROM (
       SELECT value FROM json_each(s.evidence)
       UNION SELECT value FROM json_each(json_extract(s.snapshot, '$.evidence'))
       ORDER BY value
-    )), 'submittedAt', s.submitted_at)
+    ))), 'submittedAt', s.submitted_at)
   FROM task_submissions s WHERE s.task_id = t.id AND s.status = 'pending'
 ) END AS submission_json`;
 
@@ -627,6 +630,12 @@ export async function prepareTaskReview(
 ): Promise<Review | null> {
   const submission = await getSubmission(db, projectId, taskId);
   if (submission?.status !== 'pending') {
+    if (decision === 'approve' && submission)
+      throw new TaskSubmissionError(
+        409,
+        'requires_new_submission',
+        '请重新提交交付后再验收',
+      );
     if (required)
       throw new TaskSubmissionError(
         409,
@@ -713,7 +722,7 @@ export function statusReviewGuard(status: ColumnId, review: Review | null) {
       values: [review.actor.actorId, review.submission.id],
     };
   return {
-    sql: `(status = ? OR (NOT ${pendingSubmissionSql}${status === 'shipped' ? ` AND NOT ${uncheckedTypedCriterionSql}` : ''}))`,
+    sql: `(status = ? OR (NOT ${status === 'shipped' ? `${anySubmissionSql} AND NOT ${uncheckedTypedCriterionSql}` : pendingSubmissionSql}))`,
     values: [status],
   };
 }

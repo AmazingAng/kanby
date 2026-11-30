@@ -543,7 +543,7 @@ export async function PATCH(request: Request) {
       (action === 'handoff' && body.reason === 'awaiting_acceptance')
     ) {
       const target =
-        body.to === undefined || body.to === 'owner'
+        body.to === undefined || (action === 'submit' && body.to === 'owner')
           ? { kind: 'member', userId: task.owner.id }
           : await handoffTarget(auth, body.to);
       if (!target || target === 'invalid' || target.kind !== 'member')

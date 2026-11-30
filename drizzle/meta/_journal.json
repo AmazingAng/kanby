@@ -232,6 +232,13 @@
       "when": 1795999200012,
       "tag": "0032_task_event_outbox",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1795999200013,
+      "tag": "0033_canonical_delivery_snapshots",
+      "breakpoints": true
     }
   ]
 }
