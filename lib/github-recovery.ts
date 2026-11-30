@@ -137,6 +137,25 @@ export async function diagnoseGitHubProject(projectId: string) {
   }
 }
 
+async function fillMissingHistoricalHead(
+  projectId: string,
+  repositoryId: string,
+  number: number,
+  headSha: string,
+  updatedAt: number,
+) {
+  await database()
+    .prepare(`UPDATE github_task_links SET head_sha = ?, head_updated_at = ?
+    WHERE project_id = ? AND repository_id = ? AND kind = 'pull_request' AND item_number = ?
+      AND head_sha IS NULL AND (head_updated_at IS NULL OR head_updated_at < ?)
+      AND EXISTS (SELECT 1 FROM github_project_repositories selected
+        JOIN github_repositories r ON r.id = selected.repository_id AND r.active = 1
+        JOIN github_project_installations p ON p.project_id = selected.project_id AND p.installation_id = r.installation_id
+        WHERE selected.project_id = github_task_links.project_id AND selected.repository_id = github_task_links.repository_id)`)
+    .bind(headSha, updatedAt, projectId, repositoryId, number, updatedAt)
+    .run();
+}
+
 export async function backfillGitHubProject(projectId: string) {
   const config = getGitHubAppConfig();
   if (!config) throw new Error('GitHub App unavailable');
@@ -156,7 +175,22 @@ export async function backfillGitHubProject(projectId: string) {
           .prepare('SELECT 1 AS found FROM github_events WHERE id = ? LIMIT 1')
           .bind(`${deliveryId}:${projectId}`)
           .first<{ found: number }>();
-        if (exists) continue;
+        if (exists) {
+          if (
+            item.kind === 'pull_request' &&
+            item.number &&
+            item.headSha &&
+            Number.isFinite(item.createdAt)
+          )
+            await fillMissingHistoricalHead(
+              projectId,
+              repository.id,
+              item.number,
+              item.headSha,
+              item.createdAt,
+            );
+          continue;
+        }
         const raw = JSON.stringify({
           action: item.action,
           installation: { id: Number(repository.installation_id) },
@@ -190,9 +224,15 @@ export async function backfillGitHubProject(projectId: string) {
                   html_url: item.url,
                   state: item.state,
                   merged: item.merged,
+                  updated_at: Number.isFinite(item.createdAt)
+                    ? new Date(item.createdAt).toISOString()
+                    : undefined,
                   head: {
                     ref: item.branch,
-                    repo: { id: Number(repository.id) },
+                    sha: item.headSha,
+                    repo: item.headRepositoryId
+                      ? { id: item.headRepositoryId }
+                      : null,
                   },
                 }
               : undefined,
