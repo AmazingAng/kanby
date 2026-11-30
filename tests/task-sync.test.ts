@@ -1,7 +1,13 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { mergePolledTasks, shouldCloseTaskEditor } from '@/lib/task-sync';
+import {
+  mergePolledTasks,
+  mergeReviewPoll,
+  reconcileReviewedDraft,
+  reviewActionRevision,
+  shouldCloseTaskEditor,
+} from '@/lib/task-sync';
 
 describe('task editor synchronization', () => {
   it('keeps the local card while that card is being edited', () => {
@@ -19,6 +25,74 @@ describe('task editor synchronization', () => {
       incoming[1],
     ]);
     expect(mergePolledTasks(current, incoming, null)).toEqual(incoming);
+  });
+
+  it('uses a newer observed submission revision without replacing editable card fields', () => {
+    const local = {
+      id: 'card',
+      title: 'Local title',
+      updatedAt: 35,
+      turn: null,
+      agentState: null,
+      agentPresence: null,
+      submission: null as { id: string } | null,
+      acceptanceCriteria: [{ completed: false }],
+    };
+    const remote = {
+      ...local,
+      title: 'Server title',
+      updatedAt: 43,
+      submission: { id: 'latest-submission' },
+      acceptanceCriteria: [{ completed: true }],
+    };
+    const observed = mergeReviewPoll(local, remote);
+    expect(observed).toMatchObject({
+      title: 'Local title',
+      updatedAt: 43,
+      submission: remote.submission,
+      acceptanceCriteria: [{ completed: true }],
+    });
+    expect(reviewActionRevision(observed.updatedAt, 35)).toBe(43);
+    expect(reviewActionRevision(observed.updatedAt, 44)).toBe(44);
+  });
+
+  it('keeps edits made during review while adopting the returned status and revision', () => {
+    const submitted = {
+      id: 'task-1',
+      title: 'Old title',
+      note: 'Old note',
+      tag: '产品',
+      ownerIds: ['alice'],
+      due: '2026-11-30',
+      status: 'building',
+      updatedAt: 35,
+    };
+    const returned = {
+      ...submitted,
+      title: 'Server title',
+      note: 'Saved note',
+      ownerIds: ['bob'],
+      status: 'shipped',
+      updatedAt: 44,
+    };
+    expect(
+      reconcileReviewedDraft(
+        { ...submitted, note: 'In-flight edit', ownerIds: ['alice'] },
+        submitted,
+        returned,
+      ),
+    ).toEqual({
+      ...returned,
+      note: 'In-flight edit',
+    });
+    expect(
+      reconcileReviewedDraft(
+        { ...submitted, id: 'other' },
+        submitted,
+        returned,
+      ),
+    ).toMatchObject({ id: 'other', updatedAt: 35 });
+    expect(reconcileReviewedDraft(null, submitted, returned)).toBeNull();
   });
 
   it('closes only after the exact visible draft saves successfully', () => {

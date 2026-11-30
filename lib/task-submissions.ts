@@ -627,8 +627,11 @@ export async function prepareTaskReview(
   actor: TaskActivityActor | undefined,
   decision: 'approve' | 'request_changes',
   required = false,
+  expectedSubmissionId?: string,
 ): Promise<Review | null> {
   const submission = await getSubmission(db, projectId, taskId);
+  if (expectedSubmissionId && submission?.id !== expectedSubmissionId)
+    throw conflict();
   if (submission?.status !== 'pending') {
     if (decision === 'approve' && submission)
       throw new TaskSubmissionError(
@@ -727,16 +730,43 @@ export function statusReviewGuard(status: ColumnId, review: Review | null) {
   };
 }
 
+type ReturnRecipient = { userId: string; name: string; tokenId: string | null };
+
+async function getReturnRecipient(db: D1Database, review: Review) {
+  const { task, submission, actor } = review;
+  return db
+    .prepare(`SELECT u.id AS userId, COALESCE(a.name, u.name) AS name, a.id AS tokenId
+    FROM tasks t
+    JOIN projects p ON p.id = t.project_id
+    JOIN project_members pm ON pm.project_id = t.project_id
+    JOIN users u ON u.id = pm.user_id
+    LEFT JOIN agent_tokens a ON a.id = ? AND u.id = ? AND a.user_id = u.id
+      AND a.project_id = t.project_id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)
+    WHERE t.id = ? AND t.project_id = ? AND u.id IN (?, t.owner_id, p.owner_id, ?)
+    ORDER BY u.id = ? DESC, u.id = t.owner_id DESC, u.id = p.owner_id DESC LIMIT 1`)
+    .bind(
+      submission.submitter_token_id,
+      submission.submitter_user_id,
+      Date.now(),
+      task.id,
+      submission.project_id,
+      submission.submitter_user_id,
+      actor.actorId,
+      submission.submitter_user_id,
+    )
+    .first<ReturnRecipient>();
+}
+
 export function finalizeTaskReview(
   db: D1Database,
   review: Review,
   now: number,
-  reason?: string,
+  returned?: { reason: string; recipient: ReturnRecipient },
 ) {
   const { task, submission, actor, takeover } = review;
   const projectId = submission.project_id;
   const eventId = crypto.randomUUID();
-  const returned = reason !== undefined;
+  const reason = returned?.reason;
   return [
     prepareTaskActivityStatement(
       db,
@@ -749,7 +779,11 @@ export function finalizeTaskReview(
         kind: returned ? 'submission.changes_requested' : 'submission.accepted',
         summary: `${actor.actorName} ${takeover ? '接管验收并' : ''}${returned ? '退回了交付' : '通过了验收'}`,
         body: reason ?? null,
-        metadata: { submissionId: submission.id, takeover },
+        metadata: {
+          submissionId: submission.id,
+          takeover,
+          ...(returned ? { returnedToUserId: returned.recipient.userId } : {}),
+        },
         createdAt: now,
       },
       { onlyIfPreviousStatementChanged: true },
@@ -775,14 +809,14 @@ export function finalizeTaskReview(
       WHERE id = ? AND ${eventExistsSql}`)
       .bind(
         returned ? 1 : 0,
-        submission.submitter_token_id,
+        returned?.recipient.tokenId ?? null,
         now,
         returned ? 1 : 0,
-        returned ? submission.submitter_user_id : null,
+        returned?.recipient.userId ?? null,
         returned ? 1 : 0,
-        submission.submitter_token_id,
+        returned?.recipient.tokenId ?? null,
         now,
-        submission.submitter_token_id,
+        returned?.recipient.tokenId ?? null,
         returned ? 'developing' : null,
         reason ?? null,
         returned ? now : null,
@@ -798,13 +832,10 @@ export function finalizeTaskReview(
               task,
               projectId,
               actor.actorName,
-              {
-                userId: submission.submitter_user_id,
-                name: submission.submitter_name,
-              },
+              returned.recipient,
               'turn.rejected',
               null,
-              reason,
+              returned.reason,
             ),
           ),
         ]
@@ -818,6 +849,7 @@ export async function requestTaskChanges(
   actor: TaskActivityActor,
   expectedUpdatedAt: number,
   reason: string,
+  expectedSubmissionId?: string,
 ) {
   const db = database();
   const review = await prepareTaskReview(
@@ -827,13 +859,17 @@ export async function requestTaskChanges(
     actor,
     'request_changes',
     true,
+    expectedSubmissionId,
   );
   if (!review) throw conflict();
+  const recipient = await getReturnRecipient(db, review);
+  if (!recipient) throw conflict();
   const now = Math.max(Date.now(), review.task.updated_at + 1);
   const [result] = await db.batch([
     db
       .prepare(`UPDATE tasks SET updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL
-      AND updated_at = ? AND status = 'building' AND ${reviewerSql(false)}`)
+      AND updated_at = ? AND status = 'building' AND ${reviewerSql(false)}
+      AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)`)
       .bind(
         now,
         taskId,
@@ -841,8 +877,9 @@ export async function requestTaskChanges(
         expectedUpdatedAt,
         actor.actorId,
         review.submission.id,
+        recipient.userId,
       ),
-    ...finalizeTaskReview(db, review, now, reason),
+    ...finalizeTaskReview(db, review, now, { reason, recipient }),
   ]);
   if (!result?.meta.changes) throw conflict();
   await dispatchTaskEventNotifications();

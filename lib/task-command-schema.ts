@@ -99,12 +99,14 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('approve'),
     ...task,
     expectedUpdatedAt: revision,
+    expectedSubmissionId: identifier.max(120).optional(),
     mode: z.enum(['submission', 'mini_legacy']),
   }),
   z.object({
     type: z.literal('request_changes'),
     ...task,
     expectedUpdatedAt: revision,
+    expectedSubmissionId: identifier.max(120).optional(),
     reason: z.string().min(1).max(1000),
   }),
   z.object({

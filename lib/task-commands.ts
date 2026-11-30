@@ -227,6 +227,7 @@ export async function runTaskCommand(
         status: 'shipped',
         expectedUpdatedAt: input.expectedUpdatedAt,
         requireSubmission: !miniLegacy,
+        expectedSubmissionId: input.expectedSubmissionId,
         requireCompleteChecklist: miniLegacy,
         activity: { actor: activityActor },
       });
@@ -239,6 +240,7 @@ export async function runTaskCommand(
         activityActor,
         input.expectedUpdatedAt,
         input.reason,
+        input.expectedSubmissionId,
       );
       return getTaskById(projectId, input.taskId);
     case 'submit':
