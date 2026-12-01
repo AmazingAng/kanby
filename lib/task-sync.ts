@@ -34,6 +34,8 @@ type LiveFields = {
   acceptanceCriteria?: unknown;
   agentState?: unknown;
   agentPresence?: unknown;
+  githubLink?: unknown;
+  githubLinks?: unknown;
   submission?: unknown;
   reopenRequiresSubmission?: unknown;
   turn?: unknown;
@@ -48,6 +50,8 @@ export function mergeLiveFields<T extends LiveFields>(local: T, remote: T): T {
     acceptanceCriteria: remote.acceptanceCriteria,
     agentState: remote.agentState,
     agentPresence: remote.agentPresence,
+    githubLink: remote.githubLink,
+    githubLinks: remote.githubLinks,
     submission: remote.submission,
     reopenRequiresSubmission: remote.reopenRequiresSubmission,
     turn: remote.turn,

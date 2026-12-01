@@ -3,6 +3,7 @@ import {
   mapGitHubLinkRole,
   type GitHubDeliveryRole,
 } from '@/lib/github-link-role';
+import { isFailingCiStatus } from '@/lib/github-ci';
 import { pendingSubmissionSql } from '@/lib/task-submissions';
 import { database, ensureSchema, type ColumnId } from '@/lib/db';
 import type {
@@ -445,6 +446,9 @@ export async function saveGitHubTaskLink(
        issue_updated_at = COALESCE(MAX(github_task_links.issue_updated_at, excluded.issue_updated_at),
          excluded.issue_updated_at, github_task_links.issue_updated_at),
        updated_at = excluded.updated_at,
+       ci_status = CASE WHEN excluded.head_sha IS NOT NULL AND github_task_links.head_sha IS NOT excluded.head_sha
+         AND (github_task_links.head_updated_at IS NULL OR excluded.head_updated_at >= github_task_links.head_updated_at)
+         THEN NULL ELSE github_task_links.ci_status END,
        head_sha = CASE WHEN excluded.head_sha IS NOT NULL AND (github_task_links.head_updated_at IS NULL OR
          excluded.head_updated_at >= github_task_links.head_updated_at) THEN excluded.head_sha ELSE github_task_links.head_sha END,
        head_updated_at = CASE WHEN excluded.head_sha IS NOT NULL AND (github_task_links.head_updated_at IS NULL OR
@@ -1085,6 +1089,8 @@ export async function updateLinkedTasksFromGitHub(input: {
         .prepare(
           `UPDATE github_task_links
            SET title = ?, state = ?, url = ?, branch = COALESCE(?, branch), updated_at = ?,
+             ci_status = CASE WHEN ? IS NOT NULL AND head_sha IS NOT ?
+               AND (head_updated_at IS NULL OR ? >= head_updated_at) THEN NULL ELSE ci_status END,
              head_sha = CASE
                WHEN ? IS NULL THEN head_sha
                WHEN head_updated_at IS NULL OR ? > head_updated_at THEN ?
@@ -1103,6 +1109,9 @@ export async function updateLinkedTasksFromGitHub(input: {
           input.url,
           input.branch ?? null,
           now,
+          input.headSha ?? null,
+          input.headSha ?? null,
+          input.headUpdatedAt ?? null,
           input.headSha ?? null,
           input.headUpdatedAt ?? null,
           input.headSha ?? null,
@@ -1176,131 +1185,96 @@ export async function updateLinkedTasksFromGitHub(input: {
   if (statements.length > 0) await runBatches(db, statements);
 }
 
-export async function updateLinkedTaskCi(
-  repositoryId: string,
-  branch: string,
-  status: string,
-  activity?: GitHubTaskActivityInput,
-  projectIds?: string[],
-) {
-  await ensureSchema();
-  const db = database();
-  const now = Date.now();
-  const links = await db
-    .prepare(
-      `SELECT DISTINCT gtl.task_id, gtl.project_id, t.updated_at
-       FROM github_task_links gtl JOIN tasks t ON t.id = gtl.task_id AND t.project_id = gtl.project_id
-       WHERE gtl.repository_id = ? AND gtl.branch = ? AND gtl.kind = 'pull_request'`,
-    )
-    .bind(repositoryId, branch)
-    .all<{ task_id: string; project_id: string; updated_at: number }>();
-  const automation = new Map<string, GitHubAutomationSettings>();
-  await Promise.all(
-    [...new Set(links.results.map((link) => link.project_id))].map(
-      async (projectId) =>
-        automation.set(projectId, await getProjectGitHubAutomation(projectId)),
-    ),
-  );
-  const { prepareTaskActivityStatement } = await import('@/lib/task-activity');
-  const statements = links.results.flatMap((link) => {
-    if (projectIds && !projectIds.includes(link.project_id)) return [];
-    if (!automation.get(link.project_id)?.showCiFailures) return [];
-    const taskUpdatedAt = Math.max(now, Number(link.updated_at) + 1);
-    const updates: D1PreparedStatement[] = [
-      db
-        .prepare(
-          `UPDATE github_task_links SET ci_status = ?, updated_at = ? WHERE task_id = ? AND project_id = ?
-             AND repository_id = ? AND kind = 'pull_request' AND branch = ?`,
-        )
-        .bind(status, now, link.task_id, link.project_id, repositoryId, branch),
-      db
-        .prepare(
-          'UPDATE tasks SET updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL',
-        )
-        .bind(taskUpdatedAt, link.task_id, link.project_id),
-      db
-        .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
-        .bind(taskUpdatedAt, link.project_id),
-    ];
-    if (activity) {
-      updates.push(
-        prepareTaskActivityStatement(
-          db,
-          {
-            projectId: link.project_id,
-            taskId: link.task_id,
-            source: 'github',
-            kind: `github.ci.${status}`,
-            actorId: activity.actorLogin,
-            actorName: activity.actorLogin,
-            actorLogin: activity.actorLogin,
-            actorAvatarUrl: activity.actorAvatarUrl,
-            summary: `${activity.actorLogin} 更新了 CI`,
-            body: activity.summary,
-            metadata: { status, branch },
-            dedupeKey: `github:${activity.deliveryId}:${link.task_id}:ci`,
-            createdAt: taskUpdatedAt,
-          },
-          { onlyIfTaskUpdatedAt: taskUpdatedAt },
-        ),
-      );
-    }
-    return updates;
-  });
-  if (statements.length > 0) await runBatches(db, statements);
-}
+type LinkedWorkflowRun = {
+  repositoryId: string;
+  projectIds: string[];
+  branch: string;
+  headSha: string;
+  pullRequestNumbers: number[] | null;
+  status: string;
+  completed: boolean;
+  runId: number;
+  attempt: number;
+  occurredAt: number;
+  url: string | null;
+  actorLogin: string;
+  actorAvatarUrl: string | null;
+  summary: string;
+};
 
-export async function recordLinkedTaskPush(
-  repositoryId: string,
-  branch: string,
-  activity: GitHubTaskActivityInput,
-  projectIds?: string[],
-) {
+export async function updateLinkedTaskCi(run: LinkedWorkflowRun) {
   await ensureSchema();
   const db = database();
-  const now = Date.now();
+  // Keep this predicate on both the read and the write. A PR can close or
+  // change head between the lookup and the status update.
+  const match = `gtl.repository_id = ? AND gtl.branch = ? AND gtl.head_sha = ?
+    AND gtl.kind = 'pull_request' AND gtl.state = 'open'
+    AND gtl.project_id IN (SELECT value FROM json_each(?))
+    AND (? = 0 OR gtl.item_number IN (SELECT value FROM json_each(?)))
+    AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = gtl.task_id
+      AND t.project_id = gtl.project_id AND t.archived_at IS NULL)
+    AND EXISTS (SELECT 1 FROM github_project_repositories gpr WHERE gpr.project_id = gtl.project_id
+      AND gpr.repository_id = gtl.repository_id)
+    AND COALESCE((SELECT show_ci_failures FROM github_automation_settings gas
+      WHERE gas.project_id = gtl.project_id), 1) = 1`;
+  const bindings = [
+    run.repositoryId,
+    run.branch,
+    run.headSha,
+    JSON.stringify(run.projectIds),
+    Number(run.pullRequestNumbers !== null),
+    JSON.stringify(run.pullRequestNumbers),
+  ];
+  const { status } = run;
+  const activity = run.completed && isFailingCiStatus(status);
+  if (!activity) {
+    await db
+      .prepare(
+        `UPDATE github_task_links AS gtl SET ci_status = ? WHERE ${match}`,
+      )
+      .bind(status, ...bindings)
+      .run();
+    return;
+  }
+
   const links = await db
     .prepare(
-      `SELECT DISTINCT gtl.task_id, gtl.project_id, t.updated_at
-       FROM github_task_links gtl JOIN tasks t ON t.id = gtl.task_id AND t.project_id = gtl.project_id
-       WHERE gtl.repository_id = ? AND gtl.branch = ? AND gtl.kind = 'pull_request'
-         AND t.archived_at IS NULL`,
+      `SELECT DISTINCT gtl.task_id, gtl.project_id FROM github_task_links gtl WHERE ${match}`,
     )
-    .bind(repositoryId, branch)
-    .all<{ task_id: string; project_id: string; updated_at: number }>();
+    .bind(...bindings)
+    .all<{ task_id: string; project_id: string }>();
   const { prepareTaskActivityStatement } = await import('@/lib/task-activity');
-  const statements = links.results.flatMap((link) => {
-    if (projectIds && !projectIds.includes(link.project_id)) return [];
-    const taskUpdatedAt = Math.max(now, Number(link.updated_at) + 1);
-    return [
-      db
-        .prepare(
-          'UPDATE tasks SET updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL',
-        )
-        .bind(taskUpdatedAt, link.task_id, link.project_id),
-      db
-        .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
-        .bind(taskUpdatedAt, link.project_id),
-      prepareTaskActivityStatement(
-        db,
-        {
-          projectId: link.project_id,
-          taskId: link.task_id,
-          source: 'github',
-          kind: 'github.push',
-          actorId: activity.actorLogin,
-          actorName: activity.actorLogin,
-          actorLogin: activity.actorLogin,
-          actorAvatarUrl: activity.actorAvatarUrl,
-          summary: `${activity.actorLogin} 推送了代码`,
-          body: activity.summary,
-          metadata: { branch },
-          dedupeKey: `github:${activity.deliveryId}:${link.task_id}:push`,
-          createdAt: taskUpdatedAt,
+  const statements = links.results.flatMap((link) => [
+    db
+      .prepare(`UPDATE github_task_links AS gtl SET ci_status = ?
+        WHERE gtl.task_id = ? AND gtl.project_id = ? AND ${match}`)
+      .bind(status, link.task_id, link.project_id, ...bindings),
+    prepareTaskActivityStatement(
+      db,
+      {
+        projectId: link.project_id,
+        taskId: link.task_id,
+        source: 'github',
+        kind: `github.ci.${status}`,
+        actorId: run.actorLogin,
+        actorName: run.actorLogin,
+        actorLogin: run.actorLogin,
+        actorAvatarUrl: run.actorAvatarUrl,
+        summary: `${run.actorLogin} 更新了 CI`,
+        body: run.summary,
+        metadata: {
+          status,
+          branch: run.branch,
+          url: run.url,
+          headSha: run.headSha,
+          runId: run.runId,
+          attempt: run.attempt,
         },
-        { onlyIfTaskUpdatedAt: taskUpdatedAt },
-      ),
-    ];
-  });
+        dedupeKey: `github-ci:${run.repositoryId}:${run.runId}:${run.attempt}:${link.task_id}`,
+        createdAt: run.occurredAt,
+      },
+      { onlyIfPreviousStatementChanged: true },
+    ),
+  ]);
   if (statements.length > 0) await runBatches(db, statements);
 }

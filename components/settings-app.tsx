@@ -1249,7 +1249,7 @@ export function SettingsApp() {
                                   卡片显示 CI 失败
                                 </span>
                                 <span className="mt-0.5 block text-xs text-ink-faint">
-                                  仅提示，不改变任务状态
+                                  仅匹配当前 PR 的提交，失败会记入卡片动态
                                 </span>
                               </span>
                               <input

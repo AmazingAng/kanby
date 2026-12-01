@@ -1,7 +1,6 @@
 import {
   projectsForGitHubRepository,
   recordGitHubEvent,
-  recordLinkedTaskPush,
   updateLinkedTaskCi,
   updateLinkedTasksFromGitHub,
 } from '@/lib/github-db';
@@ -246,14 +245,16 @@ export async function processGitHubWebhook(
     const workflow = number(run.workflow_id);
     const runId = number(run.id);
     const occurredAt = Date.parse(text(run.updated_at));
+    const knownHead =
+      /^[0-9a-f]{40}$/.test(headSha) &&
+      String(number(object(run.head_repository).id)) === repositoryId;
     if (
       action === 'completed' &&
       text(run.conclusion) &&
-      /^[0-9a-f]{40}$/.test(headSha) &&
+      knownHead &&
       workflow > 0 &&
       runId > 0 &&
-      occurredAt > 0 &&
-      String(number(object(run.head_repository).id)) === repositoryId
+      occurredAt > 0
     ) {
       await verifyGitHubAcceptanceRun({
         repositoryId,
@@ -265,20 +266,38 @@ export async function processGitHubWebhook(
         passed: status === 'success',
       });
     }
-    if (branch)
-      await updateLinkedTaskCi(
+    if (branch && knownHead && runId > 0 && occurredAt > 0) {
+      const pullRequests = Array.isArray(run.pull_requests)
+        ? run.pull_requests
+        : [];
+      const pullRequestNumbers = pullRequests.length
+        ? pullRequests
+            .map(object)
+            .filter(
+              (pr) =>
+                String(number(object(object(pr.base).repo).id)) ===
+                repositoryId,
+            )
+            .map((pr) => number(pr.number))
+            .filter((value) => value > 0)
+        : null;
+      await updateLinkedTaskCi({
         repositoryId,
+        projectIds: projects,
         branch,
+        headSha,
+        pullRequestNumbers,
         status,
-        {
-          deliveryId,
-          action,
-          actorLogin,
-          actorAvatarUrl,
-          summary,
-        },
-        projects,
-      );
+        completed: action === 'completed',
+        runId,
+        attempt: Math.max(1, number(run.run_attempt)),
+        occurredAt,
+        url: targetUrl,
+        actorLogin,
+        actorAvatarUrl,
+        summary,
+      });
+    }
   } else if (event === 'push') {
     const commits = Array.isArray(payload.commits)
       ? payload.commits
@@ -291,21 +310,12 @@ export async function processGitHubWebhook(
       commits.unshift(headMessage);
     title = (headMessage || 'New push').split('\n')[0].slice(0, 160);
     targetUrl = text(commit.url) || text(payload.compare) || null;
-    const branch = text(payload.ref).replace('refs/heads/', '');
-    summary = `${repoName} · ${branch || 'push'}`;
-    if (branch) {
-      await recordLinkedTaskPush(
-        repositoryId,
-        branch,
-        {
-          deliveryId,
-          action,
-          actorLogin,
-          actorAvatarUrl,
-          summary,
-        },
-        projects,
-      );
+    const ref = text(payload.ref);
+    const branch = ref.startsWith('refs/heads/')
+      ? ref.slice('refs/heads/'.length)
+      : '';
+    summary = `${repoName} · ${branch || ref || 'push'}`;
+    if (branch && payload.deleted !== true) {
       await recordReferencedPush({
         projectIds: projects,
         repositoryId,

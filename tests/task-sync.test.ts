@@ -52,6 +52,26 @@ describe('task editor synchronization', () => {
     expect(mergeLiveFields(local, { ...remote, updatedAt: 34 })).toBe(local);
   });
 
+  it('shows current PR checks in an open editor at the same task revision', () => {
+    const local = {
+      updatedAt: 35,
+      note: 'Displayed note',
+      githubLink: { ciStatus: 'queued' },
+      githubLinks: [{ ciStatus: 'queued' }],
+    };
+    const remote = {
+      ...local,
+      note: 'A note outside this check update',
+      githubLink: { ciStatus: 'failure' },
+      githubLinks: [{ ciStatus: 'failure' }],
+    };
+    expect(mergeLiveFields(local, remote)).toEqual({
+      ...local,
+      githubLink: remote.githubLink,
+      githubLinks: remote.githubLinks,
+    });
+  });
+
   const base = {
     id: 'task-1',
     title: 'Title',

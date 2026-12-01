@@ -110,9 +110,13 @@ export function extractKanbyTaskReference(input: {
     const key = source.match(/(?:^|[^A-Z0-9])KANBY-(\d{1,9})(?![A-Z0-9])/i);
     if (key) return `kanby-${Number(key[1])}`;
   }
-  const trailer = input.body?.match(
-    /(?:^|\n)\s*Kanby-Task:\s*([0-9a-f][0-9a-f-]{7,79})\s*(?:\n|$)/i,
-  );
+  const trailer = [input.body, ...(input.commits ?? [])]
+    .map((message) =>
+      message?.match(
+        /(?:^|\n)\s*Kanby-Task:\s*([0-9a-f][0-9a-f-]{7,79})\s*(?:\n|$)/i,
+      ),
+    )
+    .find(Boolean);
   const branch = input.branch?.match(
     /^kanby\/([0-9a-f][0-9a-f-]{7,79})(?:[-_/].*)?$/i,
   );

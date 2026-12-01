@@ -2,10 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   projectGitHubSettings,
-  recordLinkedTaskPush,
   saveGitHubInstallation,
   startGitHubDelivery,
-  updateLinkedTaskCi,
   updateLinkedTasksFromGitHub,
 } from '@/lib/github-db';
 import { canUserManageGitHubInstallation } from '@/lib/github-access';
@@ -171,96 +169,6 @@ describe('GitHub installation boundaries', () => {
         kind: 'github.pull_request.opened',
         actor_login: 'alice',
         body: 'xapi-labs/kanby #32 · opened',
-      },
-    ]);
-  });
-
-  it('routes Push activity only to tasks linked to the pushed branch', async () => {
-    const linked = seedTask(database, { id: 'task-linked-push' });
-    const unrelated = seedTask(database, { id: 'task-unrelated-push' });
-    const now = Date.now();
-    database.sqlite
-      .prepare(
-        `INSERT INTO github_repositories
-         (id, installation_id, name, full_name, html_url, default_branch, private, active, updated_at)
-         VALUES ('repository-push', 'installation-push', 'kanby', 'xapi-labs/kanby', 'https://github.com/xapi-labs/kanby', 'main', 1, 1, ?)`,
-      )
-      .run(now);
-    const insertLink = database.sqlite.prepare(
-      `INSERT INTO github_task_links
-       (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at)
-       VALUES (?, 'project-1', 'repository-push', 'pull_request', ?, ?, ?, ?, 'open', NULL, ?)`,
-    );
-    insertLink.run(
-      linked.id,
-      41,
-      'activity-timeline',
-      'https://github.com/xapi-labs/kanby/pull/41',
-      'Activity timeline',
-      now,
-    );
-    insertLink.run(
-      unrelated.id,
-      42,
-      'other-branch',
-      'https://github.com/xapi-labs/kanby/pull/42',
-      'Other work',
-      now,
-    );
-
-    await recordLinkedTaskPush('repository-push', 'activity-timeline', {
-      deliveryId: 'delivery-push-linked',
-      action: 'pushed',
-      actorLogin: 'alice',
-      actorAvatarUrl: null,
-      summary: 'xapi-labs/kanby · activity-timeline',
-    });
-
-    const events = database.sqlite
-      .prepare(
-        "SELECT task_id FROM task_events WHERE source = 'github' AND kind = 'github.push'",
-      )
-      .all() as { task_id: string }[];
-    expect(events).toEqual([{ task_id: linked.id }]);
-  });
-
-  it('coalesces replayed CI updates on a linked Pull Request', async () => {
-    const task = seedTask(database, { id: 'task-linked-ci' });
-    const now = Date.now();
-    database.sqlite
-      .prepare(
-        `INSERT INTO github_repositories
-         (id, installation_id, name, full_name, html_url, default_branch, private, active, updated_at)
-         VALUES ('repository-ci', 'installation-ci', 'kanby', 'xapi-labs/kanby', 'https://github.com/xapi-labs/kanby', 'main', 1, 1, ?)`,
-      )
-      .run(now);
-    database.sqlite
-      .prepare(
-        `INSERT INTO github_task_links
-         (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at)
-         VALUES (?, 'project-1', 'repository-ci', 'pull_request', 51, 'ci-branch', 'https://github.com/xapi-labs/kanby/pull/51', 'CI work', 'open', NULL, ?)`,
-      )
-      .run(task.id, now);
-    const activity = {
-      deliveryId: 'delivery-ci-linked',
-      action: 'completed',
-      actorLogin: 'github-actions',
-      actorAvatarUrl: null,
-      summary: 'xapi-labs/kanby · ci-branch · success',
-    };
-
-    await updateLinkedTaskCi('repository-ci', 'ci-branch', 'success', activity);
-    await updateLinkedTaskCi('repository-ci', 'ci-branch', 'success', activity);
-
-    const events = database.sqlite
-      .prepare(
-        "SELECT kind, body FROM task_events WHERE task_id = ? AND source = 'github'",
-      )
-      .all(task.id) as { kind: string; body: string | null }[];
-    expect(events).toEqual([
-      {
-        kind: 'github.ci.success',
-        body: 'xapi-labs/kanby · ci-branch · success',
       },
     ]);
   });

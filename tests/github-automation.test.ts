@@ -155,6 +155,34 @@ function pullRequestPayload(input: {
   };
 }
 
+function workflowPayload(
+  branch: string,
+  action: string,
+  status: string,
+  updates: Record<string, unknown> = {},
+) {
+  return {
+    action,
+    installation: { id: 77 },
+    repository: { id: 1, full_name: 'xapi-labs/kanby' },
+    sender: { login: 'github-actions' },
+    workflow_run: {
+      id: 91,
+      run_attempt: 1,
+      workflow_id: 42,
+      name: 'test',
+      head_branch: branch,
+      head_sha: 'a'.repeat(40),
+      head_repository: { id: 1 },
+      conclusion: action === 'completed' ? status : null,
+      status: action === 'completed' ? 'completed' : status,
+      updated_at: '2026-10-01T10:01:00Z',
+      html_url: 'https://github.com/xapi-labs/kanby/actions/runs/91',
+      ...updates,
+    },
+  };
+}
+
 it('migrates legacy GitHub completion while preserving off and explicit column settings', () => {
   const db = new TestD1Database();
   try {
@@ -2521,98 +2549,300 @@ describe('project GitHub automation', () => {
     expect((await item())?.evidence).toBeUndefined();
   });
 
-  it('shows a failing CI conclusion without changing workflow status, then clears it', async () => {
-    const task = seedTask(database, { id: 'task-ci-automation' });
-    database.sqlite
-      .prepare("UPDATE tasks SET status = 'building' WHERE id = ?")
-      .run(task.id);
+  function seedPrForActivity(input: {
+    id: string;
+    number: number;
+    branch?: string;
+    state?: string;
+    head?: string;
+    ciStatus?: string;
+    archived?: boolean;
+  }) {
+    const task = seedTask(database, { id: input.id });
     database.sqlite
       .prepare(
         `INSERT INTO github_task_links
-         (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at)
-         VALUES (?, 'project-1', '1', 'pull_request', 55, 'ci-branch', 'https://github.com/xapi-labs/kanby/pull/55', 'CI work', 'open', NULL, ?)`,
+         (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at, head_sha)
+         VALUES (?, 'project-1', '1', 'pull_request', ?, ?, ?, 'CI work', ?, ?, ?, ?)`,
       )
-      .run(task.id, Date.now());
-    const workflow = (conclusion: string) => ({
-      action: 'completed',
-      installation: { id: 77 },
-      repository: { id: 1, full_name: 'xapi-labs/kanby' },
-      sender: { login: 'github-actions' },
-      workflow_run: {
-        name: 'test',
-        head_branch: 'ci-branch',
-        conclusion,
-        status: 'completed',
-        html_url: 'https://github.com/xapi-labs/kanby/actions/runs/1',
-      },
-    });
+      .run(
+        task.id,
+        input.number,
+        input.branch ?? 'staging',
+        `https://github.com/xapi-labs/kanby/pull/${input.number}`,
+        input.state ?? 'open',
+        input.ciStatus ?? null,
+        task.updatedAt,
+        input.head ?? 'a'.repeat(40),
+      );
+    if (input.archived)
+      database.sqlite
+        .prepare('UPDATE tasks SET archived_at = 1 WHERE id = ?')
+        .run(task.id);
+    return task;
+  }
 
-    await signedWebhook(
-      'workflow_run',
-      'delivery-ci-fail',
-      workflow('failure'),
+  function ciStatuses() {
+    return database.sqlite
+      .prepare(
+        'SELECT item_number AS number, ci_status AS status FROM github_task_links ORDER BY item_number',
+      )
+      .all();
+  }
+
+  function ciActivity() {
+    return database.sqlite
+      .prepare(
+        "SELECT task_id AS task, kind, dedupe_key FROM task_events WHERE kind LIKE 'github.ci.%' ORDER BY task_id, dedupe_key",
+      )
+      .all();
+  }
+
+  it('keeps unmatched staging pushes in repository activity and records explicit card references', async () => {
+    const released = seedPrForActivity({
+      id: 'released-staging',
+      number: 931,
+      state: 'merged',
+    });
+    const open = seedPrForActivity({ id: 'active-staging', number: 932 });
+    const targeted = seedTask(database, { id: 'c1a005e0-referenced-push' });
+    const push = (delivery: string, overrides: Record<string, unknown> = {}) =>
+      signedWebhook('push', delivery, {
+        installation: { id: 77 },
+        repository: { id: 1, full_name: 'xapi-labs/kanby' },
+        sender: { login: 'release-backsync[bot]' },
+        ref: 'refs/heads/staging',
+        commits: [{ message: 'Sync the release branch' }],
+        ...overrides,
+      });
+    expect((await push('staging-release-backsync')).status).toBe(200);
+    expect(
+      (
+        await push('staging-explicit-reference', {
+          commits: [{ message: 'Fix a regression\n\nKanby-Task: c1a005e0' }],
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await push('tag-explicit-reference', {
+          ref: 'refs/tags/v1.0.0',
+          commits: [{ message: 'Tag release\n\nKanby-Task: c1a005e0' }],
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await push('deleted-branch-explicit-reference', {
+          deleted: true,
+          commits: [{ message: 'Delete branch\n\nKanby-Task: c1a005e0' }],
+        })
+      ).status,
+    ).toBe(200);
+
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT task_id AS task, kind FROM task_events WHERE kind LIKE 'github.push%'",
+        )
+        .all(),
+    ).toEqual([{ task: targeted.id, kind: 'github.push.referenced' }]);
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS count FROM github_events WHERE kind = 'push'",
+        )
+        .get(),
+    ).toEqual({ count: 4 });
+    expect((await getTask('project-1', released.id))?.updatedAt).toBe(
+      released.updatedAt,
+    );
+    expect((await getTask('project-1', open.id))?.updatedAt).toBe(
+      open.updatedAt,
+    );
+  });
+
+  it('matches workflows only to open PRs on the exact current head and source repository', async () => {
+    const match = seedPrForActivity({ id: 'matching-pr', number: 55 });
+    seedPrForActivity({ id: 'old-head', number: 56, head: 'b'.repeat(40) });
+    seedPrForActivity({ id: 'already-merged', number: 57, state: 'merged' });
+    seedPrForActivity({ id: 'already-closed', number: 58, state: 'closed' });
+    seedPrForActivity({ id: 'archived', number: 59, archived: true });
+    seedPrForActivity({ id: 'parallel-pr', number: 60 });
+    seedPrForActivity({ id: 'other-branch', number: 61, branch: 'other' });
+    const run = (delivery: string, updates: Record<string, unknown> = {}) =>
+      signedWebhook(
+        'workflow_run',
+        delivery,
+        workflowPayload('staging', 'completed', 'failure', updates),
+      );
+    expect(
+      (await run('fork-workflow', { head_repository: { id: 17 } })).status,
+    ).toBe(200);
+    expect((await run('unknown-head-workflow', { head_sha: '' })).status).toBe(
+      200,
     );
     expect(
-      database.sqlite
-        .prepare('SELECT status FROM tasks WHERE id = ?')
-        .get(task.id),
-    ).toEqual({ status: 'building' });
+      (
+        await run('other-target-workflow', {
+          pull_requests: [{ number: 55, base: { repo: { id: 17 } } }],
+        })
+      ).status,
+    ).toBe(200);
+    expect(ciActivity()).toEqual([]);
+    expect(ciStatuses()).toEqual(
+      [55, 56, 57, 58, 59, 60, 61].map((number) => ({ number, status: null })),
+    );
+
     expect(
-      database.sqlite
-        .prepare('SELECT ci_status FROM github_task_links WHERE task_id = ?')
-        .get(task.id),
-    ).toEqual({ ci_status: 'failure' });
+      (
+        await run('same-repo-current-head', {
+          pull_requests: [55, 56, 57, 58, 59, 61].map((number) => ({
+            number,
+            base: { repo: { id: 1 } },
+          })),
+        })
+      ).status,
+    ).toBe(200);
+    expect(ciStatuses()).toEqual(
+      [55, 56, 57, 58, 59, 60, 61].map((number) => ({
+        number,
+        status: number === 55 ? 'failure' : null,
+      })),
+    );
+    expect(ciActivity()).toEqual([
+      expect.objectContaining({ task: match.id, kind: 'github.ci.failure' }),
+    ]);
+  });
+
+  it('updates CI state without touching the task revision and logs each failed workflow attempt once', async () => {
+    const task = seedPrForActivity({
+      id: 'task-ci-automation',
+      number: 55,
+      branch: 'ci-branch',
+    });
+    const run = (
+      delivery: string,
+      action: string,
+      status: string,
+      updates?: Record<string, unknown>,
+    ) =>
+      signedWebhook(
+        'workflow_run',
+        delivery,
+        workflowPayload('ci-branch', action, status, updates),
+      );
+    for (const [action, status] of [
+      ['requested', 'queued'],
+      ['in_progress', 'in_progress'],
+      ['completed', 'success'],
+    ]) {
+      expect((await run(`ci-${status}`, action, status)).status).toBe(200);
+      expect(ciStatuses()).toEqual([{ number: 55, status }]);
+    }
+    expect(ciActivity()).toEqual([]);
+    for (const [delivery, attempt] of [
+      ['ci-failure', 1],
+      ['ci-same-failure-new-delivery', 1],
+      ['ci-retry-failure', 2],
+    ] as const)
+      expect(
+        (
+          await run(delivery, 'completed', 'failure', {
+            id: 92,
+            run_attempt: attempt,
+          })
+        ).status,
+      ).toBe(200);
+    expect(ciActivity()).toEqual(
+      Array.from({ length: 2 }, () =>
+        expect.objectContaining({
+          task: task.id,
+          kind: 'github.ci.failure',
+        }),
+      ),
+    );
+    expect(ciStatuses()).toEqual([{ number: 55, status: 'failure' }]);
+    expect((await getTask('project-1', task.id))?.updatedAt).toBe(
+      task.updatedAt,
+    );
     expect(isFailingCiStatus('failure')).toBe(true);
     expect(isFailingCiStatus('success')).toBe(false);
 
-    await signedWebhook(
-      'workflow_run',
-      'delivery-ci-success',
-      workflow('success'),
-    );
     expect(
-      database.sqlite
-        .prepare('SELECT ci_status FROM github_task_links WHERE task_id = ?')
-        .get(task.id),
-    ).toEqual({ ci_status: 'success' });
+      (
+        await signedWebhook(
+          'pull_request',
+          'ci-head-changed',
+          pullRequestPayload({
+            action: 'synchronize',
+            number: 55,
+            branch: 'ci-branch',
+            headSha: 'b'.repeat(40),
+            at: '2026-10-01T10:02:00Z',
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(ciStatuses()).toEqual([{ number: 55, status: null }]);
+    expect(
+      (await run('ci-late-old-head', 'completed', 'failure', { id: 93 }))
+        .status,
+    ).toBe(200);
+    expect(ciStatuses()).toEqual([{ number: 55, status: null }]);
+    expect(ciActivity()).toHaveLength(2);
+  });
+
+  it('rechecks the PR head inside the CI write when it changes concurrently', async () => {
+    const task = seedPrForActivity({
+      id: 'head-changes-during-ci',
+      number: 55,
+    });
+    const batch = database.batch.bind(database);
+    const race = vi
+      .spyOn(database, 'batch')
+      .mockImplementationOnce(async (statements) => {
+        database.sqlite
+          .prepare(
+            'UPDATE github_task_links SET head_sha = ? WHERE task_id = ?',
+          )
+          .run('b'.repeat(40), task.id);
+        return batch(statements);
+      });
+    expect(
+      (
+        await signedWebhook(
+          'workflow_run',
+          'late-ci-race',
+          workflowPayload('staging', 'completed', 'failure'),
+        )
+      ).status,
+    ).toBe(200);
+    expect(race).toHaveBeenCalledOnce();
+    expect(ciStatuses()).toEqual([{ number: 55, status: null }]);
+    expect(ciActivity()).toEqual([]);
   });
 
   it('clears and suppresses task CI state when the project warning rule is off', async () => {
-    const task = seedTask(database, { id: 'task-ci-disabled' });
-    database.sqlite
-      .prepare(
-        `INSERT INTO github_task_links
-         (task_id, project_id, repository_id, kind, item_number, branch, url, title, state, ci_status, updated_at)
-         VALUES (?, 'project-1', '1', 'pull_request', 56, 'ci-off', 'https://github.com/xapi-labs/kanby/pull/56', 'CI disabled', 'open', 'failure', ?)`,
-      )
-      .run(task.id, Date.now());
+    seedPrForActivity({
+      id: 'task-ci-disabled',
+      number: 56,
+      branch: 'ci-off',
+      ciStatus: 'failure',
+    });
     await setProjectGitHubAutomation('project-1', 'user-1', {
       ...DEFAULT_GITHUB_AUTOMATION,
       showCiFailures: false,
     });
-    expect(
-      database.sqlite
-        .prepare('SELECT ci_status FROM github_task_links WHERE task_id = ?')
-        .get(task.id),
-    ).toEqual({ ci_status: null });
+    expect(ciStatuses()).toEqual([{ number: 56, status: null }]);
 
-    await signedWebhook('workflow_run', 'delivery-ci-off', {
-      action: 'completed',
-      installation: { id: 77 },
-      repository: { id: 1, full_name: 'xapi-labs/kanby' },
-      sender: { login: 'github-actions' },
-      workflow_run: {
-        name: 'test',
-        head_branch: 'ci-off',
-        conclusion: 'failure',
-        status: 'completed',
-        html_url: 'https://github.com/xapi-labs/kanby/actions/runs/2',
-      },
-    });
-    expect(
-      database.sqlite
-        .prepare('SELECT ci_status FROM github_task_links WHERE task_id = ?')
-        .get(task.id),
-    ).toEqual({ ci_status: null });
+    const response = await signedWebhook(
+      'workflow_run',
+      'delivery-ci-off',
+      workflowPayload('ci-off', 'completed', 'failure'),
+    );
+    expect(response.status).toBe(200);
+    expect(ciStatuses()).toEqual([{ number: 56, status: null }]);
+    expect(ciActivity()).toEqual([]);
   });
 });
