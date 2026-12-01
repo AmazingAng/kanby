@@ -151,6 +151,12 @@ function replay(decision: Awaited<ReturnType<typeof idempotent>>) {
       'Idempotency key was used for another operation or payload',
       409,
     );
+  if (decision.kind === 'outcome_unknown')
+    return fail(
+      'idempotency_outcome_unknown',
+      'Check whether the original operation took effect before issuing another mutation',
+      409,
+    );
   if (decision.kind === 'in_progress')
     return fail(
       'idempotency_in_progress',

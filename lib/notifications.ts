@@ -196,6 +196,7 @@ export type TaskNotification = {
   taskTitle: string;
   kind: NotificationEventKind;
   actorName: string;
+  actorId?: string;
   recipients: { userId: string; name: string }[];
   reasonLabel: string | null;
   note: string | null;
@@ -370,20 +371,28 @@ async function deliver(channel: ChannelRow, text: string) {
 
 async function recordDelivery(
   channel: { id: string; kind: string },
-  event: TaskNotification,
+  event: {
+    projectId: string;
+    taskId: string | null;
+    kind: string;
+    actorId?: string;
+  },
   error: string | null,
   deliveryId: string = crypto.randomUUID(),
+  recipientKey?: string,
+  suppression?: string,
 ) {
-  if (error)
+  if (error && !suppression)
     // Never log the webhook URL: it embeds the bot key.
     console.error(
       `Kanby notification ${channel.kind} channel ${channel.id} failed: ${error}`,
     );
   await database()
     .prepare(
-      `INSERT INTO notification_deliveries (id, project_id, channel_id, task_id, event_kind, status, error, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET status = excluded.status, error = excluded.error, created_at = excluded.created_at`,
+      `INSERT INTO notification_deliveries (id, project_id, channel_id, task_id, event_kind, status, error, created_at, recipient_key, sender_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET status = excluded.status, error = excluded.error,
+         created_at = excluded.created_at, recipient_key = excluded.recipient_key, sender_key = excluded.sender_key`,
     )
     .bind(
       deliveryId,
@@ -391,12 +400,103 @@ async function recordDelivery(
       channel.id,
       event.taskId,
       event.kind,
-      error ? 'failed' : channel.kind === 'meow' ? 'accepted' : 'sent',
-      error,
+      suppression
+        ? 'suppressed'
+        : error
+          ? 'failed'
+          : channel.kind === 'meow'
+            ? 'accepted'
+            : 'sent',
+      suppression ?? error,
       Date.now(),
+      recipientKey ?? null,
+      event.actorId ?? null,
     )
     .run();
 }
+
+export const NOTIFICATION_COALESCE_MS = 2 * 60_000;
+/**
+ * @-mentions from one sender in one project reach one member at most this
+ * many times per rolling hour. Caps are counted per sender, project and kind
+ * (mentions and turn changes separately), so nobody can use up the budget
+ * that other senders' or other kinds of notifications need. Account notices
+ * are never capped.
+ */
+export const NOTIFICATION_HOURLY_CAP = 20;
+/**
+ * Turn changes (assignment/handoff) are part of normal work, so their cap is
+ * looser; it only stops one sender bouncing cards at a member in a loop.
+ */
+export const NOTIFICATION_TURN_HOURLY_CAP = 60;
+/** Project bot channels are shared, so they get their own, higher caps. */
+export const NOTIFICATION_CHANNEL_HOURLY_CAP = 60;
+export const NOTIFICATION_TURN_CHANNEL_HOURLY_CAP = 180;
+
+const isTurnKind = (kind: string) => kind.startsWith('turn.');
+
+export type SuppressionReason = 'coalesced' | 'hourly_cap';
+
+/**
+ * Decides, before anything is sent, which recipients may be notified about
+ * this event now. Only successful deliveries in this project count.
+ * Suppressed decisions are logged as `suppressed` deliveries.
+ */
+export async function throttleRecipients(
+  recipientKeys: string[],
+  event: Pick<TaskNotification, 'projectId' | 'taskId' | 'kind'> & {
+    senderKey: string | null;
+  },
+  now = Date.now(),
+) {
+  const decisions = new Map<string, SuppressionReason | null>();
+  if (recipientKeys.length === 0) return decisions;
+  const recent = await database()
+    .prepare(
+      `SELECT recipient_key, task_id, event_kind, sender_key, created_at FROM notification_deliveries
+       WHERE recipient_key IN (SELECT value FROM json_each(?))
+         AND project_id = ? AND status IN ('sent', 'accepted') AND created_at > ?`,
+    )
+    .bind(JSON.stringify(recipientKeys), event.projectId, now - 60 * 60_000)
+    .all<{
+      recipient_key: string;
+      task_id: string | null;
+      event_kind: string;
+      sender_key: string | null;
+      created_at: number;
+    }>();
+  for (const key of recipientKeys) {
+    const rows = recent.results.filter((row) => row.recipient_key === key);
+    const coalesced = rows.some(
+      (row) =>
+        row.task_id === event.taskId &&
+        row.event_kind === event.kind &&
+        row.sender_key === event.senderKey &&
+        Number(row.created_at) > now - NOTIFICATION_COALESCE_MS,
+    );
+    const turn = isTurnKind(event.kind);
+    const channel = key.startsWith('channel:');
+    const cap = turn
+      ? channel
+        ? NOTIFICATION_TURN_CHANNEL_HOURLY_CAP
+        : NOTIFICATION_TURN_HOURLY_CAP
+      : channel
+        ? NOTIFICATION_CHANNEL_HOURLY_CAP
+        : NOTIFICATION_HOURLY_CAP;
+    const capped =
+      rows.filter(
+        (row) =>
+          isTurnKind(row.event_kind) === turn &&
+          row.sender_key === event.senderKey,
+      ).length >= cap;
+    decisions.set(key, coalesced ? 'coalesced' : capped ? 'hourly_cap' : null);
+  }
+  return decisions;
+}
+
+const userKey = (userId: string) => `user:${userId}`;
+const channelKey = (channel: Pick<ChannelRow, 'id' | 'user_id'>) =>
+  channel.user_id ? userKey(channel.user_id) : `channel:${channel.id}`;
 
 export async function sendTaskNotification(
   event: TaskNotification,
@@ -410,7 +510,7 @@ export async function sendTaskNotification(
       id &&
       (await database()
         .prepare(
-          "SELECT 1 FROM notification_deliveries WHERE id = ? AND status IN ('sent', 'accepted')",
+          "SELECT 1 FROM notification_deliveries WHERE id = ? AND status IN ('sent', 'accepted', 'suppressed')",
         )
         .bind(id)
         .first()),
@@ -436,10 +536,49 @@ export async function sendTaskNotification(
     for (const row of previous.results)
       configuredMeow.add(row.channel_id.slice('meow:'.length));
   }
+  const channels = await database()
+    .prepare(
+      `SELECT id, project_id, user_id, kind, webhook_url, secret, enabled, updated_at
+       FROM notification_channels
+       WHERE project_id = ? AND enabled = 1
+         AND (user_id IS NULL OR user_id IN (SELECT value FROM json_each(?)))`,
+    )
+    .bind(event.projectId, JSON.stringify(recipientIds))
+    .all<ChannelRow>();
+  const decisions = await throttleRecipients(
+    [
+      ...new Set([
+        ...recipientIds.map(userKey),
+        ...channels.results.map(channelKey),
+      ]),
+    ],
+    { ...event, senderKey: event.actorId ?? null },
+  );
+  const suppressed = new Set<string>();
+  async function suppress(channel: { id: string; kind: string }, key: string) {
+    const reason = decisions.get(key);
+    if (!reason) return false;
+    if (!suppressed.has(key)) {
+      suppressed.add(key);
+      await recordDelivery(
+        channel,
+        event,
+        null,
+        deliveryId(channel.id),
+        key,
+        reason,
+      );
+    }
+    return true;
+  }
   const meowResults = await Promise.all(
     [...activeMeow].map(async (userId) => {
       const channel = `meow:${userId}`;
-      if (await alreadySent(channel)) return true;
+      if (
+        (await alreadySent(channel)) ||
+        (await suppress({ id: channel, kind: 'meow' }, userKey(userId)))
+      )
+        return true;
       const names = event.recipients
         .filter((r) => r.userId === userId)
         .map((r) => r.name);
@@ -471,7 +610,13 @@ export async function sendTaskNotification(
         'attention',
         id,
       );
-      await recordDelivery({ id: channel, kind: 'meow' }, event, error, id);
+      await recordDelivery(
+        { id: channel, kind: 'meow' },
+        event,
+        error,
+        id,
+        userKey(userId),
+      );
       return !error;
     }),
   );
@@ -485,7 +630,10 @@ export async function sendTaskNotification(
   await Promise.all(
     [...weixinUsers].map(async (userId) => {
       const channel = `weixin:${userId}`;
-      if (await alreadySent(channel)) {
+      if (
+        (await alreadySent(channel)) ||
+        (await suppress({ id: channel, kind: 'weixin' }, userKey(userId)))
+      ) {
         deliveredByWeixin.add(userId);
         return;
       }
@@ -502,20 +650,12 @@ export async function sendTaskNotification(
         event,
         error,
         deliveryId(channel),
+        userKey(userId),
       ).catch((logError: unknown) =>
         console.error('Kanby notification log failed', logError),
       );
     }),
   );
-  const channels = await database()
-    .prepare(
-      `SELECT id, project_id, user_id, kind, webhook_url, secret, enabled, updated_at
-       FROM notification_channels
-       WHERE project_id = ? AND enabled = 1
-         AND (user_id IS NULL OR user_id IN (SELECT value FROM json_each(?)))`,
-    )
-    .bind(event.projectId, JSON.stringify(recipientIds))
-    .all<ChannelRow>();
   const results = await Promise.all(
     channels.results
       .filter(
@@ -526,7 +666,11 @@ export async function sendTaskNotification(
       )
       .map(async (channel) => {
         const userId = channel.user_id;
-        if (await alreadySent(channel.id)) return { userId, sent: true };
+        if (
+          (await alreadySent(channel.id)) ||
+          (await suppress(channel, channelKey(channel)))
+        )
+          return { userId, sent: true };
         const names = userId
           ? event.recipients
               .filter((recipient) => recipient.userId === userId)
@@ -538,6 +682,7 @@ export async function sendTaskNotification(
           event,
           error,
           deliveryId(channel.id),
+          channelKey(channel),
         ).catch((logError: unknown) =>
           console.error('Kanby notification log failed', logError),
         );
@@ -555,4 +700,59 @@ export async function sendTaskNotification(
         deliveredByWeixin.has(userId) || fallbackRecipients.has(userId),
     )
   );
+}
+
+export async function sendMemberNotice(
+  userId: string,
+  kind: string,
+  text: string,
+) {
+  if (recoverySnapshot()) return;
+  await ensureSchema();
+  if ((await meowProvider.activeUsers([userId])).has(userId)) {
+    await meowProvider.send(userId, text, {}, 'attention');
+    return;
+  }
+  if (
+    (await wechatProvider.activeUsers([userId])).has(userId) &&
+    !(await wechatProvider.send(userId, text))
+  )
+    return;
+  const channels = await database()
+    .prepare(`SELECT id, project_id, user_id, kind, webhook_url, secret, enabled, updated_at
+       FROM notification_channels WHERE user_id = ? AND enabled = 1 ORDER BY created_at`)
+    .bind(userId)
+    .all<ChannelRow>();
+  const seen = new Set<string>();
+  await Promise.all(
+    channels.results.map(async (channel) => {
+      if (seen.has(channel.webhook_url)) return;
+      seen.add(channel.webhook_url);
+      await recordDelivery(
+        channel,
+        { projectId: channel.project_id, taskId: null, kind },
+        await deliver(channel, text),
+        undefined,
+        userKey(userId),
+      );
+    }),
+  );
+}
+
+export async function notifyMember(userId: string, kind: string, text: string) {
+  const work = sendMemberNotice(userId, kind, text).catch((error: unknown) =>
+    console.error('Kanby member notice failed', error),
+  );
+  const runtime = (await import('cloudflare:workers')) as {
+    waitUntil?: (promise: Promise<unknown>) => void;
+  };
+  try {
+    if (runtime.waitUntil) {
+      runtime.waitUntil(work);
+      return;
+    }
+  } catch {
+    // Tests and worker runtimes without a request context wait inline.
+  }
+  await work;
 }

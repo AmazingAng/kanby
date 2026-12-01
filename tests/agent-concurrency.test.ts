@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { POST, PATCH } from '@/app/api/v1/tasks/route';
 
@@ -64,6 +64,53 @@ describe('Agent mutation coordination', () => {
         (response) => response.status === 201 || response.status === 409,
       ),
     ).toBe(true);
+  });
+
+  it('does not rerun a committed create when saving its idempotent response fails', async () => {
+    const title = 'A create with an interrupted response';
+    const note = 'Initial task details';
+    const key = 'interrupted-create';
+    const request = () =>
+      new Request(`${origin}/api/v1/tasks`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokenOne}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': key,
+        },
+        body: JSON.stringify({ title, note }),
+      });
+    const prepare = database.prepare.bind(database);
+    const fault = vi.spyOn(database, 'prepare').mockImplementation((sql) => {
+      if (
+        sql.startsWith(
+          'UPDATE agent_idempotency_keys SET response_json = ? WHERE',
+        )
+      )
+        throw new Error('Interrupted while saving the response');
+      return prepare(sql);
+    });
+    try {
+      await expect(POST(request())).rejects.toThrow(
+        'Interrupted while saving the response',
+      );
+    } finally {
+      fault.mockRestore();
+    }
+
+    database.sqlite
+      .prepare('UPDATE agent_idempotency_keys SET created_at = ? WHERE key = ?')
+      .run(Date.now() - 6 * 60_000, key);
+    const response = await POST(request());
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'idempotency_outcome_unknown' },
+    });
+    expect(
+      database.sqlite
+        .prepare('SELECT note FROM tasks WHERE title = ?')
+        .all(title),
+    ).toEqual([{ note }]);
   });
 
   it('rejects reusing an idempotency key with a different payload', async () => {

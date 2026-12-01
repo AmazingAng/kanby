@@ -145,7 +145,7 @@ export async function processGitHubWebhook(
         state: item.merged === true ? 'merged' : text(item.state, action),
         url: targetUrl,
         branch: branch || null,
-        automationTrigger,
+        automationTrigger: onlyProjectId ? undefined : automationTrigger,
         headSha:
           kind === 'pull_request'
             ? text(object(item.head).sha) || undefined
