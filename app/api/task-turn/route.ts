@@ -12,7 +12,6 @@ import {
 } from '@/lib/request-limits';
 import {
   isTurnReason,
-  MAX_TURN_NOTE_LENGTH,
   TurnTaskNotFoundError,
   type TurnTarget,
 } from '@/lib/turns';
@@ -48,7 +47,7 @@ export async function POST(request: Request) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   if (!isJsonContentType(request))
     return Response.json({ error: 'JSON required' }, { status: 415 });
-  const parsed = await readJsonObjectWithLimit(request, 16 * 1024);
+  const parsed = await readJsonObjectWithLimit(request);
   if (!parsed.ok)
     return Response.json(
       {
@@ -70,8 +69,7 @@ export async function POST(request: Request) {
     (target && !isTurnReason(body.reason)) ||
     (body.note !== undefined &&
       body.note !== null &&
-      typeof body.note !== 'string') ||
-    note.length > MAX_TURN_NOTE_LENGTH
+      typeof body.note !== 'string')
   )
     return Response.json({ error: 'Invalid turn' }, { status: 400 });
   if (

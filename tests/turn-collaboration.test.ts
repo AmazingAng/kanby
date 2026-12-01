@@ -640,6 +640,34 @@ describe('handoff', () => {
     ).toEqual({ attempts: 1 });
   });
 
+  it('keeps long handoff and submission notes in full', async () => {
+    const longNote = `${'验收条件和相关 PR。'.repeat(300)}结束`;
+    expect(longNote.length).toBeGreaterThan(2000);
+    const handoff = await patch(aliceToken, {
+      id: 'task-00000001',
+      action: 'handoff',
+      to: '@bob',
+      reason: 'awaiting_review',
+      note: longNote,
+    });
+    expect(handoff.status).toBe(200);
+    expect(
+      database.sqlite.prepare('SELECT turn_note FROM tasks').get(),
+    ).toEqual({ turn_note: longNote });
+
+    const submitted = await patch(aliceToken, {
+      id: 'task-00000001',
+      action: 'submit',
+      to: 'owner',
+      evidence: ['Verified web flow'],
+      note: `${longNote}（提交）`,
+    });
+    expect(submitted.status).toBe(200);
+    expect(
+      database.sqlite.prepare('SELECT turn_note FROM tasks').get(),
+    ).toEqual({ turn_note: `${longNote}（提交）` });
+  });
+
   it('validates targets and reasons, and can clear a turn', async () => {
     const bad = await patch(aliceToken, {
       id: 'task-00000001',

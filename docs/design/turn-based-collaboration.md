@@ -39,7 +39,7 @@
 | `turn_user_id`  | 轮到的成员；`agent` 时为该 agent 的主人                                                                                       |
 | `turn_token_id` | 指定某个 agent token；NULL 表示「该成员的任一 agent」                                                                         |
 | `turn_reason`   | `developing` 开发中 · `awaiting_acceptance` 待验收 · `awaiting_decision` 待决策 · `blocked` 被阻塞 · `awaiting_review` 待复核 |
-| `turn_note`     | 交接说明（≤500 字，例如「看这三点」）                                                                                         |
+| `turn_note`     | 交接说明（不限字数，只受请求体大小限制，例如「看这三点」）                                                                    |
 | `turn_since`    | 本轮开始时间（毫秒），队列按它升序＝等待最久的在前                                                                            |
 
 索引 `idx_tasks_project_turn(project_id, turn_user_id, turn_since)`。轮次变化**不改 `updated_at`**，因此不会和正在编辑卡片的人产生修订冲突，也不触发指标快照。
