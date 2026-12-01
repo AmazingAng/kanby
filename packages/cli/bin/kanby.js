@@ -338,6 +338,7 @@ Usage:
   kanby task create <title> [--status <status>] [--note <text>] [--due YYYY-MM-DD]
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
   kanby task split <ref> <title> [<title> ...]
+  kanby task split <ref> --plan <plan.json> [--json]
   kanby task claim <ref> [--lease 15]
   kanby task issue <ref> --repo <owner/repo> [--json]
   kanby task heartbeat <ref> [--lease 15]
@@ -836,12 +837,35 @@ async function main() {
     return;
   }
   if (command === 'split') {
-    const titles = rest.map((title) => title.trim()).filter(Boolean);
-    if (!titles.length)
-      throw new Error(
-        'At least one subtask title is required; quote titles containing spaces',
-      );
-    const data = await mutate(first, 'split', { titles });
+    const planFile = option('plan', undefined);
+    let payload;
+    if (planFile !== undefined) {
+      if (typeof planFile !== 'string' || rest.length)
+        throw new Error('Use --plan <file.json> without positional titles');
+      if ((await stat(planFile)).size > 64 * 1024)
+        throw new Error('Split plan must be at most 64 KiB');
+      const plan = JSON.parse(await readFile(planFile, 'utf8'));
+      if (
+        !plan ||
+        !Number.isSafeInteger(plan.updatedAt) ||
+        plan.updatedAt < 1 ||
+        !Array.isArray(plan.children) ||
+        plan.children.length < 1 ||
+        plan.children.length > 20
+      )
+        throw new Error(
+          'Split plan requires updatedAt from task context and 1–20 children',
+        );
+      payload = { updatedAt: plan.updatedAt, children: plan.children };
+    } else {
+      const titles = rest.map((title) => title.trim()).filter(Boolean);
+      if (!titles.length)
+        throw new Error(
+          'At least one subtask title is required; quote titles containing spaces',
+        );
+      payload = { titles };
+    }
+    const data = await mutate(first, 'split', payload);
     out(
       data,
       (result) =>

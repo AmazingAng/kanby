@@ -1,5 +1,7 @@
 'use client';
 
+import { TaskSplitPlanner } from '@/components/task-split-planner';
+import type { SplitChild } from '@/lib/task-split-schema';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import Image from 'next/image';
@@ -190,6 +192,8 @@ type Task = {
   updatedAt: number;
   archivedAt?: number;
   archiveReason?: StoredArchiveReason;
+  reviewerId?: string;
+  deliveryEvidence?: string[];
   parent?: {
     id: string;
     title: string;
@@ -1286,7 +1290,6 @@ export function KanbanApp({
   const [taskActivityLoading, setTaskActivityLoading] = useState(false);
   const [taskComment, setTaskComment] = useState('');
   const [taskCommentSaving, setTaskCommentSaving] = useState(false);
-  const [splitTitles, setSplitTitles] = useState('');
   const [taskSplitting, setTaskSplitting] = useState(false);
   const [subtaskStatusSaving, setSubtaskStatusSaving] = useState('');
   const [criterionVerifier, setCriterionVerifier] =
@@ -2058,7 +2061,6 @@ export function KanbanApp({
     setLastSavedFingerprint(lastSavedTask.current);
     latestTaskRevision.current.set(task.id, task.updatedAt);
     taskEditSessionId.current = crypto.randomUUID();
-    setSplitTitles('');
     setAcceptanceDraft('');
     setCriterionVerifier('human');
     setCriterionWorkflow('');
@@ -2360,24 +2362,13 @@ export function KanbanApp({
     }
   }
 
-  async function splitCurrentTask() {
-    if (!taskDraft || editedTask?.parent || taskSplitting) return;
-    const titles = splitTitles
-      .split('\n')
-      .map((title) => title.trim())
-      .filter(Boolean);
-    if (titles.length < 1 || titles.length > 20) {
-      setSyncError('请填写 1–20 个子任务，每行一个。');
-      return;
-    }
-    if (titles.some((title) => title.length > 160)) {
-      setSyncError('子任务标题不能超过 160 个字符。');
-      return;
-    }
+  async function splitCurrentTask(children: SplitChild[]): Promise<boolean> {
+    if (!taskDraft || editedTask?.parent || taskSplitting) return false;
+    const titles = children.map((child) => child.title);
     setTaskSplitting(true);
     mutationInFlight.current = true;
     try {
-      if (!(await queueTaskSave(taskDraft, true))) return;
+      if (!(await queueTaskSave(taskDraft, true))) return false;
       const parentUpdatedAt =
         latestTaskRevision.current.get(taskDraft.id) ?? taskDraft.updatedAt;
       if (isDemo) {
@@ -2396,7 +2387,27 @@ export function KanbanApp({
           (title, index): Task => ({
             id: `task-${crypto.randomUUID()}`,
             title,
-            note: '',
+            note: children[index].note,
+            reviewerId: children[index].reviewerId,
+            deliveryEvidence: children[index].evidence,
+            acceptanceCriteria: (editedTask?.acceptanceCriteria ?? [])
+              .filter((item) => children[index].acceptanceIds.includes(item.id))
+              .map((item) => ({
+                ...item,
+                completed: false,
+                evidence: undefined,
+                updatedAt: now,
+              })),
+            githubLinks: (editedTask?.githubLinks ?? [])
+              .filter((link) =>
+                children[index].pullRequests.some((pr) => pr.url === link.url),
+              )
+              .map((link) => ({
+                ...link,
+                deliveryRole: children[index].pullRequests.find(
+                  (pr) => pr.url === link.url,
+                )!.deliveryRole,
+              })),
             tag: taskDraft.tag,
             owner,
             owners: owners.length ? owners : [owner],
@@ -2413,7 +2424,21 @@ export function KanbanApp({
         );
         setTasks((current) => [
           ...current.map((task) =>
-            task.id === taskDraft.id ? { ...task, updatedAt: now } : task,
+            task.id === taskDraft.id
+              ? {
+                  ...task,
+                  updatedAt: now,
+                  acceptanceCriteria: task.acceptanceCriteria?.filter(
+                    (item) =>
+                      !children.some((child) =>
+                        child.acceptanceIds.includes(item.id),
+                      ),
+                  ),
+                  submission: task.submission
+                    ? { ...task.submission, state: 'stale' as const }
+                    : undefined,
+                }
+              : task,
           ),
           ...created,
         ]);
@@ -2432,13 +2457,16 @@ export function KanbanApp({
             projectId: activeProjectId,
             parentTaskId: taskDraft.id,
             parentUpdatedAt,
-            titles,
+            children,
           }),
         });
-        if (!response.ok)
-          throw new Error(response.status === 409 ? 'conflict' : 'split');
+        if (!response.ok) {
+          const failure = (await response.json()) as { error?: string };
+          throw new Error(failure.error ?? '子任务创建失败');
+        }
         const payload = (await response.json()) as {
           parentUpdatedAt: number;
+          parent: Task | null;
           tasks: Task[];
         };
         latestTaskRevision.current.set(taskDraft.id, payload.parentUpdatedAt);
@@ -2450,7 +2478,19 @@ export function KanbanApp({
             .filter((task) => !createdIds.has(task.id))
             .map((task) =>
               task.id === taskDraft.id
-                ? { ...task, updatedAt: payload.parentUpdatedAt }
+                ? {
+                    ...task,
+                    updatedAt: payload.parentUpdatedAt,
+                    acceptanceCriteria: task.acceptanceCriteria?.filter(
+                      (item) =>
+                        !children.some((child) =>
+                          child.acceptanceIds.includes(item.id),
+                        ),
+                    ),
+                    submission: task.submission
+                      ? { ...task.submission, state: 'stale' as const }
+                      : undefined,
+                  }
                 : task,
             ),
           ...payload.tasks,
@@ -2461,13 +2501,16 @@ export function KanbanApp({
             : current,
         );
       }
-      setSplitTitles('');
+      return true;
     } catch (error) {
       setSyncError(
         error instanceof Error && error.message === 'conflict'
           ? '任务已被其他成员修改，请等待同步后再拆分。'
-          : '子任务创建失败，请重试。',
+          : error instanceof Error
+            ? error.message
+            : '子任务创建失败，请重试。',
       );
+      return false;
     } finally {
       setTaskSplitting(false);
       mutationInFlight.current = false;
@@ -4749,6 +4792,14 @@ export function KanbanApp({
                         </span>
                       )}
                     </div>
+                    {editedSubtasks.length > 0 &&
+                      editedSubtasks.every(
+                        (child) => child.status === 'shipped',
+                      ) && (
+                        <p className="rounded-lg bg-acid/20 p-3 text-xs">
+                          全部子卡已完成，可以核对父卡的整体要求并提交最终验收。
+                        </p>
+                      )}
                     {editedSubtasks.length > 0 && (
                       <div className="space-y-1.5">
                         {editedSubtasks.map((subtask) => (
@@ -4800,6 +4851,20 @@ export function KanbanApp({
                                     (column) => column.id === subtask.status,
                                   )?.title
                                 }
+                                {' · '}
+                                {subtask.acceptanceCriteria?.filter(
+                                  (item) => item.completed,
+                                ).length ?? 0}
+                                /{subtask.acceptanceCriteria?.length ?? 0}{' '}
+                                项验收
+                                {' · 验收人 '}
+                                {assignableMembers.find(
+                                  (member) =>
+                                    member.id ===
+                                    (subtask.submission?.acceptorId ??
+                                      subtask.reviewerId ??
+                                      subtask.owner.id),
+                                )?.name ?? '待指定'}
                               </span>
                             </button>
                             <ArrowUpRight className="mr-1 size-3.5 shrink-0 text-ink-faint" />
@@ -4807,37 +4872,32 @@ export function KanbanApp({
                         ))}
                       </div>
                     )}
-                    <div className="space-y-2 border-t border-ink/10 pt-3">
-                      <Label htmlFor="split-task-titles" className="text-xs">
-                        拆分卡片
-                      </Label>
-                      <Textarea
-                        id="split-task-titles"
-                        value={splitTitles}
-                        onChange={(event) => setSplitTitles(event.target.value)}
-                        placeholder={'设计空状态\n接入数据接口\n补充发布检查'}
-                        className="min-h-24 resize-y rounded-xl border-ink/15 bg-card px-3 text-sm focus-visible:ring-0"
+                    {editedTask.status !== 'shipped' && (
+                      <TaskSplitPlanner
+                        key={editedTask.id}
+                        criteria={editedTask.acceptanceCriteria ?? []}
+                        links={
+                          editedTask.githubLinks ??
+                          (editedTask.githubLink ? [editedTask.githubLink] : [])
+                        }
+                        members={assignableMembers}
+                        reviewerId={
+                          editedTask.submission?.acceptorId ??
+                          editedTask.reviewerId ??
+                          editedTask.owner.id
+                        }
+                        evidence={Array.from(
+                          new Set([
+                            ...(editedTask.deliveryEvidence ?? []),
+                            ...(editedTask.submission?.evidence ?? []),
+                          ]),
+                        )}
+                        pending={Boolean(editedTask.submission)}
+                        revision={editedTask.updatedAt}
+                        busy={taskSplitting}
+                        onConfirm={splitCurrentTask}
                       />
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[10px] text-ink-faint">
-                          每行一个，最多 20 个
-                        </span>
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={!splitTitles.trim() || taskSplitting}
-                          onClick={() => void splitCurrentTask()}
-                          className="rounded-full bg-ink px-4 text-background"
-                        >
-                          {taskSplitting ? (
-                            <LoaderCircle className="animate-spin" />
-                          ) : (
-                            <ListTree />
-                          )}
-                          拆分为子任务
-                        </Button>
-                      </div>
-                    </div>
+                    )}
                   </section>
                 ) : null}
                 {!isDemo && (
@@ -5153,41 +5213,53 @@ export function KanbanApp({
                             </div>
                           </div>
                         ) : (
-                          <div className="flex flex-wrap gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={
-                                reviewSaving ||
-                                unseenChanges.length > 0 ||
-                                draftConflict !== null ||
-                                editedTask.submission.state === 'stale' ||
-                                editedTask.acceptanceCriteria?.some(
-                                  (item) => !item.completed,
-                                )
-                              }
-                              onClick={() =>
-                                void decideTaskSubmission('approve')
-                              }
-                            >
-                              {auth?.user?.id ===
-                              editedTask.submission.acceptorId
-                                ? '通过验收'
-                                : '接管并通过'}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={reviewSaving}
-                              onClick={() => {
-                                setReviewReason('');
-                                setReviewReturning(true);
-                              }}
-                            >
-                              退回修改
-                            </Button>
-                          </div>
+                          <>
+                            {editedSubtasks.some(
+                              (child) => child.status !== 'shipped',
+                            ) && (
+                              <p className="text-xs text-ink-subtle">
+                                还有子卡未完成，请先分别验收子卡。
+                              </p>
+                            )}
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={
+                                  reviewSaving ||
+                                  unseenChanges.length > 0 ||
+                                  draftConflict !== null ||
+                                  editedTask.submission.state === 'stale' ||
+                                  editedSubtasks.some(
+                                    (child) => child.status !== 'shipped',
+                                  ) ||
+                                  editedTask.acceptanceCriteria?.some(
+                                    (item) => !item.completed,
+                                  )
+                                }
+                                onClick={() =>
+                                  void decideTaskSubmission('approve')
+                                }
+                              >
+                                {auth?.user?.id ===
+                                editedTask.submission.acceptorId
+                                  ? '通过验收'
+                                  : '接管并通过'}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={reviewSaving}
+                                onClick={() => {
+                                  setReviewReason('');
+                                  setReviewReturning(true);
+                                }}
+                              >
+                                退回修改
+                              </Button>
+                            </div>
+                          </>
                         ))}
                     </div>
                   )}

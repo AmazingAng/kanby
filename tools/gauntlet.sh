@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-EXPECTED_LAYERS=23
+EXPECTED_LAYERS=24
 COMPLETED_LAYERS=0
 
 check_cli_contract() {
@@ -36,6 +36,7 @@ run_layer "mini identity and member API coverage" npm run test:mini
 run_layer "GitHub delivery handoff coverage" npm run test:github-delivery
 run_layer "GitHub Issue publication coverage" npm run test:github-publication
 run_layer "Meow credential and sender coverage" npm run test:meow
+run_layer "subtask allocation coverage" npm run test:split
 run_layer "TypeScript" npx tsc --noEmit
 run_layer "lint" npm run lint
 run_layer "format" npm run format:check

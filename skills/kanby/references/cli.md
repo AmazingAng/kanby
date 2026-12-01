@@ -170,3 +170,33 @@ CLI 0.5.0+ provides `session start`, `prompt`, `note`, `wait`, `reply`,
 `run`. Task association is optional; the credential selects the project.
 Read [sessions.md](sessions.md) for commands, lifecycle instrumentation, retries,
 provenance and reporting limits.
+
+## Split and allocate a functional card
+
+CLI 0.8.0 adds `kanby task split <ref> --plan plan.json --json`. Title-only splitting still works. Read `task context` first and use the returned task `updatedAt` and checklist IDs; choose reviewer IDs from project members. A plan looks like:
+
+```json
+{
+  "updatedAt": 1700000000000,
+  "children": [
+    {
+      "title": "Batch C · Login and payments",
+      "note": "Verify the C release independently; D/E/F remain separate.",
+      "acceptanceIds": ["existing-check-id"],
+      "reviewerId": "project-member-id",
+      "pullRequests": [
+        {"url": "https://github.com/example/service/pull/42", "deliveryRole": "required"}
+      ],
+      "evidence": ["Existing parent delivery evidence"]
+    }
+  ]
+}
+```
+
+Only `title` is required on each child. The plan's revision is required. Omitted reviewer inherits the parent's pending reviewer, configured reviewer, or owner. `task submit` without `--to` uses this configured reviewer; explicit `--to owner` still means the child's owner.
+
+Select existing parent checks, PR URLs, and delivery evidence. Each check moves to one child, retaining its verifier and workflow, with completion/proof reset. PRs and evidence are copied, so a PR may support several children with different required/reference roles. Unselected checks and the parent's links remain. Owners inherit from the parent.
+
+The server commits the whole plan or none. A conflict requires rereading the card and revising the plan, not replacing `updatedAt` blindly. Retry an uncertain network result with the same idempotency key.
+
+A pending parent submission becomes stale after splitting, even for a title-only split. Moving its acceptance requirements requires the designated human reviewer or project owner to execute the split in the web UI. Before submission, agents may move requirements without changing their meaning or verifier. Children must be accepted before the parent can be approved. Keep integration requirements on the parent, and submit each child separately with its own version and evidence. Do not claim migrated checklist completion or parent approval as acceptance of a new child.
