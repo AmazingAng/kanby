@@ -633,10 +633,6 @@ export const taskAgentUpdates = sqliteTable(
       table.projectId,
       table.createdAt,
     ),
-    index('idx_notification_deliveries_recipient').on(
-      table.recipientKey,
-      table.createdAt,
-    ),
   ],
 );
 
@@ -801,6 +797,10 @@ export const notificationDeliveries = sqliteTable(
     createdAt: integer('created_at').notNull(),
   },
   (table) => [
+    index('idx_notification_deliveries_recipient').on(
+      table.recipientKey,
+      table.createdAt,
+    ),
     index('idx_notification_deliveries_project').on(
       table.projectId,
       table.createdAt,

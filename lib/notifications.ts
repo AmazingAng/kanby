@@ -467,13 +467,15 @@ export async function throttleRecipients(
     }>();
   for (const key of recipientKeys) {
     const rows = recent.results.filter((row) => row.recipient_key === key);
-    const coalesced = rows.some(
-      (row) =>
-        row.task_id === event.taskId &&
-        row.event_kind === event.kind &&
-        row.sender_key === event.senderKey &&
-        Number(row.created_at) > now - NOTIFICATION_COALESCE_MS,
-    );
+    const coalesced =
+      event.kind === 'mention' &&
+      rows.some(
+        (row) =>
+          row.task_id === event.taskId &&
+          row.event_kind === event.kind &&
+          row.sender_key === event.senderKey &&
+          Number(row.created_at) > now - NOTIFICATION_COALESCE_MS,
+      );
     const turn = isTurnKind(event.kind);
     const channel = key.startsWith('channel:');
     const cap = turn

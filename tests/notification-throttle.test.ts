@@ -68,8 +68,9 @@ describe('notification rate limiting', () => {
   });
 
   it('coalesces repeated pings about the same card and records the suppression', async () => {
-    await sendTaskNotification(event());
-    await sendTaskNotification(event());
+    const ping = { ...event(), kind: 'mention' as const };
+    await sendTaskNotification(ping);
+    await sendTaskNotification(ping);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(deliveries(database)).toEqual([
       {
@@ -87,9 +88,9 @@ describe('notification rate limiting', () => {
     ]);
 
     // Another card is not coalesced, and the same card is again after the window.
-    await sendTaskNotification(event('task-2'));
+    await sendTaskNotification({ ...ping, taskId: 'task-2' });
     vi.useFakeTimers({ now: Date.now() + NOTIFICATION_COALESCE_MS + 1 });
-    await sendTaskNotification(event());
+    await sendTaskNotification(ping);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 

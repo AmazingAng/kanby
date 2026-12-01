@@ -1952,6 +1952,8 @@ describe('project GitHub automation', () => {
       )
       .run(now, now);
 
+    database.exec(`INSERT INTO github_project_installations (project_id, installation_id, connected_by, created_at)
+      VALUES ('project-2', '77', 'user-1', 1)`);
     await signedWebhook(
       'pull_request',
       'delivery-ambiguous-pr',
@@ -1964,9 +1966,9 @@ describe('project GitHub automation', () => {
         )
         .get(),
     ).toEqual({ count: 0 });
-    database.exec(`UPDATE tasks SET task_number = 7 WHERE project_id IN ('project-1', 'project-2');
-      INSERT INTO github_project_installations (project_id, installation_id, connected_by, created_at)
-      VALUES ('project-2', '77', 'user-1', 1);`);
+    database.exec(
+      `UPDATE tasks SET task_number = 7 WHERE project_id IN ('project-1', 'project-2');`,
+    );
     await signedWebhook(
       'pull_request',
       'delivery-ambiguous-number',
