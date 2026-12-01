@@ -1485,6 +1485,8 @@ describe('agent submission and human acceptance', () => {
       '0033_canonical_delivery_snapshots.sql',
       '0034_github_pr_delivery_roles.sql',
       '0035_subtask_reviewer.sql',
+      '0036_review_integrity.sql',
+      '0037_review_hardening.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

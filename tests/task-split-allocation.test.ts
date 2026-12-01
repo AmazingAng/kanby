@@ -24,7 +24,7 @@ beforeEach(async () => {
   seedProject(db);
   seedTask(db);
   session = await createSessionToken(user, sessionSecret);
-  db.exec(`INSERT INTO users VALUES ('reviewer', 'reviewer', 'Reviewer', NULL, 1, 1);
+  db.exec(`INSERT INTO users (id, login, name, avatar_url, created_at, updated_at) VALUES ('reviewer', 'reviewer', 'Reviewer', NULL, 1, 1);
     INSERT INTO project_members VALUES ('project-1', 'reviewer', 'member', 1);
     INSERT INTO task_acceptance_items (id, project_id, task_id, body, completed, verifier, position, created_by, created_at, updated_at)
     VALUES ('check-c', 'project-1', 'task-00000001', 'Review C', 1, 'human', 0, 'user-1', 1, 1),

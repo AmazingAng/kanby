@@ -307,6 +307,8 @@ describe('task archive and permanent deletion', () => {
       second.id,
       true,
       second.updatedAt,
+      undefined,
+      'cancelled',
     );
     await permanentlyDeleteArchivedTask(
       'project-1',

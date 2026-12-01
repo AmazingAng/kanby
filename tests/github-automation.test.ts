@@ -1370,7 +1370,7 @@ describe('project GitHub automation', () => {
   it('hands review and changes to the right people and waits for both PRs before acceptance', async () => {
     const task = seedTask(database, { id: '12345678-pilot' });
     database.exec(`
-      INSERT INTO users VALUES ('123', 'developer', 'Developer', NULL, 1, 1),
+      INSERT INTO users (id, login, name, avatar_url, created_at, updated_at) VALUES ('123', 'developer', 'Developer', NULL, 1, 1),
                                ('234', 'reviewer', 'Reviewer', NULL, 1, 1);
       INSERT INTO project_members VALUES ('project-1', '123', 'member', 1),
                                          ('project-1', '234', 'member', 1);
@@ -1521,7 +1521,7 @@ describe('project GitHub automation', () => {
   it('keeps a later manual turn clear when an older GitHub review or merge arrives', async () => {
     const task = seedTask(database, { id: 'abcd1020-manual-clear' });
     database.exec(`INSERT INTO github_delivery_repositories VALUES ('project-1', '1');
-      INSERT INTO users VALUES ('123', 'developer', 'Developer', NULL, 1, 1);
+      INSERT INTO users (id, login, name, avatar_url, created_at, updated_at) VALUES ('123', 'developer', 'Developer', NULL, 1, 1);
       INSERT INTO project_members VALUES ('project-1', '123', 'member', 1);
       INSERT INTO task_events (id, project_id, task_id, source, kind, actor_name, summary, created_at)
       VALUES ('manual-clear', 'project-1', '${task.id}', 'user', 'turn.changed', 'Alice', 'Cleared', 1767261900000);`);
@@ -1952,6 +1952,8 @@ describe('project GitHub automation', () => {
       )
       .run(now, now);
 
+    database.exec(`INSERT INTO github_project_installations (project_id, installation_id, connected_by, created_at)
+      VALUES ('project-2', '77', 'user-1', 1)`);
     await signedWebhook(
       'pull_request',
       'delivery-ambiguous-pr',
@@ -1964,9 +1966,9 @@ describe('project GitHub automation', () => {
         )
         .get(),
     ).toEqual({ count: 0 });
-    database.exec(`UPDATE tasks SET task_number = 7 WHERE project_id IN ('project-1', 'project-2');
-      INSERT INTO github_project_installations (project_id, installation_id, connected_by, created_at)
-      VALUES ('project-2', '77', 'user-1', 1);`);
+    database.exec(
+      `UPDATE tasks SET task_number = 7 WHERE project_id IN ('project-1', 'project-2');`,
+    );
     await signedWebhook(
       'pull_request',
       'delivery-ambiguous-number',
@@ -2261,6 +2263,43 @@ describe('project GitHub automation', () => {
     });
     expect((await getTask('project-1', task.id))?.submission).toBeUndefined();
   });
+
+  it.each(['not_planned', 'duplicate'])(
+    'records an issue closed as %s without submitting the card',
+    async (reason) => {
+      const task = seedTask(database, { id: 'task-discarded-issue' });
+      database.sqlite
+        .prepare(
+          `INSERT INTO github_task_links
+         (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at)
+         VALUES (?, 'project-1', '1', 'issue', 73, 'https://github.com/xapi-labs/kanby/issues/73', 'Discarded issue', 'open', ?)`,
+        )
+        .run(task.id, Date.now());
+      const at = '2026-10-01T10:00:00Z';
+      expect(
+        (
+          await signedWebhook('issues', 'discarded-issue-' + reason, {
+            action: 'closed',
+            installation: { id: 77 },
+            repository: { id: 1, full_name: 'xapi-labs/kanby' },
+            issue: {
+              number: 73,
+              title: 'Discarded issue',
+              html_url: 'https://github.com/xapi-labs/kanby/issues/73',
+              state: 'closed',
+              state_reason: reason,
+              updated_at: at,
+              closed_at: at,
+            },
+          })
+        ).status,
+      ).toBe(200);
+      const card = await getTask('project-1', task.id);
+      expect(card?.status).toBe('ideas');
+      expect(card?.submission).toBeUndefined();
+      expect(card?.githubLinks?.[0]?.state).toBe('closed');
+    },
+  );
 
   it('submits a closed linked Issue and invalidates its evidence when the Issue reopens', async () => {
     const task = seedTask(database, { id: 'task-closed-issue' });

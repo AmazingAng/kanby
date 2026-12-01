@@ -187,14 +187,38 @@ export async function saveGitHubInstallation(
   const accessible = new Set(
     repositories.map((repository) => String(repository.id)),
   );
-  await db
-    .prepare(
-      `DELETE FROM github_project_repositories WHERE project_id = ? AND repository_id IN (
-      SELECT id FROM github_repositories WHERE installation_id = ? AND active = 0
+  // Drop selections that the (possibly new) installation cannot see, including
+  // every repository of a previous installation when the project switched.
+  const cleanup = [
+    db
+      .prepare(
+        `DELETE FROM github_project_repositories WHERE project_id = ? AND repository_id NOT IN (
+      SELECT id FROM github_repositories WHERE installation_id = ? AND active = 1
     )`,
-    )
-    .bind(projectId, installationId)
-    .run();
+      )
+      .bind(projectId, installationId),
+  ];
+  if (
+    previousConnection &&
+    previousConnection.installation_id !== installationId
+  )
+    // The old installation's repositories stay listed only while another
+    // project still uses that installation.
+    cleanup.push(
+      db
+        .prepare(
+          `UPDATE github_repositories SET active = 0, updated_at = ?
+           WHERE installation_id = ? AND NOT EXISTS (
+             SELECT 1 FROM github_project_installations WHERE installation_id = ?
+           )`,
+        )
+        .bind(
+          now,
+          previousConnection.installation_id,
+          previousConnection.installation_id,
+        ),
+    );
+  await db.batch(cleanup);
   const selected = firstConnection
     ? accessible
     : new Set([...keepSelection].filter((id) => accessible.has(id)));
@@ -357,44 +381,40 @@ export async function setProjectGitHubRepositories(
   const installation = await projectGitHubInstallation(projectId);
   if (!installation) return false;
   const unique = [...new Set(repositoryIds)].slice(0, 500);
-  if (unique.length > 0) {
-    const placeholders = unique.map(() => '?').join(', ');
-    const allowed = await db
-      .prepare(
-        `SELECT id FROM github_repositories WHERE installation_id = ? AND active = 1 AND id IN (${placeholders})`,
-      )
-      .bind(installation.installation_id, ...unique)
-      .all<{ id: string }>();
-    if (allowed.results.length !== unique.length) return false;
-  }
-  const now = Date.now();
-  const statements = [
-    db
-      .prepare('DELETE FROM github_project_repositories WHERE project_id = ?')
-      .bind(projectId),
+  const selection = JSON.stringify(unique);
+  const guard = `EXISTS (
+    SELECT 1 FROM github_project_installations WHERE project_id = ? AND installation_id = ?
+  ) AND ? = (SELECT COUNT(*) FROM github_repositories WHERE installation_id = ?
+    AND active = 1 AND id IN (SELECT value FROM json_each(?)))`;
+  const scope = [
+    projectId,
+    installation.installation_id,
+    unique.length,
+    installation.installation_id,
+    selection,
   ];
-  statements.push(
-    ...unique.map((repositoryId) =>
-      db
-        .prepare(
-          'INSERT INTO github_project_repositories (project_id, repository_id, created_at) VALUES (?, ?, ?)',
-        )
-        .bind(projectId, repositoryId, now),
+  const [validation] = await db.batch<{ allowed: number }>([
+    db.prepare(`SELECT (${guard}) AS allowed`).bind(...scope),
+    db
+      .prepare(
+        `DELETE FROM github_project_repositories WHERE project_id = ? AND ${guard}`,
+      )
+      .bind(projectId, ...scope),
+    db
+      .prepare(`INSERT INTO github_project_repositories (project_id, repository_id, created_at)
+      SELECT ?, value, ? FROM json_each(?) WHERE ${guard}`)
+      .bind(projectId, Date.now(), selection, ...scope),
+    ...['github_delivery_repositories', 'github_issue_repositories'].map(
+      (table) =>
+        db
+          .prepare(`DELETE FROM ${table} AS rule WHERE project_id = ?
+        AND NOT EXISTS (SELECT 1 FROM github_project_repositories gpr
+          WHERE gpr.project_id = rule.project_id AND gpr.repository_id = rule.repository_id)
+        AND ${guard}`)
+          .bind(projectId, ...scope),
     ),
-  );
-  for (const table of [
-    'github_delivery_repositories',
-    'github_issue_repositories',
-  ]) {
-    statements.push(
-      db
-        .prepare(`DELETE FROM ${table} AS rule WHERE project_id = ?
-      AND NOT EXISTS (SELECT 1 FROM github_project_repositories gpr WHERE gpr.project_id = rule.project_id AND gpr.repository_id = rule.repository_id)`)
-        .bind(projectId),
-    );
-  }
-  await runBatches(db, statements);
-  return true;
+  ]);
+  return validation?.results[0]?.allowed === 1;
 }
 
 export async function selectedGitHubRepository(
@@ -710,6 +730,11 @@ export function githubRetryDelay(attempt: number) {
   return Math.min(6 * 60 * 60 * 1000, 30_000 * 2 ** Math.min(attempt - 1, 10));
 }
 
+/** After this many processing attempts a delivery is abandoned, not retried. */
+export const MAX_GITHUB_DELIVERY_ATTEMPTS = 8;
+/** GitHub-side redeliveries requested per delivery GUID before giving up. */
+export const MAX_GITHUB_REDELIVERY_ATTEMPTS = 5;
+
 export async function failGitHubDelivery(
   deliveryId: string,
   error: unknown = 'Webhook processing failed',
@@ -721,14 +746,21 @@ export async function failGitHubDelivery(
     .first<{ attempt_count: number }>();
   const attempt = Math.max(1, Number(row?.attempt_count ?? 1));
   const now = Date.now();
+  const abandoned = attempt >= MAX_GITHUB_DELIVERY_ATTEMPTS;
   await database()
     .prepare(
       `UPDATE github_deliveries
-       SET status = 'failed', last_error = ?, next_retry_at = ?,
+       SET status = ?, last_error = ?, next_retry_at = ?,
            lease_expires_at = NULL, updated_at = ?
        WHERE id = ? AND processed_at IS NULL`,
     )
-    .bind(boundedError(error), now + githubRetryDelay(attempt), now, deliveryId)
+    .bind(
+      abandoned ? 'abandoned' : 'failed',
+      boundedError(error),
+      abandoned ? null : now + githubRetryDelay(attempt),
+      now,
+      deliveryId,
+    )
     .run();
 }
 
@@ -751,16 +783,35 @@ export async function claimDueGitHubDeliveries(limit = 10, projectId?: string) {
            AND gpr.repository_id = gd.repository_id
        )`
     : '';
+  // A delivery whose last lease expired after the final attempt (the worker
+  // died mid-processing) is abandoned instead of being claimed again.
+  await db
+    .prepare(
+      `UPDATE github_deliveries AS gd
+       SET status = 'abandoned', next_retry_at = NULL, lease_expires_at = NULL,
+           last_error = COALESCE(last_error, 'Processing did not finish'), updated_at = ?
+       WHERE processed_at IS NULL AND attempt_count >= ?
+         AND (status = 'failed' OR (status = 'processing' AND lease_expires_at < ?))
+         ${projectScope}`,
+    )
+    .bind(
+      now,
+      MAX_GITHUB_DELIVERY_ATTEMPTS,
+      now,
+      ...(projectId ? [projectId] : []),
+    )
+    .run();
   const candidates = await db
     .prepare(
       `SELECT id FROM github_deliveries gd
-       WHERE processed_at IS NULL AND payload IS NOT NULL
+       WHERE processed_at IS NULL AND payload IS NOT NULL AND attempt_count < ?
          AND (status = 'failed' AND next_retry_at <= ?
               OR status = 'processing' AND lease_expires_at < ?)
          ${projectScope}
        ORDER BY COALESCE(next_retry_at, received_at), received_at LIMIT ?`,
     )
     .bind(
+      MAX_GITHUB_DELIVERY_ATTEMPTS,
       now,
       now,
       ...(projectId ? [projectId] : []),
@@ -774,11 +825,18 @@ export async function claimDueGitHubDeliveries(limit = 10, projectId?: string) {
         `UPDATE github_deliveries
          SET status = 'processing', attempt_count = attempt_count + 1,
              lease_expires_at = ?, updated_at = ?
-         WHERE id = ? AND processed_at IS NULL AND payload IS NOT NULL
+         WHERE id = ? AND processed_at IS NULL AND payload IS NOT NULL AND attempt_count < ?
            AND (status = 'failed' AND next_retry_at <= ?
                 OR status = 'processing' AND lease_expires_at < ?)`,
       )
-      .bind(now + 2 * 60 * 1000, now, candidate.id, now, now)
+      .bind(
+        now + 2 * 60 * 1000,
+        now,
+        candidate.id,
+        MAX_GITHUB_DELIVERY_ATTEMPTS,
+        now,
+        now,
+      )
       .run();
     if (Number(result.meta.changes ?? 0) !== 1) continue;
     const row = await db
@@ -797,7 +855,7 @@ export async function githubReliabilitySummary(projectId: string) {
     db
       .prepare(
         `SELECT COUNT(*) AS count FROM github_deliveries gd
-         WHERE gd.processed_at IS NULL AND EXISTS (
+         WHERE gd.processed_at IS NULL AND gd.status != 'abandoned' AND EXISTS (
            SELECT 1 FROM github_project_installations gpi
            JOIN github_project_repositories gpr ON gpr.project_id = gpi.project_id
            JOIN github_repositories gr ON gr.id = gpr.repository_id
@@ -809,8 +867,8 @@ export async function githubReliabilitySummary(projectId: string) {
       .first<{ count: number }>(),
     db
       .prepare(
-        `SELECT id, event, attempt_count, last_error, next_retry_at, updated_at
-         FROM github_deliveries gd WHERE status = 'failed' AND EXISTS (
+        `SELECT id, event, status, attempt_count, last_error, next_retry_at, updated_at
+         FROM github_deliveries gd WHERE status IN ('failed', 'abandoned') AND EXISTS (
            SELECT 1 FROM github_project_installations gpi
            JOIN github_project_repositories gpr ON gpr.project_id = gpi.project_id
            WHERE gpi.project_id = ? AND gpi.installation_id = gd.installation_id
@@ -822,6 +880,7 @@ export async function githubReliabilitySummary(projectId: string) {
       .all<{
         id: string;
         event: string;
+        status: string;
         attempt_count: number;
         last_error: string | null;
         next_retry_at: number | null;
@@ -847,6 +906,7 @@ export async function githubReliabilitySummary(projectId: string) {
     failures: failures.results.map((row) => ({
       id: row.id,
       event: row.event,
+      abandoned: row.status === 'abandoned',
       attempts: Number(row.attempt_count),
       error: row.last_error,
       nextRetryAt: row.next_retry_at == null ? null : Number(row.next_retry_at),
@@ -899,31 +959,36 @@ export async function finishGitHubSyncRun(
     .run();
 }
 
+/**
+ * Reserves one GitHub-side redelivery of a failed delivery. Redeliveries of
+ * the same GUID share one row (GitHub gives each attempt a new delivery id),
+ * are spaced 15 minutes apart and stop after MAX_GITHUB_REDELIVERY_ATTEMPTS.
+ */
 export async function reserveGitHubRedelivery(
   deliveryId: number,
   guid: string,
 ) {
   await ensureSchema();
+  const now = Date.now();
   const result = await database()
-    .prepare(
-      `INSERT INTO github_redelivery_attempts (delivery_id, guid, attempted_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(delivery_id) DO UPDATE SET attempted_at = excluded.attempted_at
-       WHERE github_redelivery_attempts.attempted_at < ?
-         AND NOT EXISTS (
-           SELECT 1 FROM github_deliveries WHERE id = github_redelivery_attempts.guid
-         )`,
+    .prepare(`INSERT INTO github_redelivery_attempts (delivery_id, guid, attempted_at, attempt_count)
+      SELECT ?, ?, ?, 1 WHERE NOT EXISTS (
+        SELECT 1 FROM github_deliveries WHERE id = ?
+      )
+      ON CONFLICT(guid) DO UPDATE SET attempted_at = excluded.attempted_at,
+        attempt_count = github_redelivery_attempts.attempt_count + 1
+      WHERE github_redelivery_attempts.attempt_count < ?
+        AND github_redelivery_attempts.attempted_at < ?`)
+    .bind(
+      String(deliveryId),
+      guid,
+      now,
+      guid,
+      MAX_GITHUB_REDELIVERY_ATTEMPTS,
+      now - 15 * 60 * 1000,
     )
-    .bind(String(deliveryId), guid, Date.now(), Date.now() - 15 * 60 * 1000)
     .run();
   return Number(result.meta.changes ?? 0) === 1;
-}
-
-export async function releaseGitHubRedelivery(deliveryId: number) {
-  await database()
-    .prepare('DELETE FROM github_redelivery_attempts WHERE delivery_id = ?')
-    .bind(String(deliveryId))
-    .run();
 }
 
 export async function selectedGitHubRepositoriesForProject(projectId: string) {
@@ -932,8 +997,9 @@ export async function selectedGitHubRepositoriesForProject(projectId: string) {
     .prepare(
       `SELECT gr.id, gr.full_name, gr.default_branch, gpi.installation_id
        FROM github_project_repositories gpr
-       JOIN github_repositories gr ON gr.id = gpr.repository_id AND gr.active = 1
        JOIN github_project_installations gpi ON gpi.project_id = gpr.project_id
+       JOIN github_repositories gr ON gr.id = gpr.repository_id AND gr.active = 1
+         AND gr.installation_id = gpi.installation_id
        WHERE gpr.project_id = ? ORDER BY gr.full_name LIMIT 20`,
     )
     .bind(projectId)

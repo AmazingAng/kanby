@@ -91,7 +91,7 @@ it('requires a project member to opt in personally and uses complete dates once 
 it('delivers through the signed Worker tick and records external failure without replay', async () => {
   expect((await put(false, true)).status).toBe(200);
   send.mockResolvedValueOnce('provider failed');
-  const body = 'kanby-recovery-v1';
+  const body = `kanby-recovery-v2:${Date.now()}`;
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     'raw',
