@@ -162,6 +162,18 @@ describe('notification rate limiting', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('does not put unattributed events into a shared sender quota', async () => {
+    const insert = database.sqlite.prepare(
+      `INSERT INTO notification_deliveries
+         (id, project_id, channel_id, task_id, event_kind, status, recipient_key, created_at)
+       VALUES (?, 'project-1', 'alice-bot', ?, 'turn.changed', 'sent', 'user:user-1', ?)`,
+    );
+    for (let index = 0; index < NOTIFICATION_TURN_HOURLY_CAP; index += 1)
+      insert.run(`legacy-${index}`, `card-${index}`, Date.now());
+    await sendTaskNotification(event('new-card'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('does not coalesce a handoff that follows a mention on the same card', async () => {
     await sendTaskNotification({ ...event(), kind: 'mention' });
     await sendTaskNotification(event());

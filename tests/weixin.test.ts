@@ -312,6 +312,14 @@ describe('WeChat binding flow', () => {
       /【任务】.+【来自】.+【摘要】.+【打开卡片】/u,
     );
 
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT sender_key FROM notification_deliveries WHERE event_kind = 'turn.changed'",
+        )
+        .get(),
+    ).toEqual({ sender_key: 'user-1' });
+
     // An expired bot token falls back to the personal WeCom bot.
     sendResult = { ret: -14, errmsg: 'session timeout' };
     calls = [];

@@ -592,6 +592,7 @@ export async function throttleRecipients(
         ? NOTIFICATION_CHANNEL_HOURLY_CAP
         : NOTIFICATION_HOURLY_CAP;
     const capped =
+      event.senderKey !== null &&
       rows.filter(
         (row) =>
           isTurnKind(row.event_kind) === turn &&
