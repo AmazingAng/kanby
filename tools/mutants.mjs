@@ -799,10 +799,11 @@ const mutations = [
   },
   {
     name: 'create note preserves deadline',
-    file: 'lib/task-commands.ts',
-    from: 'due: task.due,\n            tag: task.tag,',
-    to: 'due: undefined,\n            tag: task.tag,',
+    file: 'lib/db.ts',
+    from: 'task.due ?? null,\n        task.status,',
+    to: 'null,\n        task.status,',
     test: 'tests/agent-deadline-workflow.test.ts',
+    testName: 'persists a creation deadline',
   },
   {
     name: 'CLI create forwards deadline',
@@ -870,8 +871,8 @@ const mutations = [
   {
     name: 'GitHub API redirect rejection',
     file: 'lib/github.ts',
-    from: "redirect: 'manual',",
-    to: "redirect: 'follow',",
+    from: "headers,\n    redirect: 'manual',",
+    to: "headers,\n    redirect: 'follow',",
     test: 'tests/github-security.test.ts',
   },
   {
@@ -919,8 +920,8 @@ const mutations = [
   {
     name: 'pending invitation excludes accepted history',
     file: 'lib/db.ts',
-    from: '`SELECT 1 AS found FROM project_invitations WHERE accepted_at IS NULL AND identity IN (${placeholders}) LIMIT 1`',
-    to: '`SELECT 1 AS found FROM project_invitations WHERE accepted_at IS NOT NULL AND identity IN (${placeholders}) LIMIT 1`',
+    from: 'SELECT 1 AS found FROM project_invitations WHERE accepted_at IS NULL AND (',
+    to: 'SELECT 1 AS found FROM project_invitations WHERE accepted_at IS NOT NULL AND (',
     test: 'tests/github-oauth-callback.test.ts',
   },
   {
