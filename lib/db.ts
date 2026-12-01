@@ -668,12 +668,36 @@ export async function removeProjectMember(
       .run();
     return;
   }
-  await db
-    .prepare(
-      "DELETE FROM project_members WHERE project_id = ? AND user_id = ? AND role != 'owner'",
-    )
-    .bind(projectId, memberId)
-    .run();
+  const now = Date.now();
+  const removed = `NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)`;
+  // Removing a member revokes their Agent Tokens for this project and frees
+  // their claims, so re-adding the member later cannot revive old tokens.
+  // Browser sessions are deliberately left alone: they are not project
+  // scoped, every request re-checks membership, and signing the user out
+  // everywhere would let any project owner log anyone out at will
+  // (invite, then remove).
+  await db.batch([
+    db
+      .prepare(
+        "DELETE FROM project_members WHERE project_id = ? AND user_id = ? AND role != 'owner'",
+      )
+      .bind(projectId, memberId),
+    db
+      .prepare(
+        // Every claim under any of the member's tokens, including tokens
+        // they revoked earlier.
+        `DELETE FROM task_agent_claims WHERE project_id = ? AND token_id IN (
+           SELECT id FROM agent_tokens WHERE project_id = ? AND user_id = ?
+         ) AND ${removed}`,
+      )
+      .bind(projectId, projectId, memberId, projectId, memberId),
+    db
+      .prepare(
+        `UPDATE agent_tokens SET revoked_at = ?
+         WHERE project_id = ? AND user_id = ? AND revoked_at IS NULL AND ${removed}`,
+      )
+      .bind(now, projectId, memberId, projectId, memberId),
+  ]);
 }
 
 export async function listTasks(
@@ -873,6 +897,10 @@ async function getTaskByKey(
   };
 }
 
+// The insert trigger tracks allocated numbers, including writes from older workers.
+export const NEXT_TASK_NUMBER_SQL =
+  '(SELECT last_task_number + 1 FROM projects WHERE id = ?)';
+
 export async function createTask(
   user: AuthUser,
   projectId: string,
@@ -882,23 +910,14 @@ export async function createTask(
   await ensureSchema();
   const db = database();
   const now = Date.now();
-  const [positionRow, numberRow] = await Promise.all([
-    db
-      .prepare(
-        'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM tasks WHERE project_id = ? AND status = ? AND archived_at IS NULL',
-      )
-      .bind(projectId, input.status)
-      .first<{ position: number }>(),
-    db
-      .prepare(
-        'SELECT COALESCE(MAX(task_number), 0) + 1 AS task_number FROM tasks WHERE project_id = ?',
-      )
-      .bind(projectId)
-      .first<{ task_number: number }>(),
-  ]);
+  const positionRow = await db
+    .prepare(
+      'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM tasks WHERE project_id = ? AND status = ? AND archived_at IS NULL',
+    )
+    .bind(projectId, input.status)
+    .first<{ position: number }>();
   const task: TaskRecord = {
     id: crypto.randomUUID(),
-    number: Number(numberRow?.task_number ?? 1),
     title: input.title,
     note: '刚刚创建，补充一点上下文吧',
     tag: '产品',
@@ -916,7 +935,7 @@ export async function createTask(
       .prepare(
         `INSERT INTO tasks
         (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by)
-       VALUES (?, ?, (SELECT COALESCE(MAX(task_number), 0) + 1 FROM tasks WHERE project_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ${NEXT_TASK_NUMBER_SQL}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         task.id,
@@ -962,8 +981,11 @@ export async function createTask(
       }),
     );
   }
-  await db.batch(statements);
-  return task;
+  statements.push(
+    db.prepare('SELECT task_number FROM tasks WHERE id = ?').bind(task.id),
+  );
+  const results = await db.batch<{ task_number: number }>(statements);
+  return { ...task, number: results.at(-1)?.results[0]?.task_number };
 }
 
 export class TaskRevisionConflictError extends Error {
@@ -1602,7 +1624,7 @@ export async function splitTask(
         `INSERT INTO tasks
          (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by, parent_task_id, reviewer_id)
          SELECT ?, project_id,
-                (SELECT COALESCE(MAX(numbered.task_number), 0) + 1 FROM tasks numbered WHERE numbered.project_id = tasks.project_id),
+                (SELECT last_task_number + 1 FROM projects WHERE id = tasks.project_id),
                 ?, ?, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, 'ideas', ?, ?, ?, ?, id, ?
          FROM tasks
          WHERE id = ? AND project_id = ? AND archived_at IS NULL AND parent_task_id IS NULL AND status <> 'shipped' AND updated_at = ?

@@ -3,6 +3,7 @@
 import { TaskSplitPlanner } from '@/components/task-split-planner';
 import type { SplitChild } from '@/lib/task-split-schema';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { dialogEscapeAction } from '@/lib/dialog-focus';
 import { flushSync } from 'react-dom';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -4104,17 +4105,44 @@ export function KanbanApp({
       )}
 
       {taskDraft && (
-        <div className="fixed inset-0 z-50 grid items-end sm:place-items-center sm:p-4">
-          <button
-            type="button"
-            className="absolute inset-0 bg-ink/20 backdrop-blur-[2px]"
-            onClick={() => void closeTaskEditor()}
-            aria-label="保存并关闭任务详情"
-          />
-          <form
-            onSubmit={finishTaskEditing}
-            className="relative flex max-h-[92dvh] w-full flex-col rounded-t-[28px] border border-b-0 border-ink/10 bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-[0_24px_80px_rgba(20,20,15,0.18)] sm:max-h-[calc(100dvh-2rem)] sm:max-w-3xl sm:rounded-[24px] sm:border-b sm:p-6 lg:max-w-[1120px]"
+        <Dialog
+          open
+          onOpenChange={(open, details) => {
+            if (open) return;
+            if (details.reason === 'escape-key') {
+              const target = details.event.target;
+              const field =
+                target instanceof HTMLElement &&
+                (target.matches(
+                  'input:not([type=checkbox]):not([type=radio]), textarea',
+                ) ||
+                  target.isContentEditable);
+              const action = dialogEscapeAction({
+                defaultPrevented: details.event.defaultPrevented,
+                popoverOpen: duePickerOpen || archiveTarget !== null,
+                inTextField: field,
+              });
+              if (action !== 'close') {
+                details.cancel();
+                if (action === 'leave-field' && target instanceof HTMLElement) {
+                  target
+                    .closest('[role=dialog]')
+                    ?.querySelector<HTMLElement>(
+                      'button[aria-label="保存并关闭"]',
+                    )
+                    ?.focus();
+                }
+                return;
+              }
+            }
+            void closeTaskEditor();
+          }}
+        >
+          <DialogContent
+            render={<form onSubmit={finishTaskEditing} />}
+            showCloseButton={false}
             aria-labelledby="task-editor-title"
+            className="top-auto bottom-0 flex max-h-[92dvh] max-w-none translate-y-0 flex-col gap-0 rounded-t-[28px] rounded-b-none border border-b-0 border-ink/10 bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-[0_24px_80px_rgba(20,20,15,0.18)] ring-0 sm:top-1/2 sm:bottom-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[min(48rem,calc(100vw-2rem))] sm:-translate-y-1/2 sm:rounded-[24px] sm:border-b sm:p-6 lg:max-w-[min(1120px,calc(100vw-2rem))]"
           >
             <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-ink/10 sm:hidden" />
             <div className="mb-5 flex shrink-0 items-start justify-between">
@@ -5480,8 +5508,8 @@ export function KanbanApp({
                 完成
               </Button>
             </div>
-          </form>
-        </div>
+          </DialogContent>
+        </Dialog>
       )}
 
       {composer && (
