@@ -4141,6 +4141,7 @@ export function KanbanApp({
           <DialogContent
             render={<form onSubmit={finishTaskEditing} />}
             showCloseButton={false}
+            aria-modal="true"
             aria-labelledby="task-editor-title"
             className="top-auto bottom-0 flex max-h-[92dvh] max-w-none translate-y-0 flex-col gap-0 rounded-t-[28px] rounded-b-none border border-b-0 border-ink/10 bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-[0_24px_80px_rgba(20,20,15,0.18)] ring-0 sm:top-1/2 sm:bottom-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[min(48rem,calc(100vw-2rem))] sm:-translate-y-1/2 sm:rounded-[24px] sm:border-b sm:p-6 lg:max-w-[min(1120px,calc(100vw-2rem))]"
           >
