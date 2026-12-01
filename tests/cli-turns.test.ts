@@ -107,6 +107,35 @@ afterEach(async () => {
 });
 
 describe('turn-based CLI commands', () => {
+  it('prints all delivery PRs and their roles in the task and its context', async () => {
+    database.exec(`INSERT INTO github_repositories
+      (id, installation_id, name, full_name, html_url, default_branch, private, active, updated_at) VALUES
+      ('repo-cli', 'install-cli', 'cli', 'team/cli', 'https://github.com/team/cli', 'main', 0, 1, 1);
+      INSERT INTO github_task_links (task_id, project_id, repository_id, kind, item_number, url, title, state, ci_status, updated_at, delivery_role) VALUES
+      ('task-cli-0001', 'project-1', 'repo-cli', 'pull_request', 30, 'https://github.com/team/cli/pull/30', 'Ship CLI', 'merged', 'success', 1, 'required'),
+      ('task-cli-0001', 'project-1', 'repo-cli', 'pull_request', 31, 'https://github.com/team/cli/pull/31', 'Reference', 'open', 'pending', 1, 'reference');`);
+    for (const view of ['get', 'context']) {
+      const result = await runCli(['task', view, 'KANBY-7']);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain(
+        'PR (required): team/cli#30 · merged · CI success',
+      );
+      expect(result.stdout).toContain(
+        'PR (reference): team/cli#31 · open · CI pending',
+      );
+    }
+    const invalid = await runCli([
+      'task',
+      'link',
+      'KANBY-7',
+      'https://github.com/team/cli/pull/31',
+      '--role',
+      'nope',
+    ]);
+    expect(invalid.status).toBe(1);
+    expect(invalid.stderr).toContain('--role must be required or reference');
+  });
+
   it('uses shared checklist and evidence commands and reads context without marking unread', async () => {
     const run = (...args: string[]) => runCli(['task', ...args, '--json']);
     expect(

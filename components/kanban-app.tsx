@@ -114,6 +114,9 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { TaskGitHubLinks } from '@/components/task-github-links';
+import type { GitHubDeliveryRole } from '@/lib/github-link-role';
+import type { TaskGitHubLinkRecord } from '@/lib/db';
 import { TaskMarkdown } from '@/components/task-markdown';
 import {
   TurnChip,
@@ -222,15 +225,7 @@ type TaskAcceptanceCriterion = {
   updatedAt: number;
 };
 
-type TaskGitHubLink = {
-  repository: string;
-  kind: 'issue' | 'pull_request';
-  number: number;
-  url: string;
-  title: string;
-  state: string;
-  ciStatus: string | null;
-};
+type TaskGitHubLink = TaskGitHubLinkRecord;
 
 type GitHubActivity = {
   id: string;
@@ -749,8 +744,21 @@ function TaskCardBody({
   task: Task;
   progress?: { done: number; total: number; percent: number };
 }) {
-  const ciFailed = (task.githubLinks ?? [task.githubLink]).some((link) =>
-    isFailingCiStatus(link?.ciStatus),
+  const githubLinks =
+    task.githubLinks ?? (task.githubLink ? [task.githubLink] : []);
+  const pullRequestCount = githubLinks.filter(
+    (link) => link.kind === 'pull_request',
+  ).length;
+  const issueCount = githubLinks.length - pullRequestCount;
+  const githubSummary = [
+    pullRequestCount ? `${pullRequestCount} PR` : '',
+    issueCount ? `${issueCount} Issue` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const ciFailed = githubLinks.some(
+    (link) =>
+      link.deliveryRole !== 'reference' && isFailingCiStatus(link.ciStatus),
   );
   const hierarchy = taskHierarchyKind(task, progress);
   const acceptance = acceptanceProgress(task.acceptanceCriteria);
@@ -870,12 +878,10 @@ function TaskCardBody({
               KANBY-{task.number}
             </span>
           )}
-          {task.githubLink && (
+          {githubSummary && (
             <span className="flex items-center gap-1 text-[11px] text-ink-faint">
-              <GitBranch className="size-3" />#{task.githubLink.number}
-              {(task.githubLinks?.length ?? 0) > 1
-                ? ` +${task.githubLinks!.length - 1}`
-                : ''}
+              <GitBranch className="size-3" aria-hidden="true" />
+              {githubSummary}
             </span>
           )}
           {Boolean(task.attachments?.length) && (
@@ -1230,6 +1236,7 @@ export function KanbanApp({
   const [mobileColumn, setMobileColumn] = useState<ColumnId>('ideas');
   const [memberFilter, setMemberFilter] = useState('all');
   const [turnQueue, setTurnQueue] = useState<TurnQueueEntry[]>([]);
+  const turnQueueCount = new Set(turnQueue.map((entry) => entry.taskId)).size;
   const [boardView, setBoardView] = useState<'turns' | 'board' | null>(null);
   const [initialTaskLink] = useState(() => {
     const params = new URLSearchParams(
@@ -1260,7 +1267,6 @@ export function KanbanApp({
   const [archivedTasks, setArchivedTasks] = useState<Task[]>([]);
   const [taskLifecycleSaving, setTaskLifecycleSaving] = useState(false);
   const [lastSavedFingerprint, setLastSavedFingerprint] = useState('');
-  const [githubLinkUrl, setGithubLinkUrl] = useState('');
   const [githubLinkSaving, setGithubLinkSaving] = useState(false);
   const [githubActivity, setGithubActivity] = useState<GitHubActivity[]>([]);
   const [githubConnected, setGithubConnected] = useState(false);
@@ -2052,7 +2058,6 @@ export function KanbanApp({
     setLastSavedFingerprint(lastSavedTask.current);
     latestTaskRevision.current.set(task.id, task.updatedAt);
     taskEditSessionId.current = crypto.randomUUID();
-    setGithubLinkUrl('');
     setSplitTitles('');
     setAcceptanceDraft('');
     setCriterionVerifier('human');
@@ -2956,63 +2961,27 @@ export function KanbanApp({
     }
   }
 
-  async function linkGitHubItem() {
-    if (!taskDraft || !activeProjectId || !githubLinkUrl.trim() || isDemo)
-      return;
-    setGithubLinkSaving(true);
-    const editSession = taskEditSessionId.current;
-    try {
-      const response = await fetch('/api/github/task-link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId: activeProjectId,
-          taskId: taskDraft.id,
-          url: githubLinkUrl.trim(),
-        }),
-      });
-      if (!response.ok) throw new Error('link');
-      const payload = (await response.json()) as {
-        links: TaskGitHubLink[];
-      };
-      if (githubProjectRef.current !== activeProjectId) return;
-      setTasks((current) =>
-        current.map((task) =>
-          task.id === taskDraft.id
-            ? {
-                ...task,
-                githubLink: payload.links[0],
-                githubLinks: payload.links,
-              }
-            : task,
-        ),
-      );
-      if (taskEditSessionId.current === editSession) setGithubLinkUrl('');
-    } catch {
-      setSyncError(
-        '关联失败：请确认这是已启用仓库中的 Issue 或 Pull Request。',
-      );
-    } finally {
-      setGithubLinkSaving(false);
-    }
-  }
-
-  async function unlinkGitHubItem(url: string) {
-    if (!taskDraft || !activeProjectId || isDemo) return;
+  async function mutateGitHubLink(
+    method: 'POST' | 'PATCH' | 'DELETE',
+    url: string,
+    deliveryRole?: GitHubDeliveryRole,
+  ) {
+    if (!taskDraft || !activeProjectId || isDemo) return false;
     setGithubLinkSaving(true);
     try {
       const response = await fetch('/api/github/task-link', {
-        method: 'DELETE',
+        method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           projectId: activeProjectId,
           taskId: taskDraft.id,
           url,
+          deliveryRole,
         }),
       });
-      if (!response.ok) throw new Error('unlink');
+      if (!response.ok) throw new Error('GitHub link mutation failed');
       const payload = (await response.json()) as { links: TaskGitHubLink[] };
-      if (githubProjectRef.current !== activeProjectId) return;
+      if (githubProjectRef.current !== activeProjectId) return false;
       setTasks((current) =>
         current.map((task) =>
           task.id === taskDraft.id
@@ -3024,8 +2993,14 @@ export function KanbanApp({
             : task,
         ),
       );
+      return true;
     } catch {
-      setSyncError('GitHub 关联移除失败。');
+      setSyncError(
+        method === 'POST'
+          ? '关联失败，请确认这是已启用仓库中的 Issue 或 Pull Request。'
+          : 'GitHub 关联更新失败，请刷新卡片后重试。',
+      );
+      return false;
     } finally {
       setGithubLinkSaving(false);
     }
@@ -3512,7 +3487,7 @@ export function KanbanApp({
                     [
                       [
                         'turns',
-                        `轮到我${turnQueue.length ? ` ${turnQueue.length}` : ''}`,
+                        `轮到我${turnQueueCount ? ` ${turnQueueCount}` : ''}`,
                       ],
                       ['board', '看板'],
                     ] as const
@@ -3529,7 +3504,7 @@ export function KanbanApp({
                           ? 'bg-card text-ink shadow-sm'
                           : 'text-ink-subtle hover:text-ink',
                         view === 'turns' &&
-                          turnQueue.length > 0 &&
+                          turnQueueCount > 0 &&
                           (boardView ?? 'board') !== view &&
                           'text-ink',
                       )}
@@ -4867,73 +4842,23 @@ export function KanbanApp({
                 ) : null}
                 {!isDemo && (
                   <div className="space-y-3 rounded-2xl border border-ink/10 bg-canvas p-4">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <Label htmlFor="github-item-url">
-                          GitHub Issue / PR
-                        </Label>
-                        <p className="mt-1 text-[10px] text-ink-faint">
-                          Webhook 会同步状态、合并结果和 CI。
-                        </p>
-                      </div>
-                      <GitBranch className="size-4 text-ink-faint" />
-                    </div>
-                    {(
-                      editedTask?.githubLinks ??
-                      (editedTask?.githubLink ? [editedTask.githubLink] : [])
-                    ).map((link) => (
-                      <div key={link.url} className="rounded-xl bg-card p-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <a
-                            href={link.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="min-w-0"
-                          >
-                            <p className="truncate text-xs font-semibold">
-                              {link.title}
-                            </p>
-                            <p className="mt-1 truncate text-[10px] text-ink-faint">
-                              {link.kind === 'issue' ? 'Issue' : 'PR'} ·{' '}
-                              {link.repository} #{link.number} · {link.state}
-                              {link.ciStatus ? ` · CI ${link.ciStatus}` : ''}
-                            </p>
-                          </a>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={githubLinkSaving}
-                            onClick={() => void unlinkGitHubItem(link.url)}
-                            className="shrink-0 rounded-full text-ink-faint"
-                          >
-                            移除
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                    <div className="flex gap-2">
-                      <Input
-                        id="github-item-url"
-                        value={githubLinkUrl}
-                        onChange={(event) =>
-                          setGithubLinkUrl(event.target.value)
-                        }
-                        placeholder="https://github.com/org/repo/issues/123"
-                        className="h-10 rounded-xl border-ink/15 bg-card px-3 text-xs focus-visible:ring-0"
-                      />
-                      <Button
-                        type="button"
-                        disabled={githubLinkSaving || !githubLinkUrl.trim()}
-                        onClick={() => void linkGitHubItem()}
-                        className="h-10 shrink-0 rounded-xl bg-ink text-background"
-                      >
-                        {githubLinkSaving && (
-                          <LoaderCircle className="animate-spin" />
-                        )}
-                        关联
-                      </Button>
-                    </div>
+                    <TaskGitHubLinks
+                      key={taskDraft.id}
+                      links={
+                        editedTask?.githubLinks ??
+                        (editedTask?.githubLink ? [editedTask.githubLink] : [])
+                      }
+                      busy={githubLinkSaving}
+                      roleEditable={
+                        editedTask?.status !== 'shipped' &&
+                        !editedTask?.archivedAt
+                      }
+                      onAdd={(url, role) => mutateGitHubLink('POST', url, role)}
+                      onRemove={(url) => void mutateGitHubLink('DELETE', url)}
+                      onRoleChange={(url, role) =>
+                        void mutateGitHubLink('PATCH', url, role)
+                      }
+                    />
                     {!editedTask?.githubLink && (
                       <Link
                         href={`/settings?project=${encodeURIComponent(activeProjectId ?? '')}`}

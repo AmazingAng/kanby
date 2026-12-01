@@ -22,7 +22,7 @@ export async function verifyGitHubAcceptanceRun(run: AcceptanceRun) {
     WHERE c.verifier = 'ci' AND c.workflow = ? AND t.archived_at IS NULL AND t.status <> 'shipped'
       AND c.project_id IN (SELECT value FROM json_each(?))
       AND EXISTS (SELECT 1 FROM github_task_links l WHERE l.task_id = c.task_id AND l.project_id = c.project_id
-        AND l.repository_id = r.id AND l.kind = 'pull_request' AND l.head_sha = ?)
+        AND l.repository_id = r.id AND l.kind = 'pull_request' AND l.delivery_role = 'required' AND l.head_sha = ?)
   `)
     .bind(
       run.repositoryId,
@@ -52,7 +52,7 @@ export async function verifyGitHubAcceptanceRun(run: AcceptanceRun) {
               ON p.project_id = l.project_id AND p.repository_id = l.repository_id
             JOIN github_repositories r ON r.id = l.repository_id AND r.active = 1
             WHERE l.task_id = task_acceptance_items.task_id AND l.project_id = task_acceptance_items.project_id
-              AND l.repository_id = ? AND l.kind = 'pull_request' AND l.head_sha = ?)`)
+              AND l.repository_id = ? AND l.kind = 'pull_request' AND l.delivery_role = 'required' AND l.head_sha = ?)`)
         .bind(
           Number(run.passed),
           proof,

@@ -9,6 +9,8 @@
     <button size="mini" wx:if="{{authenticated}}" class="account-button" bindtap="accountMenu" aria-label="账号菜单"><text class="account-name">{{user.name}}</text><text class="account-chevron">⌄</text></button>
   </view>
 
+  <view wx:if="{{demoMode}}" class="demo-notice">演示项目 · 更改仅在本次体验中保留</view>
+
   <view wx:if="{{error}}" class="error" role="alert"><text>{{error}}</text><button size="mini" wx:if="{{authenticated}}" class="error-retry" bindtap="refresh" disabled="{{busy}}">重试</button></view>
 
   <view wx:if="{{!authenticated}}" class="login-panel" id="login-panel">
@@ -17,6 +19,7 @@
     <view class="login-intro"><view>在微信里查看待办、留下反馈，</view><view>把每一张卡片推进到完成。</view></view>
     <button size="mini" class="primary login-button" loading="{{busy}}" disabled="{{busy}}" bindtap="login">{{pairingCode ? '已完成绑定，进入工作台' : '微信登录'}}</button>
     <view class="login-caption">使用微信登录，连接已有的 Kanby 账号</view>
+    <button size="mini" class="text-action demo-entry" disabled="{{writing}}" bindtap="enterDemo">体验演示项目</button>
     <block wx:if="{{pairingCode}}" id="pairing-panel">
       <view class="pairing-panel">
         <view class="section-label">连接你的账号</view>
@@ -32,21 +35,29 @@
   <block wx:else>
     <view wx:if="{{!projects.length}}" class="empty-state"><view class="empty-symbol">＋</view><view class="empty-title">从一个项目开始</view><view class="muted"><view>在 Kanby 网页接受项目邀请，</view><view>然后下拉刷新即可同步。</view></view></view>
     <block wx:elif="{{!taskId}}">
-      <view class="view-toolbar"><view class="view-switch"><button size="mini" class="view-tab {{viewMode === 'queue' ? 'view-tab-active' : ''}}" data-view="queue" bindtap="switchView" disabled="{{writing}}">轮到我<text>{{items.length}}</text></button><button size="mini" class="view-tab {{viewMode === 'board' ? 'view-tab-active' : ''}}" data-view="board" bindtap="switchView" disabled="{{writing}}">看板</button></view><view class="sync-state"><text class="sync-dot {{busy ? 'sync-dot-loading' : ''}}" />{{busy ? '同步中' : error ? '待刷新' : loaded ? '已同步' : '待同步'}}</view></view>
-      <view class="queue-heading"><view><view class="eyebrow">{{viewMode === 'board' ? 'TEAM WORKSPACE' : 'YOUR NEXT MOVE'}}</view><view class="queue-title">{{viewMode === 'board' ? '团队看板' : '接下来，轮到你'}}<text class="count-badge">{{viewMode === 'board' ? boardTasks.length : items.length}}</text></view></view></view>
+      <view class="view-toolbar"><view class="view-switch"><button size="mini" class="view-tab {{viewMode === 'queue' ? 'view-tab-active' : ''}}" data-view="queue" bindtap="switchView" disabled="{{writing}}">轮到我<text>{{queueCount}}</text></button><button size="mini" class="view-tab {{viewMode === 'board' ? 'view-tab-active' : ''}}" data-view="board" bindtap="switchView" disabled="{{writing}}">看板</button></view><view class="sync-state"><text class="sync-dot {{busy ? 'sync-dot-loading' : ''}}" />{{busy ? '同步中' : error ? '待刷新' : loaded ? '已同步' : '待同步'}}</view></view>
+      <view wx:if="{{viewMode === 'board'}}" class="queue-heading"><view class="queue-title">团队看板<text class="count-badge">{{boardTasks.length}}</text></view></view>
       <view wx:if="{{busy && !loaded && (viewMode === 'queue' || (!boardTasks.length && boardRefreshColumn === -1))}}" class="loading-panel"><view class="skeleton skeleton-wide" /><view class="skeleton skeleton-short" /><view class="loading-caption">正在同步任务…</view></view>
       <block wx:if="{{viewMode === 'queue'}}">
-      <view wx:if="{{!items.length && loaded && !busy}}" class="empty-state"><view class="empty-symbol">✓</view><view class="empty-title">暂时没有待办</view><view class="muted">轮到你的任务，会出现在这里。</view></view>
-      <view wx:for="{{items}}" wx:key="key" class="task-row" hover-class="task-row-pressed" data-id="{{item.taskId}}" bindtap="openTask" role="button" aria-label="{{item.title}}">
-        <view class="turn-icon {{item.needsAcceptance ? 'turn-icon-accept' : ''}}">{{item.type === 'mention' ? '@' : item.needsAcceptance ? '✓' : '↗'}}</view>
-        <view class="task-row-content">
-          <view class="task-meta"><text class="turn-label {{item.needsAcceptance ? 'accept-label' : ''}}">{{item.displayReason}}</text><text class="task-ref">{{item.ref}}</text></view>
-          <view class="task-title">{{item.title}}</view>
-          <view wx:if="{{item.displayNote}}" class="task-excerpt">{{item.displayNote}}</view>
+        <view wx:if="{{!queueCount && loaded && !busy}}" class="empty-state"><view class="empty-symbol">✓</view><view class="empty-title">暂时没有待办</view><view class="muted">轮到你的任务，会出现在这里。</view></view>
+        <view wx:for="{{queueGroups}}" wx:for-item="group" wx:key="id" class="inbox-section">
+          <button wx:if="{{group.id === 'agent'}}" size="mini" class="inbox-heading inbox-toggle" bindtap="toggleAgentQueue" aria-expanded="{{agentQueueExpanded}}">
+            <text class="inbox-marker inbox-marker-agent" /><text>{{group.label}}</text><text class="inbox-count">{{group.items.length}}</text><text class="inbox-chevron">{{agentQueueExpanded ? '⌃' : '⌄'}}</text>
+          </button>
+          <view wx:else class="inbox-heading">
+            <text class="inbox-marker inbox-marker-{{group.id}}" /><text>{{group.label}}</text><text class="inbox-count">{{group.items.length}}</text>
+          </view>
+          <view wx:if="{{group.id !== 'agent' || agentQueueExpanded}}" class="inbox-items">
+            <view wx:for="{{group.items}}" wx:key="taskId" class="task-row" hover-class="task-row-pressed" data-id="{{item.taskId}}" bindtap="openTask" role="button" aria-label="{{item.title}}">
+              <view class="task-row-content">
+                <view class="task-meta"><text class="task-ref">{{item.ref}}</text><text class="turn-label">{{group.id === 'agent' && item.turn ? item.turn.label : item.displayReason}}</text><text wx:if="{{item.mentionCount && (item.type === 'turn' || item.mentionCount > 1)}}" class="inbox-mentions">@ {{item.mentionCount}}</text><text wx:if="{{item.waitLabel}}" class="inbox-age">已等 {{item.waitLabel}}</text></view>
+                <view class="task-title">{{item.title}}</view>
+                <view wx:if="{{item.displayNote}}" class="task-excerpt">{{item.displayNote}}</view>
+              </view>
+              <text class="row-arrow">›</text>
+            </view>
+          </view>
         </view>
-        <text class="row-arrow">›</text>
-      </view>
-      <view class="list-footer">轻点卡片处理 · 下拉刷新</view>
       </block>
       <block wx:else>
         <view class="board-status-tabs" aria-label="看板状态">

@@ -32,6 +32,7 @@ let calls: Array<{
   auth: string | null;
 }>;
 let sendResult: Record<string, unknown>;
+let inboundContext: string;
 let statusGate: Promise<void> | null;
 
 function iLinkResponder(url: string, init?: RequestInit) {
@@ -80,7 +81,7 @@ function iLinkResponder(url: string, init?: RequestInit) {
         },
         {
           from_user_id: 'owner@im.wechat',
-          context_token: 'ctx-owner',
+          context_token: inboundContext,
           message_type: 1,
           item_list: [{ type: 1, text_item: { text: 'hi' } }],
         },
@@ -134,6 +135,7 @@ beforeEach(() => {
   seedTask(database, { id: 'task-00000001', title: 'WeChat turn' });
   calls = [];
   sendResult = { ret: 0 };
+  inboundContext = 'ctx-owner';
   statusGate = null;
   vi.stubGlobal(
     'fetch',
@@ -214,6 +216,19 @@ describe('WeChat binding flow', () => {
         to_user_id: 'owner@im.wechat',
         context_token: 'ctx-owner',
         message_type: 2,
+        item_list: [
+          {
+            type: 1,
+            text_item: {
+              text: [
+                '[Kanby] 微信通知测试',
+                '【任务】 通知排版预览',
+                '【摘要】 检查任务、摘要和链接是否清晰。',
+                `【打开 Kanby】 ${origin}`,
+              ].join('\n'),
+            },
+          },
+        ],
       },
     });
 
@@ -223,6 +238,34 @@ describe('WeChat binding flow', () => {
         .prepare('SELECT COUNT(*) AS n FROM weixin_accounts')
         .get(),
     ).toEqual({ n: 0 });
+  });
+
+  it('refreshes an active binding and retries with the new conversation context', async () => {
+    await bindAndActivate();
+    calls = [];
+    sendResult = { ret: -2 };
+    const failed = await POST(await web('POST', { action: 'test' }));
+    expect(failed.status).toBe(409);
+    expect(await failed.json()).toMatchObject({
+      account: { status: 'active', lastError: 'sendmessage failed (-2)' },
+    });
+
+    inboundContext = 'ctx-owner-fresh';
+    sendResult = { ret: 0 };
+    const refreshed = await POST(await web('POST', { action: 'sync' }));
+    expect(await refreshed.json()).toMatchObject({
+      account: { status: 'active', lastError: null },
+    });
+    const sent = await POST(await web('POST', { action: 'test' }));
+    expect(sent.status).toBe(200);
+    expect(calls.map(({ path }) => path)).toEqual([
+      'ilink/bot/sendmessage',
+      'ilink/bot/getupdates',
+      'ilink/bot/sendmessage',
+    ]);
+    expect(calls[2]?.body).toMatchObject({
+      msg: { context_token: 'ctx-owner-fresh' },
+    });
   });
 
   it('prefers WeChat for notifications and falls back to personal bots', async () => {
@@ -243,6 +286,7 @@ describe('WeChat binding flow', () => {
           to: 'owner',
           reason: 'awaiting_acceptance',
           evidence: ['Verified delivery'],
+          note: `请验收 [新版登录](https://github.com/demo/app/pull/10)\n${'补充细节'.repeat(28)}，最后的详细说明只在卡片。`,
         },
         'weixin-handoff-0001',
       ),
@@ -254,6 +298,19 @@ describe('WeChat binding flow', () => {
       }
     ).item_list[0]!.text_item.text;
     expect(text).toContain('轮到 Alice（待验收）');
+    const lines = text.split('\n');
+    expect(lines[1]).toBe('【任务】 WeChat turn');
+    expect(lines[2]).toMatch(/^【来自】 /);
+    expect(lines[3]).toMatch(/^【摘要】 请验收 新版登录 .+…$/u);
+    expect(Array.from(lines[3]!.slice('【摘要】 '.length))).toHaveLength(72);
+    expect(lines[4]).toBe(
+      `【打开卡片】 ${origin}/project-one/board?task=task-000`,
+    );
+    expect(text).not.toContain('github.com');
+    expect(text).not.toContain('最后的详细说明');
+    expect(text.replaceAll('\n', ' ')).toMatch(
+      /【任务】.+【来自】.+【摘要】.+【打开卡片】/u,
+    );
 
     // An expired bot token falls back to the personal WeCom bot.
     sendResult = { ret: -14, errmsg: 'session timeout' };

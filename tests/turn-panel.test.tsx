@@ -6,6 +6,7 @@ import {
   TurnQueue,
   waitingLabel,
   type ClientTurn,
+  type TurnQueueEntry,
 } from '@/components/turn-panel';
 
 const now = Date.now();
@@ -32,6 +33,70 @@ describe('turn panel', () => {
     const html = renderToStaticMarkup(<TurnChip turn={turn} />);
     expect(html).toContain('轮到 Bob 的 claude · 待复核');
     expect(html).toContain('3 天');
+  });
+
+  it('renders priority sections, deduplicates mentions, and folds agent cards', () => {
+    const task = (
+      taskId: string,
+      reason: ClientTurn['reason'],
+      kind: ClientTurn['kind'],
+      since: number,
+    ): TurnQueueEntry => ({
+      type: 'turn',
+      taskId,
+      ref: taskId,
+      title: taskId,
+      status: 'building',
+      since,
+      turn: { ...turn, kind, reason },
+      mention: null,
+    });
+    const review = task(
+      'Newest-review',
+      'awaiting_review',
+      'member',
+      now - 1_000,
+    );
+    const mention: TurnQueueEntry = {
+      ...review,
+      type: 'mention',
+      turn: null,
+      mention: {
+        id: 'mention-1',
+        targetKind: 'member',
+        by: 'Alice',
+        body: '看看预览',
+      },
+    };
+    const html = renderToStaticMarkup(
+      <TurnQueue
+        currentUserId="user-2"
+        onOpen={() => undefined}
+        items={[
+          review,
+          mention,
+          task('Agent-turn', 'developing', 'agent', now - 90_000),
+          task(
+            'Older-acceptance',
+            'awaiting_acceptance',
+            'member',
+            now - 15_000,
+          ),
+          task('Decide', 'awaiting_decision', 'member', now - 3_000),
+        ]}
+      />,
+    );
+    expect(html.indexOf('等我决策或解阻')).toBeLessThan(
+      html.indexOf('等我验收'),
+    );
+    expect(html.indexOf('Older-acceptance')).toBeLessThan(
+      html.indexOf('Newest-review'),
+    );
+    expect(html.split('Newest-review')).toHaveLength(3); // one card, ref and title
+    expect(html).toContain('1 条提及');
+    expect(html).not.toContain('@ 我的');
+    expect(html).toContain('轮到我的 Agent');
+    expect(html).not.toMatch(/<details[^>]*\sopen(?:[\s=>])/);
   });
 
   it('renders my turns and mentions, and an empty state', () => {

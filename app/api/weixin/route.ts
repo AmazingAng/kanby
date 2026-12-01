@@ -1,5 +1,7 @@
 import { renderSVG } from 'uqr';
 
+import { wechatNotificationTestText } from '@/lib/notifications';
+
 import {
   getAuthConfig,
   getSessionUser,
@@ -81,10 +83,7 @@ export async function POST(request: Request) {
         { headers: noStore },
       );
     if (body.action === 'test') {
-      const error = await sendWeixinText(
-        user.id,
-        `[Kanby] 微信通知已连接。卡片轮到你、你被 @、验收被打回时会发到这里。`,
-      );
+      const error = await sendWeixinText(user.id, wechatNotificationTestText());
       return Response.json(
         { ok: !error, error, account: await getWeixinAccount(user.id) },
         { status: error ? 409 : 200, headers: noStore },

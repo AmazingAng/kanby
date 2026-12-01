@@ -1,3 +1,8 @@
+import {
+  linkedGitHubRoleColumns,
+  mapGitHubLinkRole,
+  type GitHubDeliveryRole,
+} from '@/lib/github-link-role';
 import { env } from 'cloudflare:workers';
 
 import type { AuthUser } from '@/lib/auth';
@@ -92,6 +97,8 @@ export type TaskGitHubLinkRecord = {
   title: string;
   state: string;
   ciStatus: string | null;
+  deliveryRole?: GitHubDeliveryRole;
+  primaryIssue?: boolean;
 };
 
 export type TaskAttachmentRecord = {
@@ -199,6 +206,8 @@ type TaskGitHubLinkRow = {
   title: string;
   state: string;
   ci_status: string | null;
+  delivery_role: GitHubDeliveryRole;
+  primary_issue: number;
 };
 
 type DbBindings = { DB?: D1Database };
@@ -349,6 +358,7 @@ function mapTaskGitHubLink(row: TaskGitHubLinkRow): TaskGitHubLinkRecord {
     title: row.title,
     state: row.state,
     ciStatus: row.ci_status,
+    ...mapGitHubLinkRole(row),
   };
 }
 
@@ -702,7 +712,7 @@ export async function listTasks(
       .all<TaskAssigneeRow>(),
     db
       .prepare(
-        `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status
+        `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, ${linkedGitHubRoleColumns}
        FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.project_id = ?
        ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
       )
@@ -988,26 +998,25 @@ export class AcceptanceCriteriaLimitError extends Error {
   }
 }
 
-async function acceptanceResult(projectId: string, taskId: string) {
-  const db = database();
-  const [task, items] = await Promise.all([
-    db
-      .prepare(
-        'SELECT updated_at FROM tasks WHERE id = ? AND project_id = ? AND archived_at IS NULL',
-      )
-      .bind(taskId, projectId)
-      .first<{ updated_at: number }>(),
-    db
-      .prepare(
-        'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
-      )
-      .bind(taskId, projectId)
-      .all<TaskAcceptanceCriterionRow>(),
-  ]);
-  if (!task) return null;
+function prepareAcceptanceRead(
+  db: D1Database,
+  projectId: string,
+  taskId: string,
+) {
+  return db
+    .prepare(
+      'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
+    )
+    .bind(taskId, projectId);
+}
+
+function acceptanceWriteResult(
+  result: D1Result<TaskAcceptanceCriterionRow>,
+  taskUpdatedAt: number,
+) {
   return {
-    acceptanceCriteria: items.results.map(mapAcceptanceCriterion),
-    taskUpdatedAt: Number(task.updated_at),
+    acceptanceCriteria: result.results.map(mapAcceptanceCriterion),
+    taskUpdatedAt,
   };
 }
 
@@ -1103,7 +1112,7 @@ export async function createAcceptanceCriterion(
     .bind(projectId, taskId)
     .first<{ position: number }>();
   const { prepareTaskActivityStatement } = await import('@/lib/task-activity');
-  const results = await db.batch([
+  const results = await db.batch<TaskAcceptanceCriterionRow>([
     db
       .prepare(
         `INSERT INTO task_acceptance_items
@@ -1169,6 +1178,7 @@ export async function createAcceptanceCriterion(
       },
       { onlyIfTaskUpdatedAt: now },
     ),
+    prepareAcceptanceRead(db, projectId, taskId),
   ]);
   if (Number(results[0]?.meta.changes ?? 0) === 0) {
     const task = await db
@@ -1190,7 +1200,7 @@ export async function createAcceptanceCriterion(
       throw new AcceptanceCriteriaLimitError();
     return null;
   }
-  return acceptanceResult(projectId, taskId);
+  return acceptanceWriteResult(results.at(-1)!, now);
 }
 
 export async function updateAcceptanceCriterion(
@@ -1310,7 +1320,7 @@ export async function updateAcceptanceCriterion(
       : null;
   const completionChanged = Boolean(current.completed) !== nextCompleted;
   const { prepareTaskActivityStatement } = await import('@/lib/task-activity');
-  const results = await db.batch([
+  const results = await db.batch<TaskAcceptanceCriterionRow>([
     db
       .prepare(
         `UPDATE task_acceptance_items SET body = ?, completed = ?, updated_at = ?, verifier = ?, workflow = ?, evidence = ?, verified_by = ?,
@@ -1391,10 +1401,11 @@ export async function updateAcceptanceCriterion(
       },
       { onlyIfTaskUpdatedAt: now },
     ),
+    prepareAcceptanceRead(db, projectId, taskId),
   ]);
   if (Number(results[0]?.meta.changes ?? 0) === 0)
     return diagnoseAcceptanceConflict(projectId, taskId, input.id);
-  return acceptanceResult(projectId, taskId);
+  return acceptanceWriteResult(results.at(-1)!, now);
 }
 
 export async function deleteAcceptanceCriterion(
@@ -1428,7 +1439,7 @@ export async function deleteAcceptanceCriterion(
     input.expectedTaskUpdatedAt + 1,
   );
   const { prepareTaskActivityStatement } = await import('@/lib/task-activity');
-  const results = await db.batch([
+  const results = await db.batch<TaskAcceptanceCriterionRow>([
     db
       .prepare(
         `UPDATE tasks SET updated_at = ?
@@ -1486,10 +1497,11 @@ export async function deleteAcceptanceCriterion(
       },
       { onlyIfTaskUpdatedAt: now },
     ),
+    prepareAcceptanceRead(db, projectId, taskId),
   ]);
   if (Number(results[0]?.meta.changes ?? 0) === 0)
     return diagnoseAcceptanceConflict(projectId, taskId, input.id);
-  return acceptanceResult(projectId, taskId);
+  return acceptanceWriteResult(results.at(-1)!, now);
 }
 
 export async function splitTask(
@@ -1939,7 +1951,17 @@ export async function updateTask(
       );
     }
   }
-  const results = await db.batch(statements);
+  // Keep the returned task revision and its editable fields on the same write.
+  statements.push(
+    db
+      .prepare(
+        `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id,
+           ${TURN_ROW_COLUMNS}, ${submissionColumn}
+         FROM tasks t ${TURN_ROW_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.assignee_revision = ?`,
+      )
+      .bind(input.id, projectId, assigneeRevision),
+  );
+  const results = await db.batch<TaskRow>(statements);
   if (Number(results[0]?.meta.changes ?? 0) === 0) {
     const current = await db
       .prepare('SELECT updated_at FROM tasks WHERE id = ? AND project_id = ?')
@@ -1957,16 +1979,19 @@ export async function updateTask(
     }
     throw new TaskRevisionConflictError(Number(current.updated_at));
   }
-  const updated = await db
-    .prepare(
-      `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id,
-         ${TURN_ROW_COLUMNS}, ${submissionColumn}
-       FROM tasks t ${TURN_ROW_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL`,
-    )
-    .bind(input.id, projectId)
-    .first<TaskRow>();
+  const updated = results.at(-1)?.results[0];
   if (!updated) return null;
-  return hydrateTask(db, projectId, updated);
+  return hydrateTask(
+    db,
+    projectId,
+    updated,
+    owners.map((assignee) => ({
+      id: assignee.id,
+      login: assignee.login,
+      name: assignee.name,
+      avatarUrl: assignee.avatar_url,
+    })),
+  );
 }
 
 // Share the relationship loading and mapping used after a task update.
@@ -1974,6 +1999,7 @@ async function hydrateTask(
   db: D1Database,
   projectId: string,
   task: TaskRow,
+  savedOwners?: AuthUser[],
 ): Promise<TaskRecord> {
   const [attachments, acceptanceCriteria, assignees, githubLinks, parent] =
     await Promise.all([
@@ -1983,24 +2009,25 @@ async function hydrateTask(
         )
         .bind(task.id, projectId)
         .all<TaskAttachmentRow>(),
-      db
-        .prepare(
-          'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
-        )
-        .bind(task.id, projectId)
-        .all<TaskAcceptanceCriterionRow>(),
-      db
-        .prepare(
-          `SELECT ta.task_id, ta.user_id, u.login, u.name, u.avatar_url, ta.position
+      prepareAcceptanceRead(
+        db,
+        projectId,
+        task.id,
+      ).all<TaskAcceptanceCriterionRow>(),
+      savedOwners
+        ? null
+        : db
+            .prepare(
+              `SELECT ta.task_id, ta.user_id, u.login, u.name, u.avatar_url, ta.position
        FROM task_assignees ta JOIN users u ON u.id = ta.user_id
        WHERE ta.task_id = ? AND ta.project_id = ?
        ORDER BY ta.position, ta.created_at, ta.user_id`,
-        )
-        .bind(task.id, projectId)
-        .all<TaskAssigneeRow>(),
+            )
+            .bind(task.id, projectId)
+            .all<TaskAssigneeRow>(),
       db
         .prepare(
-          `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status
+          `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, ${linkedGitHubRoleColumns}
      FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.task_id = ? AND gtl.project_id = ?
      ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
         )
@@ -2019,7 +2046,7 @@ async function hydrateTask(
     task,
     attachments.results.map(mapAttachment),
     acceptanceCriteria.results.map(mapAcceptanceCriterion),
-    assignees.results.map(mapTaskAssignee),
+    savedOwners ?? assignees?.results.map(mapTaskAssignee),
     githubLinks.results.length
       ? githubLinks.results.map(mapTaskGitHubLink)
       : undefined,

@@ -1,12 +1,23 @@
 'use client';
 
 import { useState } from 'react';
-import { AtSign, Bot, Hand, LoaderCircle, UserRound } from 'lucide-react';
+import {
+  AtSign,
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  Hand,
+  LoaderCircle,
+  UserRound,
+} from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
+import { groupTurnQueue, waitingLabel } from '@/miniprogram/utils/turn-queue';
+
+export { waitingLabel };
 import {
   TURN_REASON_LABELS,
   TURN_REASONS,
@@ -42,14 +53,6 @@ export type TurnQueueEntry = {
 };
 
 type Member = { id: string; login: string; name: string; pending?: boolean };
-
-export function waitingLabel(since: number, now = Date.now()) {
-  const minutes = Math.max(0, Math.floor((now - since) / 60_000));
-  if (minutes < 60) return `${minutes} 分钟`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} 小时`;
-  return `${Math.floor(hours / 24)} 天`;
-}
 
 const reasonTone: Record<TurnReason, string> = {
   developing: 'bg-ink/[0.06] text-ink-subtle',
@@ -104,61 +107,145 @@ export function TurnQueue({
         </div>
       </section>
     );
+  const groups = groupTurnQueue(items);
+  const hasMultipleOpenGroups =
+    groups.filter((group) => group.id !== 'agent').length > 1;
   return (
-    <section aria-label="轮到我" className="mb-6 space-y-2">
-      {items.map((item) => {
-        const mine =
-          item.turn?.kind === 'member' && item.turn.user.id === currentUserId;
-        return (
-          <button
-            key={`${item.type}-${item.mention?.id ?? item.taskId}`}
-            type="button"
-            onClick={() => onOpen(item.taskId)}
-            className="flex w-full min-w-0 items-start gap-3 rounded-2xl border border-ink/10 bg-card px-4 py-3 text-left shadow-[0_1px_0_rgba(20,20,15,0.04)] hover:border-ink/25"
-          >
+    <section
+      aria-label="轮到我"
+      className={cn(
+        'mb-6 grid items-start gap-4',
+        hasMultipleOpenGroups && 'lg:grid-cols-2',
+      )}
+    >
+      {groups.map(({ id, label, items: cards }) => {
+        const heading = (
+          <>
             <span
               className={cn(
-                'mt-0.5 grid size-8 shrink-0 place-items-center rounded-full',
-                item.type === 'mention'
-                  ? 'bg-child-accent/15'
-                  : item.turn
-                    ? reasonTone[item.turn.reason]
-                    : 'bg-ink/5',
+                'size-2 shrink-0 rounded-full bg-ink/35',
+                id === 'decision' && 'bg-[#a97627]',
+                id === 'acceptance' && 'bg-[#687d39]',
+                id === 'mentions' && 'bg-[#7966a2]',
+              )}
+            />
+            <span>{label}</span>
+            <span className="rounded-md bg-ink/[0.07] px-1.5 py-0.5 text-[10px] tabular-nums text-ink-subtle">
+              {cards.length}
+            </span>
+          </>
+        );
+        const list = (
+          <ul className="space-y-1.5">
+            {cards.map((card) => (
+              <li key={card.taskId}>
+                <TurnQueueCard
+                  card={card}
+                  currentUserId={currentUserId}
+                  onOpen={onOpen}
+                />
+              </li>
+            ))}
+          </ul>
+        );
+        const panelStyle =
+          'min-w-0 rounded-2xl border border-ink/[0.07] bg-ink/[0.025] px-2.5 py-2';
+        const headingStyle =
+          'flex items-center gap-2 px-1.5 py-2 text-xs font-semibold text-ink';
+        if (id === 'agent')
+          return (
+            <details
+              key={id}
+              className={cn(
+                'group',
+                panelStyle,
+                hasMultipleOpenGroups && 'lg:col-span-2',
               )}
             >
-              {item.type === 'mention' ? (
-                <AtSign className="size-3.5" />
-              ) : item.turn?.kind === 'agent' ? (
-                <Bot className="size-3.5" />
-              ) : (
-                <UserRound className="size-3.5" />
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-subtle">
-                <span className="font-semibold text-ink">
-                  {item.type === 'mention'
-                    ? `${item.mention?.by ?? '有人'} @ 了${item.mention?.targetKind === 'agent' ? '你的 agent' : '你'}`
-                    : mine
-                      ? `轮到你 · ${item.turn?.reasonLabel}`
-                      : `轮到 ${item.turn?.label} · ${item.turn?.reasonLabel}`}
-                </span>
-                <span>{item.ref}</span>
-                <span>已等 {waitingLabel(item.since)}</span>
-              </span>
-              <span className="mt-1 block truncate text-sm font-semibold">
-                {item.title}
-              </span>
-              {(item.turn?.note || item.mention?.body) && (
-                <span className="mt-1 line-clamp-2 block whitespace-pre-wrap text-[11px] leading-5 text-ink-subtle">
-                  {item.turn?.note ?? item.mention?.body}
-                </span>
-              )}
-            </span>
-          </button>
+              <summary
+                className={cn(
+                  headingStyle,
+                  'cursor-pointer list-none [&::-webkit-details-marker]:hidden',
+                )}
+              >
+                {heading}
+                <ChevronDown
+                  aria-hidden="true"
+                  className="ml-auto size-4 text-ink-subtle transition-transform group-open:rotate-180"
+                />
+              </summary>
+              {list}
+            </details>
+          );
+        return (
+          <section key={id} className={panelStyle} aria-label={label}>
+            <h2 className={headingStyle}>{heading}</h2>
+            {list}
+          </section>
         );
       })}
     </section>
+  );
+}
+
+function TurnQueueCard({
+  card,
+  currentUserId,
+  onOpen,
+}: {
+  card: TurnQueueEntry & { mentionCount: number };
+  currentUserId: string | null;
+  onOpen: (taskId: string) => void;
+}) {
+  const mine =
+    card.turn?.kind === 'member' && card.turn.user.id === currentUserId;
+  const note = card.turn?.note || card.mention?.body;
+  const description =
+    card.type === 'mention'
+      ? `${card.mention?.by || '有人'} @ 了${card.mention?.targetKind === 'agent' ? '你的 Agent' : '你'}`
+      : card.turn
+        ? `轮到${mine ? '你' : ` ${card.turn.label}`} · ${card.turn.reasonLabel}`
+        : '轮到你';
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(card.taskId)}
+      className="flex w-full min-w-0 items-start gap-2 rounded-xl border border-ink/[0.08] bg-card px-3 py-2.5 text-left hover:border-ink/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/50"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-subtle">
+          <span>{card.ref}</span>
+          <span>{description}</span>
+          {card.mentionCount > 0 &&
+            (card.type === 'turn' || card.mentionCount > 1) && (
+              <span
+                className="inline-flex items-center gap-0.5 rounded bg-child-accent/15 px-1.5 py-0.5 font-medium"
+                aria-label={`${card.mentionCount} 条提及`}
+              >
+                <AtSign aria-hidden="true" className="size-3" />
+                {card.mentionCount}
+              </span>
+            )}
+          {card.since > 0 && (
+            <span className="ml-auto whitespace-nowrap tabular-nums">
+              已等 {waitingLabel(card.since)}
+            </span>
+          )}
+        </span>
+        <span className="mt-1 block text-sm font-semibold [overflow-wrap:anywhere]">
+          {card.title}
+        </span>
+        {note && (
+          <span className="mt-1 line-clamp-2 block whitespace-pre-wrap text-xs leading-5 text-ink-subtle [overflow-wrap:anywhere]">
+            {note}
+          </span>
+        )}
+      </span>
+      <ChevronRight
+        aria-hidden="true"
+        className="mt-4 size-4 shrink-0 text-ink-faint"
+      />
+    </button>
   );
 }
 

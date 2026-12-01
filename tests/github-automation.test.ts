@@ -8,7 +8,10 @@ import {
   POST as confirmPublicIssue,
 } from '@/app/api/github/issue-publication/route';
 import { POST as importIssue } from '@/app/api/github/issue-task/route';
-import { DELETE as unlinkItem } from '@/app/api/github/task-link/route';
+import {
+  DELETE as unlinkItem,
+  POST as linkItem,
+} from '@/app/api/github/task-link/route';
 import { POST as githubWebhook } from '@/app/api/github/webhook/route';
 import {
   GET as getAgentTask,
@@ -609,6 +612,15 @@ describe('project GitHub automation', () => {
           .prepare('SELECT status,issue_number FROM github_issue_publications')
           .get(),
       ).toEqual({ status: 'done', issue_number: 23 });
+      expect(
+        (await getTask('project-1', 'task-00000001'))?.githubLinks,
+      ).toContainEqual(
+        expect.objectContaining({
+          kind: 'issue',
+          number: 23,
+          primaryIssue: true,
+        }),
+      );
     } finally {
       vi.unstubAllGlobals();
       token.mockRestore();
@@ -1103,6 +1115,133 @@ describe('project GitHub automation', () => {
         .prepare('SELECT state FROM github_task_links WHERE task_id = ?')
         .get(task.id),
     ).toEqual({ state: 'merged' });
+  });
+
+  it('adds multiple PRs from enabled repositories and preserves roles on relink', async () => {
+    const task = seedTask(database, { id: 'web-role-links' });
+    database.exec(`INSERT INTO github_repositories (id, installation_id, name, full_name, html_url, default_branch, private, active, updated_at)
+      VALUES ('2', '77', 'client', 'xapi-labs/client', 'https://github.com/xapi-labs/client', 'main', 1, 1, 1);
+      INSERT INTO github_project_repositories VALUES ('project-1', '2', 1)`);
+    const app = vi.spyOn(github, 'getGitHubAppConfig').mockReturnValue({
+      appId: '77',
+      slug: 'kanby',
+      privateKey: '',
+      webhookSecret: '',
+    });
+    const item = vi
+      .spyOn(github, 'getGitHubLinkedItem')
+      .mockImplementation(async (_app, _install, repository, kind, number) => ({
+        kind,
+        number,
+        title: `PR ${number}`,
+        state: 'open',
+        url: `https://github.com/${repository}/${kind === 'issue' ? 'issues' : 'pull'}/${number}`,
+        branch: null,
+        merged: false,
+        headSha: 'a'.repeat(40),
+      }));
+    try {
+      const owner = await createSessionToken(alice, sessionSecret);
+      const link = (url: string, deliveryRole?: string) =>
+        linkItem(
+          new Request(`${origin}/api/github/task-link`, {
+            method: 'POST',
+            headers: {
+              Cookie: `${SESSION_COOKIE}=${owner}`,
+              Origin: origin,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              projectId: 'project-1',
+              taskId: task.id,
+              url,
+              deliveryRole,
+            }),
+          }),
+        );
+      const required = 'https://github.com/xapi-labs/kanby/pull/22';
+      const reference = 'https://github.com/xapi-labs/client/pull/22';
+      expect((await link(required)).status).toBe(201);
+      expect((await link(reference, 'reference')).status).toBe(201);
+      expect((await link(reference)).status).toBe(201);
+      expect(
+        (await link('https://github.com/xapi-labs/kanby/issues/3', 'reference'))
+          .status,
+      ).toBe(400);
+      const token = issueAgent();
+      const relink = await patchAgentTask(
+        agentRequest(
+          token,
+          {
+            id: task.id,
+            action: 'link',
+            url: required,
+            deliveryRole: 'reference',
+          },
+          'agent-relink-role',
+        ),
+      );
+      expect(relink.status).toBe(200);
+      expect(await relink.json()).toMatchObject({
+        data: { deliveryRole: 'required' },
+      });
+      expect((await getTask('project-1', task.id))?.githubLinks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            url: reference,
+            deliveryRole: 'reference',
+          }),
+          expect.objectContaining({ url: required, deliveryRole: 'required' }),
+        ]),
+      );
+      expect((await getTask('project-1', task.id))?.githubLinks).toHaveLength(
+        2,
+      );
+    } finally {
+      item.mockRestore();
+      app.mockRestore();
+    }
+  });
+
+  it('submits on the last required merge while an associated reference PR remains open', async () => {
+    const task = seedTask(database, { id: '0123abcd-mixed-delivery' });
+    const referenceOnly = seedTask(database, { id: 'reference-merge-only' });
+    const add = database.sqlite.prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha, delivery_role)
+      VALUES (?, 'project-1', '1', 'pull_request', ?, ?, 'PR', 'open', 1, ?, ?)`);
+    const url = (number: number) =>
+      `https://github.com/xapi-labs/kanby/pull/${number}`;
+    add.run(task.id, 42, url(42), 'a'.repeat(40), 'required');
+    add.run(task.id, 43, url(43), 'a'.repeat(40), 'required');
+    add.run(task.id, 44, url(44), null, 'reference');
+    add.run(referenceOnly.id, 45, url(45), 'a'.repeat(40), 'reference');
+    const merge = (number: number) =>
+      signedWebhook(
+        'pull_request',
+        `role-merge-${number}`,
+        pullRequestPayload({
+          action: 'closed',
+          number,
+          merged: true,
+          at: '2026-10-01T10:00:00Z',
+        }),
+      );
+    expect((await merge(45)).status).toBe(200);
+    expect(
+      (await getTask('project-1', referenceOnly.id))?.submission,
+    ).toBeUndefined();
+    expect((await merge(42)).status).toBe(200);
+    expect((await getTask('project-1', task.id))?.submission).toBeUndefined();
+    expect((await merge(43)).status).toBe(200);
+    const delivered = await getTask('project-1', task.id);
+    expect(delivered?.submission?.state).toBe('pending');
+    expect(delivered?.githubLinks).toContainEqual(
+      expect.objectContaining({
+        number: 44,
+        state: 'open',
+        deliveryRole: 'reference',
+      }),
+    );
   });
 
   it('removes only the selected URL from a card with an Issue and two PRs', async () => {
@@ -2351,6 +2490,31 @@ describe('project GitHub automation', () => {
             at: '2026-10-01T10:02:00Z',
           }),
         )
+      ).status,
+    ).toBe(200);
+    expect((await item())?.completed).toBe(false);
+    expect((await item())?.evidence).toBeUndefined();
+    expect(
+      (
+        await run('typed-ci-required-new-head', {
+          head_sha: 'b'.repeat(40),
+          updated_at: '2026-10-01T10:03:00Z',
+        })
+      ).status,
+    ).toBe(200);
+    expect((await item())?.completed).toBe(true);
+    database.sqlite
+      .prepare(
+        "UPDATE github_task_links SET delivery_role = 'reference' WHERE task_id = ?",
+      )
+      .run(task.id);
+    expect((await item())?.completed).toBe(false);
+    expect(
+      (
+        await run('typed-ci-reference-head', {
+          head_sha: 'b'.repeat(40),
+          updated_at: '2026-10-01T10:04:00Z',
+        })
       ).status,
     ).toBe(200);
     expect((await item())?.completed).toBe(false);

@@ -41,12 +41,12 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
     .prepare(`SELECT t.id, t.project_id, t.owner_id,
       a.id AS agent_id, COALESCE(a.user_id, author.user_id, t.owner_id) AS submitter_id,
       CASE WHEN EXISTS (SELECT 1 FROM github_task_links pl
-        WHERE pl.task_id = t.id AND pl.repository_id = selected.repository_id AND pl.kind = 'pull_request')
+        WHERE pl.task_id = t.id AND pl.repository_id = selected.repository_id AND pl.kind = 'pull_request' AND pl.delivery_role = 'required')
         THEN selected.repository_id END AS pilot_id,
       (SELECT MAX(m.merged_at) FROM github_delivery_default_merges m JOIN github_task_links delivery
         ON delivery.repository_id = m.repository_id AND delivery.item_number = m.item_number
         WHERE delivery.task_id = t.id AND delivery.kind = 'pull_request'
-          AND delivery.repository_id = selected.repository_id) AS pilot_merge_at
+          AND delivery.repository_id = selected.repository_id AND delivery.delivery_role = 'required') AS pilot_merge_at
     FROM github_task_links link
     JOIN tasks t ON t.id = link.task_id AND t.project_id = link.project_id
     LEFT JOIN github_automation_settings settings ON settings.project_id = t.project_id
@@ -59,6 +59,7 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
       AND (author.user_id IS NULL OR author.user_id = a.user_id)
       AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = a.user_id)
     WHERE link.repository_id = ? AND link.kind = ? AND link.item_number = ?
+      AND (link.kind <> 'pull_request' OR link.delivery_role = 'required')
       AND link.project_id IN (SELECT value FROM json_each(?))
       AND (settings.project_id IS NULL OR settings.completion_status IN ('submit', 'shipped'))
       AND t.archived_at IS NULL AND t.status <> 'shipped'

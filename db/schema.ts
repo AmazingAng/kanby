@@ -294,12 +294,19 @@ export const githubTaskLinks = sqliteTable(
     headSha: text('head_sha'),
     headUpdatedAt: integer('head_updated_at'),
     issueUpdatedAt: integer('issue_updated_at'),
+    deliveryRole: text('delivery_role', { enum: ['required', 'reference'] })
+      .notNull()
+      .default('required'),
     updatedAt: integer('updated_at').notNull(),
   },
   (table) => [
     primaryKey({
       columns: [table.taskId, table.repositoryId, table.kind, table.itemNumber],
     }),
+    check(
+      'github_task_links_delivery_role',
+      sql`delivery_role IN ('required', 'reference')`,
+    ),
     index('idx_github_task_links_project').on(table.projectId, table.updatedAt),
     index('idx_github_task_links_item').on(
       table.repositoryId,

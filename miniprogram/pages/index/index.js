@@ -1,4 +1,6 @@
 const { api, tokenKey } = require('../../utils/api');
+const { createReviewDemo } = require('../../utils/review-demo');
+const { groupTurnQueue, waitingLabel } = require('../../utils/turn-queue');
 const listFreshnessMs = 30_000;
 function listIsFresh(entry) {
   return entry?.updatedAt && Date.now() - entry.updatedAt < listFreshnessMs;
@@ -91,6 +93,7 @@ function boardColumns(tasks = []) {
 Page({
   data: {
     authenticated: false,
+    demoMode: false,
     busy: false,
     writing: false,
     loaded: false,
@@ -106,7 +109,9 @@ Page({
     projectIndex: 0,
     projectId: '',
     taskId: '',
-    items: [],
+    queueGroups: [],
+    queueCount: 0,
+    agentQueueExpanded: false,
     task: null,
     activity: [],
     nextCursor: null,
@@ -117,18 +122,45 @@ Page({
     userInitial: '',
     descriptionExpanded: false,
   },
-  async onLoad(query) {
+  async onLoad(query = {}) {
+    if (query.demo === '1') return this.enterDemo();
     this.setData({
       projectId: query.projectId || '',
       taskId: query.taskId || '',
     });
-    if (wx.getStorageSync(tokenKey)) await this.run(() => this.loadProjects());
+    if (this.sessionToken()) await this.run(() => this.loadProjects());
+  },
+  sessionToken() {
+    return this._demoRequest ? '' : wx.getStorageSync(tokenKey);
+  },
+  requestTasks(...args) {
+    return this._demoRequest ? this._demoRequest(...args) : api(...args);
+  },
+  async enterDemo() {
+    if (!this.cancelRead()) return;
+    this._demoRequest = createReviewDemo();
+    this.clearContent();
+    this.setData({
+      demoMode: true,
+      authenticated: false,
+      user: null,
+      userInitial: '',
+      projects: [],
+      projectIndex: 0,
+      viewMode: 'queue',
+      projectId: '',
+      taskId: '',
+      comment: '',
+      pairingCode: '',
+      pairingUntil: '',
+    });
+    await this.run(() => this.loadProjects());
   },
   // Each navigation invalidates the previous read, including its catch/finally.
   requestContext() {
     return {
       generation: this._generation || 0,
-      token: wx.getStorageSync(tokenKey),
+      token: this.sessionToken(),
       projectId: this.data.projectId,
       taskId: this.data.taskId,
       viewMode: this.data.viewMode,
@@ -137,7 +169,7 @@ Page({
   isCurrent(context, scoped = true) {
     return (
       context.generation === (this._generation || 0) &&
-      context.token === wx.getStorageSync(tokenKey) &&
+      context.token === this.sessionToken() &&
       (!scoped ||
         (context.projectId === this.data.projectId &&
           context.taskId === this.data.taskId &&
@@ -164,10 +196,12 @@ Page({
   clearContent() {
     this._lists = {};
     this._detailCache = new Map();
-    this._cacheToken = wx.getStorageSync(tokenKey);
+    this._cacheToken = this.sessionToken();
     this.clearDetail();
     this.setData({
-      items: [],
+      queueGroups: [],
+      queueCount: 0,
+      agentQueueExpanded: false,
       boardTasks: [],
       boardColumns: boardColumns(),
       boardColumnIndex: 0,
@@ -176,8 +210,8 @@ Page({
   detailCache() {
     if (!this._detailCache) {
       this._detailCache = new Map();
-      this._cacheToken = wx.getStorageSync(tokenKey);
-    } else if (this._cacheToken !== wx.getStorageSync(tokenKey)) {
+      this._cacheToken = this.sessionToken();
+    } else if (this._cacheToken !== this.sessionToken()) {
       this.clearContent();
     }
     return this._detailCache;
@@ -214,8 +248,7 @@ Page({
     try {
       await action(context);
     } catch (error) {
-      const sessionExpired =
-        error.status === 401 && !wx.getStorageSync(tokenKey);
+      const sessionExpired = error.status === 401 && !this.sessionToken();
       if (
         context.generation !== this._generation ||
         (!sessionExpired && !this.isCurrent(context, false))
@@ -229,6 +262,7 @@ Page({
     }
   },
   async login() {
+    if (this._demoRequest) return;
     await this.run(async (context) => {
       const code = await new Promise((resolve, reject) =>
         wx.login({
@@ -263,7 +297,7 @@ Page({
   },
   async loadProjects() {
     const context = this.requestContext();
-    const result = await api('tasks');
+    const result = await this.requestTasks('tasks');
     if (!this.isCurrent(context)) return;
     if (this.data.user && this.data.user.id !== result.user?.id)
       this.clearContent();
@@ -300,7 +334,7 @@ Page({
       const cached = cache.get(key);
       if (cached && this.matchesTask(cached.task, context))
         this.setData(cached);
-      const result = await api(
+      const result = await this.requestTasks(
         `${path}&taskId=${encodeURIComponent(context.taskId)}`,
       );
       if (!this.isCurrent(context)) return;
@@ -346,9 +380,8 @@ Page({
       lists === this._lists && projectId === this.data.projectId;
     entry.pending = (async () => {
       try {
-        const result = await api(path);
-        if (!sameProject() || token !== wx.getStorageSync(tokenKey))
-          return false;
+        const result = await this.requestTasks(path);
+        if (!sameProject() || token !== this.sessionToken()) return false;
         if (board) {
           const tasks = result.tasks
             .filter(
@@ -363,23 +396,31 @@ Page({
             boardColumns: boardColumns(tasks),
           });
         } else {
-          this.setData({
-            items: result.items.map((item, index) => ({
+          const now = Date.now();
+          const queueGroups = groupTurnQueue(result.items).map((group) => ({
+            ...group,
+            items: group.items.map((item) => ({
               ...item,
-              key: `${item.type}-${item.taskId}-${index}`,
               displayReason:
                 item.type === 'mention'
-                  ? '提到了你'
+                  ? item.mention?.by || '提到你'
                   : item.turn?.reasonLabel || '轮到你',
-              displayNote: item.mention?.body || item.turn?.note || '',
-              needsAcceptance: item.turn?.reason === 'awaiting_acceptance',
+              displayNote: item.turn?.note || item.mention?.body || '',
+              waitLabel: item.since > 0 ? waitingLabel(item.since, now) : '',
             })),
+          }));
+          this.setData({
+            queueGroups,
+            queueCount: queueGroups.reduce(
+              (count, group) => count + group.items.length,
+              0,
+            ),
           });
         }
         entry.updatedAt = Date.now();
         return true;
       } catch (error) {
-        const currentToken = wx.getStorageSync(tokenKey);
+        const currentToken = this.sessionToken();
         // A request for the old project can still expire the same login session.
         const expired =
           error.status === 401 &&
@@ -418,6 +459,9 @@ Page({
     if (!entry?.pending && listIsFresh(entry)) return;
     await this.run(() => this.loadContent());
   },
+  toggleAgentQueue() {
+    this.setData({ agentQueueExpanded: !this.data.agentQueueExpanded });
+  },
   selectBoardColumn(event) {
     this.setData({ boardColumnIndex: event.currentTarget.dataset.index });
   },
@@ -453,7 +497,8 @@ Page({
     if (!taskId || !this.cancelRead()) return;
     // Initialize the cache before reading the list, so cache setup cannot erase preview.
     this.detailCache();
-    const known = [...this.data.items, ...this.data.boardTasks].find(
+    const queueItems = this.data.queueGroups.flatMap((group) => group.items);
+    const known = [...queueItems, ...this.data.boardTasks].find(
       (task) =>
         task.taskId === taskId ||
         task.id === taskId ||
@@ -503,7 +548,7 @@ Page({
     if (!this.canWrite()) return;
     await this.run(async (context) => {
       if (!this.data.comment.trim()) throw new Error('请先填写评论');
-      await api('tasks', 'POST', {
+      await this.requestTasks('tasks', 'POST', {
         action: 'comment',
         projectId: context.projectId,
         taskId: this.data.task.id,
@@ -537,7 +582,7 @@ Page({
         if (!evidence || !this.isCurrent(context) || !this.matchesTask(task))
           return;
       }
-      await api('tasks', 'POST', {
+      await this.requestTasks('tasks', 'POST', {
         action: 'check',
         projectId: context.projectId,
         taskId: task.id,
@@ -565,7 +610,7 @@ Page({
       );
       if (!confirmed) return;
       if (!this.isCurrent(context) || !this.matchesTask(task)) return;
-      await api('tasks', 'POST', {
+      await this.requestTasks('tasks', 'POST', {
         action: 'accept',
         projectId: context.projectId,
         taskId: task.id,
@@ -585,7 +630,7 @@ Page({
     )
       return;
     await this.run(async (context) => {
-      const result = await api(
+      const result = await this.requestTasks(
         `tasks?projectId=${encodeURIComponent(context.projectId)}&taskId=${encodeURIComponent(this.data.task.id)}&cursor=${encodeURIComponent(this.data.nextCursor)}`,
       );
       if (!this.isCurrent(context)) return;
@@ -616,7 +661,7 @@ Page({
   accountMenu() {
     if (this.data.writing) return;
     wx.showActionSheet({
-      itemList: ['退出登录'],
+      itemList: [this._demoRequest ? '退出演示' : '退出登录'],
       success: (result) => {
         if (result.tapIndex === 0) void this.logout();
       },
@@ -647,6 +692,12 @@ Page({
       pairingCode: '',
       pairingUntil: '',
     });
+    if (this._demoRequest) {
+      this._demoRequest = null;
+      this.setData({ demoMode: false, viewMode: 'queue' });
+      if (this.sessionToken()) await this.run(() => this.loadProjects());
+      return;
+    }
     await this.run(async (context) => {
       await api('auth', 'POST', { action: 'logout' });
       if (!this.isCurrent(context, false)) return;
