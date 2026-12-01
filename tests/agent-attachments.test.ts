@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { env } from 'cloudflare:workers';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { POST as webPOST } from '@/app/api/attachments/route';
 import { GET, POST } from '@/app/api/v1/attachments/route';
@@ -202,6 +202,50 @@ describe('Agent attachment API', () => {
       ),
     );
     expect(conflict.status).toBe(409);
+  });
+
+  it('does not upload again if an interruption leaves the stored outcome unknown', async () => {
+    const key = 'interrupted-attachment';
+    const send = async () =>
+      POST(
+        await multipart(
+          tokenOne,
+          { task: taskId, file: textFile('one evidence file') },
+          { 'Idempotency-Key': key },
+        ),
+      );
+    const prepare = database.prepare.bind(database);
+    const fault = vi.spyOn(database, 'prepare').mockImplementation((sql) => {
+      if (
+        sql.startsWith(
+          'UPDATE agent_idempotency_keys SET response_json = ? WHERE',
+        )
+      )
+        throw new Error('Interrupted while saving the attachment response');
+      return prepare(sql);
+    });
+    try {
+      await expect(send()).rejects.toThrow(
+        'Interrupted while saving the attachment response',
+      );
+    } finally {
+      fault.mockRestore();
+    }
+    database.sqlite
+      .prepare('UPDATE agent_idempotency_keys SET created_at = ? WHERE key = ?')
+      .run(Date.now() - 6 * 60_000, key);
+
+    const retry = await send();
+    expect(retry.status).toBe(409);
+    expect(await retry.json()).toMatchObject({
+      error: { code: 'idempotency_outcome_unknown' },
+    });
+    expect(bucket.objects.size).toBe(1);
+    expect(
+      database.sqlite
+        .prepare('SELECT COUNT(*) AS count FROM task_attachments')
+        .get(),
+    ).toEqual({ count: 1 });
   });
 
   it('rejects missing tokens and tokens without the required scope', async () => {
