@@ -1,3 +1,4 @@
+import { splitPlanSchema } from '@/lib/task-split-schema';
 import { z } from 'zod';
 
 import { criterionConfiguration } from '@/lib/acceptance-verification';
@@ -44,6 +45,12 @@ const target = z.object({
 });
 
 export const taskCommandSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('split'),
+    ...task,
+    expectedUpdatedAt: revision,
+    children: splitPlanSchema,
+  }),
   z.object({
     type: z.literal('create'),
     title,

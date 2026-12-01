@@ -82,6 +82,8 @@ const versionMatchesSql = `s.snapshot IS NULL OR (
   )
 )`;
 
+const childrenCompleteSql = `NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = tasks.id AND child.project_id = tasks.project_id AND child.archived_at IS NULL AND child.status <> 'shipped')`;
+
 const checklistCompleteSql = `NOT EXISTS (
   SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
 )`;
@@ -666,6 +668,20 @@ export async function prepareTaskReview(
   required = false,
   expectedSubmissionId?: string,
 ): Promise<Review | null> {
+  if (
+    decision === 'approve' &&
+    (await db
+      .prepare(
+        "SELECT 1 FROM tasks WHERE parent_task_id = ? AND project_id = ? AND archived_at IS NULL AND status <> 'shipped' LIMIT 1",
+      )
+      .bind(taskId, projectId)
+      .first())
+  )
+    throw new TaskSubmissionError(
+      409,
+      'subtasks_incomplete',
+      '请先完成全部子任务，再验收整张功能卡',
+    );
   const submission = await getSubmission(db, projectId, taskId);
   if (expectedSubmissionId && submission?.id !== expectedSubmissionId)
     throw conflict();
@@ -765,11 +781,11 @@ export function statusReviewGuard(status: ColumnId, review: Review | null) {
   if (status === 'building') return { sql: '1', values: [] };
   if (status === 'shipped' && review)
     return {
-      sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql}`,
+      sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql}`,
       values: [review.actor.actorId, review.submission.id],
     };
   return {
-    sql: `(status = ? OR (NOT ${status === 'shipped' ? `${anySubmissionSql} AND NOT ${uncheckedTypedCriterionSql} AND ${requiredPullRequestsReviewableSql}` : pendingSubmissionSql}))`,
+    sql: `(status = ? OR (NOT ${status === 'shipped' ? `${anySubmissionSql} AND NOT ${uncheckedTypedCriterionSql} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql}` : pendingSubmissionSql}))`,
     values: [status],
   };
 }

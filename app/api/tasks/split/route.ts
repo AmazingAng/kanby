@@ -1,3 +1,6 @@
+import { parseSplitPlan } from '@/lib/task-split-schema';
+import { runTaskCommand } from '@/lib/task-commands';
+import { TaskSubmissionError } from '@/lib/task-submissions';
 import {
   getAuthConfig,
   getSessionUser,
@@ -5,7 +8,6 @@ import {
 } from '@/lib/auth';
 import {
   getProjectRole,
-  splitTask,
   TaskHierarchyError,
   TaskRevisionConflictError,
 } from '@/lib/db';
@@ -13,11 +15,10 @@ import {
   isJsonContentType,
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
-import { userActivityActor } from '@/lib/task-activity';
 
 export const dynamic = 'force-dynamic';
 
-const MAX_SPLIT_BODY = 16 * 1024;
+const MAX_SPLIT_BODY = 64 * 1024;
 
 export async function POST(request: Request) {
   const config = getAuthConfig();
@@ -44,39 +45,39 @@ export async function POST(request: Request) {
   const parentTaskId =
     typeof body.parentTaskId === 'string' ? body.parentTaskId : '';
   const expectedUpdatedAt = Number(body.parentUpdatedAt);
-  const rawTitles = Array.isArray(body.titles) ? body.titles : [];
-  const titles = rawTitles.map((title) =>
-    typeof title === 'string' ? title.trim() : null,
-  );
+  const children = parseSplitPlan(body);
   if (
     !projectId ||
     !parentTaskId ||
     parentTaskId.length > 80 ||
     !Number.isSafeInteger(expectedUpdatedAt) ||
     expectedUpdatedAt < 1 ||
-    titles.length < 1 ||
-    titles.length > 20 ||
-    titles.some((title) => !title || title.length > 160)
+    !children
   )
     return Response.json({ error: 'Invalid split request' }, { status: 400 });
   if (!(await getProjectRole(projectId, user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
 
   try {
-    const result = await splitTask(
-      user,
+    const result = await runTaskCommand(
       projectId,
+      { kind: 'human', user },
       {
-        parentTaskId,
+        type: 'split',
+        taskId: parentTaskId,
         expectedUpdatedAt,
-        titles: titles as string[],
+        children: children!,
       },
-      userActivityActor(user),
     );
     if (!result)
       return Response.json({ error: 'Parent task not found' }, { status: 404 });
     return Response.json(result, { status: 201 });
   } catch (error) {
+    if (error instanceof TaskSubmissionError)
+      return Response.json(
+        { error: error.message, code: error.code },
+        { status: error.status },
+      );
     if (error instanceof TaskRevisionConflictError)
       return Response.json(
         {

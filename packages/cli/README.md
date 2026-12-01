@@ -203,3 +203,11 @@ There is no offline spool, and reports fail explicitly above 10,000 events.
 See the repository's [session integration guide](https://github.com/AmazingAng/kanby/blob/main/skills/kanby/references/sessions.md)
 for the full skill workflow and metric definitions. This feature requires a
 server deployment and migration; installing a new CLI alone does not add the API.
+
+### Allocate a card into independently reviewable subtasks
+
+`kanby task split <ref> --plan plan.json --json` accepts a JSON object with the parent `updatedAt` from `task context` and 1–20 `children`. Each child has `title`, optional `note`, `acceptanceIds` (existing checks to move), `reviewerId` (project member ID), `pullRequests` (`url`, `deliveryRole`: `required` or `reference`), and `evidence` (existing parent delivery evidence to copy).
+
+Checks retain their verifier/workflow but start unchecked in the new scope. PRs remain linked to the parent and can also support multiple children. Existing pending parent submissions become stale and require resubmission. Moving pending acceptance requirements needs a human reviewer or owner. Parent approval waits for all active children. Default `task submit` uses the child's configured reviewer; explicit `--to owner` overrides it.
+
+Title-only `kanby task split <ref> "Batch C" "Batch D"` remains supported.

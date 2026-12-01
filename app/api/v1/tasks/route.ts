@@ -1,3 +1,4 @@
+import { parseSplitPlan } from '@/lib/task-split-schema';
 import {
   authenticateAgent,
   abortIdempotentRequest,
@@ -19,7 +20,6 @@ import {
   AcceptanceCriterionRevisionConflictError,
   getTaskById,
   listTasks,
-  splitTask,
   TaskClaimConflictError,
   TaskHierarchyError,
   TaskRevisionConflictError,
@@ -543,9 +543,15 @@ export async function PATCH(request: Request) {
       (action === 'handoff' && body.reason === 'awaiting_acceptance')
     ) {
       const target =
-        body.to === undefined || (action === 'submit' && body.to === 'owner')
-          ? { kind: 'member', userId: task.owner.id }
-          : await handoffTarget(auth, body.to);
+        body.to === undefined
+          ? {
+              kind: 'member',
+              userId:
+                task.submission?.acceptorId ?? task.reviewerId ?? task.owner.id,
+            }
+          : action === 'submit' && body.to === 'owner'
+            ? { kind: 'member', userId: task.owner.id }
+            : await handoffTarget(auth, body.to);
       if (!target || target === 'invalid' || target.kind !== 'member')
         return reject(
           'invalid_acceptor',
@@ -644,39 +650,28 @@ export async function PATCH(request: Request) {
         },
       };
     } else if (action === 'split') {
-      const rawTitles = Array.isArray(body.titles) ? body.titles : [];
-      const titles = rawTitles.map((title) =>
-        typeof title === 'string' ? title.trim() : null,
-      );
+      const children = parseSplitPlan(body);
       if (
-        titles.length < 1 ||
-        titles.length > 20 ||
-        titles.some((title) => !title || title.length > 160)
+        !children ||
+        (body.children !== undefined &&
+          (!Number.isSafeInteger(body.updatedAt) || Number(body.updatedAt) < 1))
       )
         return reject(
           'invalid_subtasks',
-          'Provide 1–20 non-empty titles of at most 160 characters',
+          'Provide a valid plan with updatedAt, or 1–20 titles',
           400,
         );
-      const result = await splitTask(
-        {
-          id: auth.userId,
-          login: auth.userLogin,
-          name: auth.userName,
-          avatarUrl: auth.userAvatarUrl,
-        },
+      const result = await runTaskCommand(
         auth.projectId,
+        { kind: 'agent', identity: auth },
         {
-          parentTaskId: task.id,
-          expectedUpdatedAt: task.updatedAt,
-          titles: titles as string[],
-        },
-        {
-          source: 'agent',
-          actorId: auth.tokenId,
-          actorName: auth.agentName,
-          actorLogin: auth.userLogin,
-          actorAvatarUrl: auth.userAvatarUrl,
+          type: 'split',
+          taskId: task.id,
+          expectedUpdatedAt:
+            body.children !== undefined
+              ? Number(body.updatedAt)
+              : task.updatedAt,
+          children,
         },
       );
       if (!result) return reject('not_found', 'Task no longer exists', 404);
@@ -684,6 +679,7 @@ export async function PATCH(request: Request) {
         ok: true,
         data: {
           parentUpdatedAt: result.parentUpdatedAt,
+          parent: result.parent ? publicTask(result.parent) : null,
           tasks: result.tasks.map(publicTask),
         },
       };
