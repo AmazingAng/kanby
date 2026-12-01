@@ -1,3 +1,6 @@
+import { parseSplitPlan, type SplitChildInput } from '@/lib/task-split-schema';
+import { prepareSplitAllocation } from '@/lib/task-split-allocation';
+import { TaskSubmissionError } from '@/lib/task-submissions';
 import {
   linkedGitHubRoleColumns,
   mapGitHubLinkRole,
@@ -60,6 +63,8 @@ export type TaskRecord = {
   updatedAt: number;
   archivedAt?: number;
   archiveReason?: StoredArchiveReason;
+  reviewerId?: string;
+  deliveryEvidence?: string[];
   parent?: {
     id: string;
     title: string;
@@ -154,6 +159,8 @@ type TaskRow = Partial<TurnRow> & {
   updated_at: number;
   archived_at: number | null;
   archive_reason?: StoredArchiveReason | null;
+  reviewer_id?: string | null;
+  delivery_evidence_json?: string | null;
   parent_task_id: string | null;
 };
 
@@ -316,6 +323,10 @@ function mapTask(
     ...(row.archived_at == null
       ? {}
       : { archiveReason: row.archive_reason ?? 'unknown' }),
+    reviewerId: row.reviewer_id ?? undefined,
+    deliveryEvidence: row.delivery_evidence_json
+      ? (JSON.parse(row.delivery_evidence_json) as string[])
+      : [],
     parent: parent
       ? {
           id: parent.id,
@@ -780,7 +791,7 @@ export async function listTasks(
   ] = await Promise.all([
     db
       .prepare(
-        `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id,
+        `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
            ${TURN_ROW_COLUMNS}, ${submissionColumn}
          FROM tasks t ${TURN_ROW_JOINS}
          WHERE t.project_id = ? AND t.archived_at IS ${archived ? 'NOT NULL' : 'NULL'}
@@ -900,7 +911,7 @@ async function getTaskByKey(
   const db = database();
   const task = await db
     .prepare(
-      `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id,
+      `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
          ${TURN_ROW_COLUMNS}, ${submissionColumn}
        FROM tasks t ${TURN_ROW_JOINS}
        WHERE t.project_id = ? ${includeArchived ? '' : 'AND t.archived_at IS NULL'}
@@ -1609,15 +1620,27 @@ export async function splitTask(
   input: {
     parentTaskId: string;
     expectedUpdatedAt: number;
-    titles: string[];
+    titles?: string[];
+    children?: SplitChildInput[];
   },
   activityActor?: TaskActivityActor & { source?: 'user' | 'agent' },
-): Promise<{ tasks: TaskRecord[]; parentUpdatedAt: number } | null> {
+): Promise<{
+  tasks: TaskRecord[];
+  parentUpdatedAt: number;
+  parent: TaskRecord | null;
+} | null> {
   await ensureSchema();
   const db = database();
+  const parsedChildren = parseSplitPlan(input);
+  if (!parsedChildren)
+    throw new TaskSubmissionError(
+      400,
+      'invalid_subtasks',
+      'Invalid split plan',
+    );
   const parent = await db
     .prepare(
-      `SELECT id, title, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, updated_at, parent_task_id
+      `SELECT id, title, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, updated_at, parent_task_id, status, reviewer_id, (SELECT acceptor_user_id FROM task_submissions WHERE task_id = tasks.id AND status = 'pending') AS acceptor_id
        FROM tasks WHERE id = ? AND project_id = ? AND archived_at IS NULL`,
     )
     .bind(input.parentTaskId, projectId)
@@ -1632,12 +1655,37 @@ export async function splitTask(
       due: string | null;
       updated_at: number;
       parent_task_id: string | null;
+      status: string;
+      reviewer_id: string | null;
+      acceptor_id: string | null;
     }>();
   if (!parent) return null;
   if (parent.parent_task_id) throw new TaskHierarchyError();
+  if (parent.status === 'shipped')
+    throw new TaskSubmissionError(
+      409,
+      'already_accepted',
+      '已验收卡片不能拆分',
+    );
   if (Number(parent.updated_at) !== input.expectedUpdatedAt)
     throw new TaskRevisionConflictError(Number(parent.updated_at));
 
+  const children = parsedChildren.map((child) => ({
+    ...child,
+    reviewerId:
+      child.reviewerId ??
+      parent.acceptor_id ??
+      parent.reviewer_id ??
+      parent.owner_id,
+  }));
+  const allocation = await prepareSplitAllocation(
+    db,
+    projectId,
+    input.parentTaskId,
+    children,
+    activityActor,
+    user.id,
+  );
   const positionRow = await db
     .prepare(
       "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM tasks WHERE project_id = ? AND status = 'ideas' AND archived_at IS NULL",
@@ -1646,28 +1694,32 @@ export async function splitTask(
     .first<{ position: number }>();
   const firstPosition = Number(positionRow?.position ?? 0);
   const now = Math.max(Date.now(), Number(parent.updated_at) + 1);
-  const taskIds = input.titles.map(() => crypto.randomUUID());
-  const statements: D1PreparedStatement[] = input.titles.map((title, index) =>
+  const taskIds = children.map(() => crypto.randomUUID());
+  const statements: D1PreparedStatement[] = children.map((child, index) =>
     db
       .prepare(
         `INSERT INTO tasks
-         (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by, parent_task_id)
+         (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by, parent_task_id, reviewer_id)
          SELECT ?, project_id,
                 (SELECT COALESCE(MAX(numbered.task_number), 0) + 1 FROM tasks numbered WHERE numbered.project_id = tasks.project_id),
-                ?, '', tag, owner_id, owner_login, owner_name, owner_avatar_url, due, 'ideas', ?, ?, ?, ?, id
+                ?, ?, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, 'ideas', ?, ?, ?, ?, id, ?
          FROM tasks
-         WHERE id = ? AND project_id = ? AND archived_at IS NULL AND parent_task_id IS NULL AND updated_at = ?`,
+         WHERE id = ? AND project_id = ? AND archived_at IS NULL AND parent_task_id IS NULL AND status <> 'shipped' AND updated_at = ?
+           AND ${index === 0 ? allocation.guard : 'EXISTS (SELECT 1 FROM tasks child WHERE child.id = ?)'} `,
       )
       .bind(
         taskIds[index],
-        title,
+        child.title,
+        child.note,
         firstPosition + index,
         now,
         now,
         user.id,
+        child.reviewerId,
         input.parentTaskId,
         projectId,
         input.expectedUpdatedAt,
+        ...(index === 0 ? allocation.values : [taskIds[0]]),
       ),
   );
   for (const taskId of taskIds) {
@@ -1709,26 +1761,44 @@ export async function splitTask(
         ),
     );
   }
+  for (const [index, child] of children.entries())
+    statements.push(...allocation.statements(child, taskIds[index], now));
+  const createdGuard = 'EXISTS (SELECT 1 FROM tasks child WHERE child.id = ?)';
   const parentUpdateIndex = statements.length;
   statements.push(
     db
       .prepare(
-        'UPDATE tasks SET updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL AND parent_task_id IS NULL AND updated_at = ?',
+        `UPDATE tasks SET updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL AND parent_task_id IS NULL AND updated_at = ? AND ${createdGuard}`,
       )
-      .bind(now, input.parentTaskId, projectId, input.expectedUpdatedAt),
+      .bind(
+        now,
+        input.parentTaskId,
+        projectId,
+        input.expectedUpdatedAt,
+        taskIds[0],
+      ),
     db
       .prepare(
         `UPDATE projects SET updated_at = ? WHERE id = ? AND EXISTS (
            SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND updated_at = ?
-         )`,
+         ) AND EXISTS (SELECT 1 FROM tasks child WHERE child.id = ?)`,
       )
-      .bind(now, projectId, input.parentTaskId, projectId, now),
+      .bind(now, projectId, input.parentTaskId, projectId, now, taskIds[0]),
+  );
+  statements.push(
+    db
+      .prepare(
+        `UPDATE task_submissions SET snapshot = json_set(COALESCE(snapshot, '{}'), '$.split', ?) WHERE task_id = ? AND project_id = ? AND status = 'pending' AND ${createdGuard}`,
+      )
+      .bind(`split:${taskIds[0]}`, input.parentTaskId, projectId, taskIds[0]),
   );
   if (activityActor) {
     const { source = 'user', ...actor } = activityActor;
     const { prepareTaskActivityStatement } =
       await import('@/lib/task-activity');
-    statements.push(
+    statements.splice(
+      parentUpdateIndex + 1,
+      0,
       prepareTaskActivityStatement(
         db,
         {
@@ -1737,13 +1807,22 @@ export async function splitTask(
           source,
           kind: 'task.split',
           ...actor,
-          summary: `${activityActor.actorName} 将任务拆分为 ${input.titles.length} 个子任务`,
-          metadata: { count: input.titles.length },
+          summary: `${activityActor.actorName} 将任务拆分为 ${children.length} 个子任务`,
+          metadata: {
+            count: children.length,
+            children: allocation.audit.map((child, i) => ({
+              ...child,
+              taskId: taskIds[i],
+            })),
+            requiresResubmission: Boolean(parent.acceptor_id),
+          },
           createdAt: now,
         },
-        { onlyIfTaskUpdatedAt: now },
+        { onlyIfPreviousStatementChanged: true },
       ),
-      ...taskIds.map((taskId) =>
+    );
+    statements.push(
+      ...taskIds.map((taskId, index) =>
         prepareTaskActivityStatement(
           db,
           {
@@ -1753,7 +1832,10 @@ export async function splitTask(
             kind: 'task.created',
             ...actor,
             summary: `${activityActor.actorName} 从「${parent.title}」拆分了子任务`,
-            metadata: { parentTaskId: input.parentTaskId },
+            metadata: {
+              parentTaskId: input.parentTaskId,
+              allocation: allocation.audit[index],
+            },
             createdAt: now,
           },
           { onlyIfTaskUpdatedAt: now },
@@ -1780,6 +1862,7 @@ export async function splitTask(
       return task ? [task] : [];
     }),
     parentUpdatedAt: now,
+    parent: createdById.get(input.parentTaskId) ?? null,
   };
 }
 
@@ -2054,7 +2137,7 @@ export async function updateTask(
   statements.push(
     db
       .prepare(
-        `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id,
+        `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
            ${TURN_ROW_COLUMNS}, ${submissionColumn}
          FROM tasks t ${TURN_ROW_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.assignee_revision = ?`,
       )

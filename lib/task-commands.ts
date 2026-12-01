@@ -5,6 +5,7 @@ import {
 } from '@/lib/agent';
 import type { AuthUser } from '@/lib/auth';
 import {
+  splitTask,
   createAcceptanceCriterion,
   createTask,
   deleteAcceptanceCriterion,
@@ -51,6 +52,7 @@ async function authorizeTaskCommandActor(
 }
 
 type CommandResults = {
+  split: Awaited<ReturnType<typeof splitTask>>;
   create: Awaited<ReturnType<typeof createTask>>;
   update: Awaited<ReturnType<typeof updateTask>>;
   reorder: Awaited<ReturnType<typeof reorderTasks>>;
@@ -101,7 +103,8 @@ export async function runTaskCommand(
         'Use kanby task submit for human acceptance',
       );
     if (
-      (input.type === 'update' ||
+      (input.type === 'split' ||
+        input.type === 'update' ||
         input.type === 'submit' ||
         input.type === 'checklist.add' ||
         input.type === 'checklist.update' ||
@@ -142,6 +145,17 @@ export async function runTaskCommand(
   const collabActor = agent ? agentCollabActor(agent) : userCollabActor(user);
 
   switch (input.type) {
+    case 'split':
+      return splitTask(
+        user,
+        projectId,
+        {
+          parentTaskId: input.taskId,
+          expectedUpdatedAt: input.expectedUpdatedAt,
+          children: input.children,
+        },
+        activityActor,
+      );
     case 'create': {
       const task = await createTask(
         user,

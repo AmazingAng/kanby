@@ -640,6 +640,67 @@ describe('handoff', () => {
     ).toEqual({ attempts: 1 });
   });
 
+  it('keeps long handoff and submission notes in full', async () => {
+    const longNote = '验'.repeat(1996);
+    expect(longNote.length).toBeGreaterThan(500);
+    const handoff = await patch(aliceToken, {
+      id: 'task-00000001',
+      action: 'handoff',
+      to: '@bob',
+      reason: 'awaiting_review',
+      note: longNote,
+    });
+    expect(handoff.status).toBe(200);
+    expect(
+      database.sqlite.prepare('SELECT turn_note FROM tasks').get(),
+    ).toEqual({ turn_note: longNote });
+
+    const submitted = await patch(aliceToken, {
+      id: 'task-00000001',
+      action: 'submit',
+      to: 'owner',
+      evidence: ['Verified web flow'],
+      note: `${longNote}（提交）`,
+    });
+    expect(submitted.status).toBe(200);
+    expect(
+      database.sqlite.prepare('SELECT turn_note FROM tasks').get(),
+    ).toEqual({ turn_note: `${longNote}（提交）` });
+  });
+
+  it('rejects overlong notes in web handoff, agent handoff and agent submission before writing', async () => {
+    const tooLong = '验'.repeat(2001);
+    const web = await turnPOST(
+      await webRequest('alice', '/api/task-turn', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        to: { kind: 'member', userId: 'user-2' },
+        reason: 'awaiting_review',
+        note: tooLong,
+      }),
+    );
+    const handoff = await patch(aliceToken, {
+      id: 'task-00000001',
+      action: 'handoff',
+      to: '@bob',
+      reason: 'awaiting_review',
+      note: tooLong,
+    });
+    const submitted = await patch(aliceToken, {
+      id: 'task-00000001',
+      action: 'submit',
+      to: 'owner',
+      evidence: ['Verified web flow'],
+      note: tooLong,
+    });
+    expect([web.status, handoff.status, submitted.status]).toEqual([
+      400, 400, 400,
+    ]);
+    expect(
+      database.sqlite.prepare('SELECT turn_note FROM tasks').get(),
+    ).toEqual({ turn_note: null });
+  });
+
   it('validates targets and reasons, and can clear a turn', async () => {
     const bad = await patch(aliceToken, {
       id: 'task-00000001',

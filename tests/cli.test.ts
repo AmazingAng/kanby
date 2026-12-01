@@ -423,6 +423,57 @@ describe('Kanby CLI credential contract', () => {
     });
   });
 
+  it('sends a versioned split plan from a file without silently refreshing the parent', async () => {
+    const root = temporaryConfigRoot();
+    const plan = {
+      updatedAt: 1234,
+      children: [
+        {
+          title: 'Batch C',
+          acceptanceIds: ['check-c'],
+          reviewerId: 'reviewer',
+          pullRequests: [
+            {
+              url: 'https://github.com/acme/repo/pull/1',
+              deliveryRole: 'required',
+            },
+          ],
+        },
+      ],
+    };
+    const file = join(root, 'plan.json');
+    writeFileSync(file, JSON.stringify(plan));
+    let body: unknown;
+    const server = createServer((request, response) => {
+      let text = '';
+      request.on('data', (chunk) => (text += chunk));
+      request.on('end', () => {
+        body = JSON.parse(text);
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ ok: true, data: { tasks: [] } }));
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const address = server.address();
+    try {
+      const result = await runCli(
+        ['task', 'split', 'parent-ref', '--plan', file, '--json'],
+        {
+          ...process.env,
+          XDG_CONFIG_HOME: root,
+          KANBY_TOKEN: `kby_${'s'.repeat(48)}`,
+          KANBY_URL: `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`,
+        },
+      );
+      expect(result.status).toBe(0);
+      expect(body).toEqual({ id: 'parent-ref', action: 'split', ...plan });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('renders acceptance criteria in human-readable task detail', async () => {
     let server: Server | undefined;
     const port = await new Promise<number>((resolve) => {

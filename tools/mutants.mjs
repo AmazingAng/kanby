@@ -4,6 +4,55 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Handoff notes have a bounded size',
+    file: 'lib/task-turn.ts',
+    from: 'const MAX_TURN_NOTE_LENGTH = 2000;',
+    to: 'const MAX_TURN_NOTE_LENGTH = 2500;',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'rejects overlong notes',
+  },
+  {
+    name: 'split source snapshot guard',
+    file: 'lib/task-split-allocation.ts',
+    from: '(${splitSnapshotSql}) = ?',
+    to: '(? IS NOT NULL)',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'rejects source changes',
+  },
+  {
+    name: 'split resets verification',
+    file: 'lib/task-split-allocation.ts',
+    from: 'position = ?, completed = 0, evidence = NULL',
+    to: 'position = ?, completed = completed, evidence = NULL',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'moves requirements',
+  },
+  {
+    name: 'split only copies selected evidence',
+    file: 'lib/task-split-allocation.ts',
+    from: 'value = ? AND ${created}',
+    to: 'value <> ? AND ${created}',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'moves requirements',
+  },
+  {
+    name: 'split cannot move foreign requirements',
+    file: 'lib/task-split-allocation.ts',
+    from: 'child.acceptanceIds.some((id) => !sourceCriteria.has(id))',
+    to: 'false',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'rejects duplicate',
+  },
+  {
+    name: 'split child reviewer used for default submit',
+    file: 'app/api/v1/tasks/route.ts',
+    from: 'task.reviewerId ?? task.owner.id',
+    to: 'task.owner.id',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'uses the configured reviewer',
+  },
+
+  {
     name: 'GitHub history keeps the actual head repository',
     file: 'lib/github-recovery.ts',
     from: 'item.headRepositoryId\n                      ? { id: item.headRepositoryId }\n                      : null',
@@ -1078,10 +1127,11 @@ const mutations = [
   },
   {
     name: 'Agent split claim ownership enforcement',
-    file: 'app/api/v1/tasks/route.ts',
-    from: "['update', 'link', 'split']",
-    to: "['update', 'link']",
-    test: 'tests/task-subtasks.test.ts',
+    file: 'lib/task-split-allocation.ts',
+    from: 'AND token_id <> ?',
+    to: 'AND token_id = ?',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'rechecks claim ownership',
   },
   {
     name: 'acceptance criterion create length boundary',

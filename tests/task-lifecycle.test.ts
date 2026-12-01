@@ -229,6 +229,7 @@ describe('task archive and permanent deletion', () => {
       '0032_task_event_outbox.sql',
       '0033_canonical_delivery_snapshots.sql',
       '0034_github_pr_delivery_roles.sql',
+      '0035_subtask_reviewer.sql',
     ])
       database.exec(readFileSync(`drizzle/${file}`, 'utf8'));
     expect((await listTasks('project-1'))[0]).toMatchObject({

@@ -102,6 +102,7 @@ export const tasks = sqliteTable(
     }),
     createdBy: text('created_by').notNull(),
     parentTaskId: text('parent_task_id'),
+    reviewerId: text('reviewer_id'),
     // Whose turn it is. Orthogonal to status and deliberately not part of
     // updated_at so a handoff never conflicts with an open editor.
     turnKind: text('turn_kind'),
