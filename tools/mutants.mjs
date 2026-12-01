@@ -548,8 +548,8 @@ const mutations = [
   {
     name: 'mini binding expiry',
     file: 'app/api/mini/account/route.ts',
-    from: 'AND expires_at>?',
-    to: 'AND ?>0',
+    from: 'AND expires_at>?\n      RETURNING subject_hash',
+    to: 'AND ?>0\n      RETURNING subject_hash',
     test: 'tests/weixin-mini.test.ts',
   },
   {
