@@ -6,7 +6,6 @@ import {
   finishGitHubSyncRun,
   githubReliabilitySummary,
   projectGitHubInstallation,
-  releaseGitHubRedelivery,
   reserveGitHubRedelivery,
   selectedGitHubRepositoriesForProject,
   startGitHubSyncRun,
@@ -52,13 +51,9 @@ export async function recoverGitHubAppDeliveries() {
   let requested = 0;
   for (const delivery of failed.slice(0, 20)) {
     if (!(await reserveGitHubRedelivery(delivery.id, delivery.guid))) continue;
-    try {
-      await redeliverGitHubAppDelivery(config, delivery.id);
-      requested += 1;
-    } catch (error) {
-      await releaseGitHubRedelivery(delivery.id);
-      throw error;
-    }
+    // A transport error leaves the outcome unknown, so the attempt remains counted.
+    await redeliverGitHubAppDelivery(config, delivery.id);
+    requested += 1;
   }
   return { inspected: deliveries.length, requested };
 }

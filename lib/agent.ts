@@ -68,7 +68,10 @@ export type IdempotencyDecision =
   | { kind: 'acquired'; reservation: IdempotencyReservation }
   | { kind: 'cached'; response: unknown; status: number }
   | { kind: 'conflict' }
-  | { kind: 'in_progress' };
+  | { kind: 'in_progress' }
+  | { kind: 'outcome_unknown' };
+
+const IDEMPOTENCY_OUTCOME_UNKNOWN_MS = 5 * 60_000;
 
 function base64Url(bytes: Uint8Array) {
   let binary = '';
@@ -626,18 +629,21 @@ export async function beginIdempotentRequest(
   }
   const row = await database()
     .prepare(
-      'SELECT operation, response_json FROM agent_idempotency_keys WHERE token_id = ? AND key = ?',
+      'SELECT operation, response_json, created_at FROM agent_idempotency_keys WHERE token_id = ? AND key = ?',
     )
     .bind(tokenId, key)
-    .first<{ operation: string; response_json: string }>();
+    .first<{ operation: string; response_json: string; created_at: number }>();
   if (!row || row.operation !== operation) return { kind: 'conflict' };
   const stored = idempotencyEnvelope(row.response_json);
   if (!isIdempotencyEnvelope(stored))
     return { kind: 'cached', response: stored, status: 200 };
   if (stored.requestHash !== requestHash) return { kind: 'conflict' };
-  return stored.state === 'pending'
-    ? { kind: 'in_progress' }
-    : { kind: 'cached', response: stored.response, status: stored.status };
+  if (stored.state === 'complete')
+    return { kind: 'cached', response: stored.response, status: stored.status };
+  // The original request may have committed before saving its response.
+  return Date.now() - row.created_at >= IDEMPOTENCY_OUTCOME_UNKNOWN_MS
+    ? { kind: 'outcome_unknown' }
+    : { kind: 'in_progress' };
 }
 
 export async function completeIdempotentRequest(

@@ -5,7 +5,7 @@ import {
   isSameOriginMutation,
 } from '@/lib/auth';
 import { getProjectRole } from '@/lib/db';
-import { verifyGitHubWebhook } from '@/lib/github';
+import { verifyRecoveryRequest } from '@/lib/github';
 import {
   backfillGitHubProject,
   diagnoseGitHubProject,
@@ -15,6 +15,7 @@ import {
 import {
   isJsonContentType,
   readJsonObjectWithLimit,
+  readTextBodyWithLimit,
 } from '@/lib/request-limits';
 import { reconcileTaskEvents } from '@/lib/task-event-reconciliation';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
@@ -39,11 +40,10 @@ export async function POST(request: Request) {
       env as unknown as { GITHUB_WEBHOOK_SECRET?: string }
     ).GITHUB_WEBHOOK_SECRET?.trim();
     if (!secret) return Response.json({ error: 'Forbidden' }, { status: 403 });
-    const raw = await request.text();
-    if (raw !== 'kanby-recovery-v1')
-      return Response.json({ error: 'Forbidden' }, { status: 403 });
-    const valid = await verifyGitHubWebhook(
-      raw,
+    const raw = await readTextBodyWithLimit(request, 128);
+    if (!raw.ok) return Response.json({ error: 'Forbidden' }, { status: 403 });
+    const valid = await verifyRecoveryRequest(
+      raw.text,
       request.headers.get('x-kanby-signature'),
       secret,
     );

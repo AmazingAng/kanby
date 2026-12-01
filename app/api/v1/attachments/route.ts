@@ -177,6 +177,12 @@ export async function POST(request: Request) {
       'Idempotency key was used for another operation or payload',
       409,
     );
+  if (idempotency.kind === 'outcome_unknown')
+    return fail(
+      'idempotency_outcome_unknown',
+      'Check whether the original attachment exists before issuing another upload',
+      409,
+    );
   if (idempotency.kind === 'in_progress')
     return fail(
       'idempotency_in_progress',
@@ -184,20 +190,13 @@ export async function POST(request: Request) {
       409,
     );
 
-  let attachment: TaskAttachmentRecord | null;
-  try {
-    attachment = await storeTaskAttachment({
-      projectId: auth.projectId,
-      taskId,
-      file: file.file,
-      createdBy: auth.userId,
-      metadata: { agentTokenId: auth.tokenId },
-    });
-  } catch (error) {
-    if (idempotency.kind === 'acquired')
-      await abortIdempotentRequest(idempotency.reservation);
-    throw error;
-  }
+  const attachment = await storeTaskAttachment({
+    projectId: auth.projectId,
+    taskId,
+    file: file.file,
+    createdBy: auth.userId,
+    metadata: { agentTokenId: auth.tokenId },
+  });
   if (!attachment) {
     if (idempotency.kind === 'acquired')
       await abortIdempotentRequest(idempotency.reservation);
@@ -207,6 +206,9 @@ export async function POST(request: Request) {
       409,
     );
   }
+  const response = { ok: true, data: agentAttachment(attachment) };
+  if (idempotency.kind === 'acquired')
+    await completeIdempotentRequest(idempotency.reservation, response, 201);
   await recordAgentUpdate(
     auth,
     taskId,
@@ -219,8 +221,5 @@ export async function POST(request: Request) {
       contentType: attachment.contentType,
     },
   );
-  const response = { ok: true, data: agentAttachment(attachment) };
-  if (idempotency.kind === 'acquired')
-    await completeIdempotentRequest(idempotency.reservation, response, 201);
   return Response.json(response, { status: 201, headers: noStore });
 }

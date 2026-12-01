@@ -157,25 +157,12 @@ export async function runTaskCommand(
         activityActor,
       );
     case 'create': {
-      let task = await createTask(
+      const task = await createTask(
         user,
         projectId,
         input,
         agent ? undefined : activityActor,
       );
-      if (input.note)
-        task =
-          (await updateTask(projectId, {
-            id: task.id,
-            title: task.title,
-            note: input.note,
-            due: task.due,
-            tag: task.tag,
-            ownerId: task.owner.id,
-            status: task.status,
-            expectedUpdatedAt: task.updatedAt,
-            activity: agent ? undefined : { actor: activityActor },
-          })) ?? task;
       if (agent)
         await recordAgentUpdate(
           agent,
