@@ -1,5 +1,8 @@
 import { database } from '@/lib/db';
-import { submitGitHubTaskForAcceptance } from '@/lib/task-submissions';
+import {
+  defaultAcceptorSql,
+  submitGitHubTaskForAcceptance,
+} from '@/lib/task-submissions';
 
 type CompletionEvent = {
   repositoryId: string;
@@ -38,7 +41,7 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
   }
 
   const rows = await db
-    .prepare(`SELECT t.id, t.project_id, COALESCE(t.reviewer_id, t.owner_id) AS owner_id,
+    .prepare(`SELECT t.id, t.project_id, ${defaultAcceptorSql('t')} AS owner_id,
       a.id AS agent_id, COALESCE(a.user_id, author.user_id, t.owner_id) AS submitter_id,
       CASE WHEN EXISTS (SELECT 1 FROM github_task_links pl
         WHERE pl.task_id = t.id AND pl.repository_id = selected.repository_id AND pl.kind = 'pull_request' AND pl.delivery_role = 'required')

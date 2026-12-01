@@ -1692,13 +1692,21 @@ export async function splitTask(
   if (Number(parent.updated_at) !== input.expectedUpdatedAt)
     throw new TaskRevisionConflictError(Number(parent.updated_at));
 
+  let defaultReviewer: string | undefined;
+  for (const id of [
+    parent.acceptor_id,
+    parent.reviewer_id,
+    parent.owner_id,
+    user.id,
+  ]) {
+    if (id && (await getProjectRole(projectId, id))) {
+      defaultReviewer = id;
+      break;
+    }
+  }
   const children = parsedChildren.map((child) => ({
     ...child,
-    reviewerId:
-      child.reviewerId ??
-      parent.acceptor_id ??
-      parent.reviewer_id ??
-      parent.owner_id,
+    reviewerId: child.reviewerId ?? defaultReviewer ?? parent.owner_id,
   }));
   const allocation = await prepareSplitAllocation(
     db,
