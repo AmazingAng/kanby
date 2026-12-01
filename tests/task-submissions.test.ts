@@ -636,7 +636,81 @@ describe('agent submission and human acceptance', () => {
     ).toBe(200);
   });
 
-  it('waits for required PRs and keeps reference PRs outside the delivery snapshot', async () => {
+  it.each(['open', 'merged'])(
+    'submits and accepts a %s required PR as delivery evidence',
+    async (state) => {
+      db.sqlite
+        .prepare(`INSERT INTO github_task_links
+        (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
+        VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/team/server/pull/42', 'PR', ?, 1, 'head')`)
+        .run(id, projectId, state);
+      expect((await agent('submit', { to: '@bob' })).status).toBe(200);
+      expect((await approve()).status).toBe(200);
+      expect(task().status).toBe('shipped');
+    },
+  );
+
+  it('allows a reviewed open PR to merge without invalidating the same head', async () => {
+    db.sqlite
+      .prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
+      VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/team/server/pull/42', 'PR', 'open', 1, 'head')`)
+      .run(id, projectId);
+    expect((await agent('submit', { to: '@bob' })).status).toBe(200);
+    db.sqlite
+      .prepare(
+        "UPDATE github_task_links SET state = 'merged' WHERE task_id = ?",
+      )
+      .run(id);
+    expect((await approve()).status).toBe(200);
+  });
+
+  it('blocks a closed required PR before approval even when the reviewed head is unchanged', async () => {
+    db.sqlite
+      .prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
+      VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/team/server/pull/42', 'PR', 'open', 1, 'head')`)
+      .run(id, projectId);
+    expect((await agent('submit', { to: '@bob' })).status).toBe(200);
+    const changeState = db.sqlite.prepare(
+      'UPDATE github_task_links SET state = ? WHERE task_id = ?',
+    );
+    changeState.run('closed', id);
+    const refused = await approve();
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({
+      code: 'required_pull_requests_inactive',
+    });
+    changeState.run('open', id);
+    expect((await approve()).status).toBe(200);
+  });
+
+  it('checks required PR state when a human completes a card without a submission', async () => {
+    db.sqlite
+      .prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
+      VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/team/server/pull/42', 'PR', 'closed', 1, 'head')`)
+      .run(id, projectId);
+    const complete = () =>
+      human('user-1', {
+        items: [
+          { id, status: 'shipped', position: 0, updatedAt: task().updated_at },
+        ],
+        movedTaskId: id,
+      });
+    const refused = await complete();
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({
+      code: 'required_pull_requests_inactive',
+    });
+    db.sqlite
+      .prepare("UPDATE github_task_links SET state = 'open' WHERE task_id = ?")
+      .run(id);
+    expect((await complete()).status).toBe(200);
+    expect(task().status).toBe('shipped');
+  });
+
+  it('blocks a closed required PR and keeps reference PRs outside the delivery snapshot', async () => {
     const add = db.sqlite.prepare(`INSERT INTO github_task_links
       (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
       VALUES (?, ?, ?, 'pull_request', ?, ?, ?, 'open', 1, ?)`);
@@ -644,11 +718,14 @@ describe('agent submission and human acceptance', () => {
     const referenceUrl = 'https://github.com/team/client/pull/3';
     add.run(id, projectId, 'server', 8, requiredUrl, 'Server', 'required-head');
     add.run(id, projectId, 'client', 3, referenceUrl, 'Client', null);
+    db.sqlite
+      .prepare("UPDATE github_task_links SET state = 'closed' WHERE url = ?")
+      .run(requiredUrl);
     const submit = () => agent('submit', { to: '@bob', evidence: [evidence] });
     const notReady = await submit();
     expect(notReady.status).toBe(409);
     expect(await notReady.json()).toMatchObject({
-      error: { code: 'required_pull_requests_unmerged' },
+      error: { code: 'required_pull_requests_inactive' },
     });
 
     const session = await createSessionToken(
@@ -676,7 +753,7 @@ describe('agent submission and human acceptance', () => {
     expect((await setRole(origin)).status).toBe(200);
     expect((await submit()).status).toBe(409);
     db.sqlite
-      .prepare("UPDATE github_task_links SET state = 'merged' WHERE url = ?")
+      .prepare("UPDATE github_task_links SET state = 'open' WHERE url = ?")
       .run(requiredUrl);
     expect((await submit()).status).toBe(200);
     const snapshot = db.sqlite
@@ -700,11 +777,11 @@ describe('agent submission and human acceptance', () => {
     expect((await getTask(projectId, id))?.submission?.state).toBe('stale');
   });
 
-  it('rejects a required PR reopened while committing a submission', async () => {
+  it('rejects a required PR closed while committing a submission', async () => {
     db.sqlite
       .prepare(`INSERT INTO github_task_links
       (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
-      VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/team/server/pull/42', 'PR', 'merged', 1, 'head')`)
+      VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/team/server/pull/42', 'PR', 'open', 1, 'head')`)
       .run(id, projectId);
     const batch = db.batch.bind(db);
     const observed = vi
@@ -719,7 +796,7 @@ describe('agent submission and human acceptance', () => {
         ) {
           db.sqlite
             .prepare(
-              "UPDATE github_task_links SET state = 'open' WHERE task_id = ?",
+              "UPDATE github_task_links SET state = 'closed' WHERE task_id = ?",
             )
             .run(id);
         }
@@ -732,8 +809,34 @@ describe('agent submission and human acceptance', () => {
       expect(
         db.sqlite.prepare('SELECT COUNT(*) AS n FROM task_submissions').get(),
       ).toEqual({ n: 0 });
+      expect(observed).toHaveBeenCalled();
     } finally {
       observed.mockRestore();
+    }
+  });
+
+  it('rejects a required PR closed while committing an approval', async () => {
+    db.sqlite
+      .prepare(`INSERT INTO github_task_links
+      (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha)
+      VALUES (?, ?, 'repo', 'pull_request', 42, 'https://github.com/team/server/pull/42', 'PR', 'open', 1, 'head')`)
+      .run(id, projectId);
+    expect((await agent('submit', { to: '@bob' })).status).toBe(200);
+    const batch = db.batch.bind(db);
+    const race = vi.spyOn(db, 'batch').mockImplementationOnce((statements) => {
+      db.sqlite
+        .prepare(
+          "UPDATE github_task_links SET state = 'closed' WHERE task_id = ?",
+        )
+        .run(id);
+      return batch(statements);
+    });
+    try {
+      expect((await approve()).status).toBe(409);
+      expect(task().status).toBe('building');
+      expect(race).toHaveBeenCalled();
+    } finally {
+      race.mockRestore();
     }
   });
 

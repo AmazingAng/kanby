@@ -174,7 +174,7 @@ export function TaskGitHubLinks({
         </div>
         {isPullRequest && (
           <p className="text-xs text-ink-subtle">
-            必需 PR 全部合并后才能提交验收。
+            必需 PR 打开或已合并时可提交验收。
           </p>
         )}
       </div>

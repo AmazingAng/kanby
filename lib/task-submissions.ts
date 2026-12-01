@@ -86,10 +86,18 @@ const checklistCompleteSql = `NOT EXISTS (
   SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
 )`;
 
-const requiredPullRequestsMergedSql = `NOT EXISTS (
+const reviewablePrStates = "('open', 'merged')";
+
+const requiredPullRequestsSql = (blockedState: string) => `NOT EXISTS (
   SELECT 1 FROM github_task_links l WHERE l.task_id = tasks.id AND l.project_id = tasks.project_id
-    AND l.kind = 'pull_request' AND l.delivery_role = 'required' AND l.state <> 'merged'
+    AND l.kind = 'pull_request' AND l.delivery_role = 'required' AND ${blockedState}
 )`;
+const requiredPullRequestsReviewableSql = requiredPullRequestsSql(
+  `l.state NOT IN ${reviewablePrStates}`,
+);
+const requiredPullRequestsMergedSql = requiredPullRequestsSql(
+  "l.state <> 'merged'",
+);
 
 const anySubmissionSql =
   'EXISTS (SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id)';
@@ -121,19 +129,19 @@ function requiredPullRequestStatus(
 ) {
   return db
     .prepare(`SELECT
-      COUNT(CASE WHEN state <> 'merged' THEN 1 END) AS pending,
-      COUNT(CASE WHEN state = 'merged' AND head_sha IS NOT NULL THEN 1 END) AS merged
+      COUNT(CASE WHEN state NOT IN ${reviewablePrStates} THEN 1 END) AS inactive,
+      COUNT(CASE WHEN state <> 'merged' THEN 1 END) AS unmerged
       FROM github_task_links WHERE task_id = ? AND project_id = ?
         AND kind = 'pull_request' AND delivery_role = 'required'`)
     .bind(taskId, projectId)
-    .first<{ pending: number; merged: number }>();
+    .first<{ inactive: number; unmerged: number }>();
 }
 
-function unmergedPullRequestsError() {
+function inactivePullRequestsError() {
   return new TaskSubmissionError(
     409,
-    'required_pull_requests_unmerged',
-    '请先合并全部必需 PR，再提交或通过验收',
+    'required_pull_requests_inactive',
+    '必需 PR 必须为打开或已合并状态，请检查已关闭或无法读取的 PR',
   );
 }
 
@@ -355,9 +363,10 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       ? (JSON.parse(previous.evidence) as string[])
       : input.evidence;
   const pullRequests = await requiredPullRequestStatus(db, projectId, taskId);
-  if (pullRequests?.pending) throw unmergedPullRequestsError();
+  if (github && pullRequests?.unmerged) return { released: false };
+  if (pullRequests?.inactive) throw inactivePullRequestsError();
   if (
-    !pullRequests?.merged &&
+    !snapshot.pullRequests.length &&
     !snapshot.attachments.length &&
     !snapshot.evidence.length &&
     !snapshot.checks?.length &&
@@ -366,7 +375,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     throw new TaskSubmissionError(
       409,
       'delivery_evidence_required',
-      '请提供交付证据、上传产物或关联已合并的 PR',
+      '请提供交付证据、上传产物或关联必需 PR',
     );
   if (snapshot.pullRequests.some(([, , head]) => !head))
     throw new TaskSubmissionError(
@@ -436,7 +445,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ? AND status <> 'shipped'
       AND ? IS (SELECT s.id FROM task_submissions s WHERE s.task_id = tasks.id)
       AND ? = (SELECT snapshot FROM task_delivery_inputs WHERE task_id = tasks.id)
-      AND ${requiredPullRequestsMergedSql}
+      AND ${github ? requiredPullRequestsMergedSql : requiredPullRequestsReviewableSql}
       AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM task_agent_claims
         WHERE task_id = tasks.id AND token_id <> ? AND lease_expires_at > ?))
       AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)
@@ -672,9 +681,9 @@ export async function prepareTaskReview(
       );
     if (
       decision === 'approve' &&
-      (await requiredPullRequestStatus(db, projectId, taskId))?.pending
+      (await requiredPullRequestStatus(db, projectId, taskId))?.inactive
     )
-      throw unmergedPullRequestsError();
+      throw inactivePullRequestsError();
     if (
       decision === 'approve' &&
       (await db
@@ -718,8 +727,8 @@ export async function prepareTaskReview(
       (submission.snapshot !== null && task.snapshot !== submission.snapshot)
     )
       throw staleError();
-    if ((await requiredPullRequestStatus(db, projectId, taskId))?.pending)
-      throw unmergedPullRequestsError();
+    if ((await requiredPullRequestStatus(db, projectId, taskId))?.inactive)
+      throw inactivePullRequestsError();
     const incomplete = await db
       .prepare(
         'SELECT 1 FROM task_acceptance_items WHERE task_id = ? AND completed = 0 LIMIT 1',
@@ -753,11 +762,11 @@ export function statusReviewGuard(status: ColumnId, review: Review | null) {
   if (status === 'building') return { sql: '1', values: [] };
   if (status === 'shipped' && review)
     return {
-      sql: `${reviewerSql(true)} AND ${requiredPullRequestsMergedSql}`,
+      sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql}`,
       values: [review.actor.actorId, review.submission.id],
     };
   return {
-    sql: `(status = ? OR (NOT ${status === 'shipped' ? `${anySubmissionSql} AND NOT ${uncheckedTypedCriterionSql} AND ${requiredPullRequestsMergedSql}` : pendingSubmissionSql}))`,
+    sql: `(status = ? OR (NOT ${status === 'shipped' ? `${anySubmissionSql} AND NOT ${uncheckedTypedCriterionSql} AND ${requiredPullRequestsReviewableSql}` : pendingSubmissionSql}))`,
     values: [status],
   };
 }
