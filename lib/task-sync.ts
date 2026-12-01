@@ -29,36 +29,111 @@ export function shouldCloseTaskEditor(input: {
   );
 }
 
-type PolledReviewFields = {
+type LiveFields = {
   updatedAt: number;
   acceptanceCriteria?: unknown;
   agentState?: unknown;
   agentPresence?: unknown;
   submission?: unknown;
+  reopenRequiresSubmission?: unknown;
   turn?: unknown;
 };
 
-export function mergeReviewPoll<T extends PolledReviewFields>(
-  local: T,
-  remote: T,
-): T {
-  if (remote.updatedAt < local.updatedAt) return local;
+// These fields can change without a new task revision. A row from any other
+// revision must be adopted whole, so its revision never vouches for old text.
+export function mergeLiveFields<T extends LiveFields>(local: T, remote: T): T {
+  if (remote.updatedAt !== local.updatedAt) return local;
   return {
     ...local,
-    updatedAt: remote.updatedAt,
     acceptanceCriteria: remote.acceptanceCriteria,
     agentState: remote.agentState,
     agentPresence: remote.agentPresence,
     submission: remote.submission,
+    reopenRequiresSubmission: remote.reopenRequiresSubmission,
     turn: remote.turn,
   };
 }
 
-export function reviewActionRevision(
-  observed: number,
-  lastSaved: number | undefined,
+const draftFields = [
+  'title',
+  'note',
+  'tag',
+  'ownerIds',
+  'due',
+  'status',
+] as const;
+export type DraftField = (typeof draftFields)[number];
+type EditableDraft = Record<Exclude<DraftField, 'ownerIds'>, string> & {
+  id: string;
+  ownerIds: string[];
+  updatedAt: number;
+};
+
+function sameField(left: EditableDraft, right: EditableDraft, key: DraftField) {
+  if (key === 'ownerIds')
+    return JSON.stringify(left.ownerIds) === JSON.stringify(right.ownerIds);
+  return left[key].trim() === right[key].trim();
+}
+
+// Three-way merge. Local edits always survive in the draft. `conflicts` lists
+// fields edited on both sides, and `updated` lists fields whose shown value changed.
+export function rebaseDraft<T extends EditableDraft>(
+  base: T,
+  current: T,
+  remote: T,
 ) {
-  return Math.max(observed, lastSaved ?? observed);
+  const draft = { ...remote };
+  const conflicts: DraftField[] = [];
+  const updated: DraftField[] = [];
+  for (const field of draftFields) {
+    if (sameField(current, remote, field) || sameField(base, remote, field)) {
+      Object.assign(draft, { [field]: current[field] });
+    } else if (sameField(base, current, field)) {
+      updated.push(field);
+    } else {
+      conflicts.push(field);
+      Object.assign(draft, { [field]: current[field] });
+    }
+  }
+  return { draft, conflicts, updated };
+}
+
+// Decides what a polled row may do to the open card. Only `rebased` may advance
+// the revision used for writes. A conflict keeps the old one until it is resolved.
+export function syncOpenCard<T extends EditableDraft>(input: {
+  base: T;
+  current: T;
+  remote: T;
+  revision: number;
+}) {
+  if (input.remote.updatedAt <= input.revision)
+    return { kind: 'unchanged' as const };
+  const { conflicts, updated } = rebaseDraft(
+    input.base,
+    input.current,
+    input.remote,
+  );
+  return conflicts.length
+    ? { kind: 'conflict' as const, conflicts }
+    : { kind: 'rebased' as const, updated };
+}
+
+// Returns null if the draft now conflicts in a field the person was not shown,
+// since resolving then would discard a change they never saw.
+export function resolveConflict<T extends EditableDraft>(input: {
+  base: T;
+  current: T;
+  remote: T;
+  shown: DraftField[];
+  keep: 'mine' | 'remote';
+}) {
+  const { base, current, remote, shown, keep } = input;
+  const { draft, conflicts, updated } = rebaseDraft(base, current, remote);
+  if (conflicts.some((field) => !shown.includes(field))) return null;
+  if (keep === 'remote')
+    for (const field of conflicts)
+      Object.assign(draft, { [field]: remote[field] });
+  return { draft, updated };
 }
 
 type ReviewDraftFields = {

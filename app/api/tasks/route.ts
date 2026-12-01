@@ -348,8 +348,9 @@ export async function PATCH(request: Request) {
     new Set(items.map((item) => item?.id)).size !== items.length
   )
     return Response.json({ error: 'Invalid order' }, { status: 400 });
+  let moved: { id: string; updatedAt: number } | null;
   try {
-    await runTaskCommand(
+    moved = await runTaskCommand(
       projectId,
       { kind: 'human', user },
       {
@@ -370,7 +371,7 @@ export async function PATCH(request: Request) {
       );
     throw error;
   }
-  return Response.json({ ok: true });
+  return Response.json({ ok: true, moved });
 }
 
 export async function DELETE(request: Request) {

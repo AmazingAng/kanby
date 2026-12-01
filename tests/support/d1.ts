@@ -82,7 +82,14 @@ export class TestD1Database {
     this.sqlite.exec('BEGIN IMMEDIATE');
     try {
       const results = [];
-      for (const statement of statements) results.push(await statement.run());
+      for (const statement of statements) {
+        if (/^\s*SELECT\b/i.test(statement.query)) {
+          const result = await statement.all<unknown>();
+          results.push({ ...result, meta: { changes: 0 } });
+        } else {
+          results.push({ ...(await statement.run()), results: [] });
+        }
+      }
       this.sqlite.exec('COMMIT');
       return results;
     } catch (error) {

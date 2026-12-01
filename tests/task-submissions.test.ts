@@ -9,7 +9,14 @@ import {
 import { PATCH as webPatch, PUT as webPut } from '@/app/api/tasks/route';
 import { POST as setTurn } from '@/app/api/task-turn/route';
 import { PATCH as setLinkRole } from '@/app/api/github/task-link/route';
-import { getTask } from '@/lib/db';
+import {
+  DELETE as deleteChecklist,
+  PATCH as patchChecklist,
+  POST as createChecklist,
+} from '@/app/api/task-checklist/route';
+import { getTask, type TaskRecord } from '@/lib/db';
+import { ReorderQueue } from '@/lib/task-reorder';
+import { mergeLiveFields, rebaseDraft, syncOpenCard } from '@/lib/task-sync';
 import { updateLinkedTasksFromGitHub } from '@/lib/github-db';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
@@ -181,6 +188,338 @@ describe('agent submission and human acceptance', () => {
         .prepare("SELECT id FROM task_events WHERE kind='task.moved'")
         .all(),
     ).toEqual([]);
+  });
+
+  it('returns the new revision so the same card can be dragged again, but not over another edit', async () => {
+    const queue = new ReorderQueue();
+    const shown = { id, position: 0, updatedAt: task().updated_at };
+    const drag = (status: string) =>
+      queue.enqueue([{ ...shown, status }], async (items) => {
+        const response = await human('peer', { movedTaskId: id, items });
+        if (!response.ok) throw new Error(String(response.status));
+        return ((await response.json()) as { moved: typeof shown | null })
+          .moved;
+      });
+    expect(await Promise.all([drag('building'), drag('ideas')])).toEqual([
+      true,
+      true,
+    ]);
+    expect(task().status).toBe('ideas');
+    expect(queue.latestRevision(shown)).toBe(task().updated_at);
+
+    expect((await agent('update', { title: 'Agent edit' })).status).toBe(200);
+    await expect(drag('building')).rejects.toThrow('409');
+    expect(task().status).toBe('ideas');
+
+    const sameColumn = await human('peer', {
+      movedTaskId: id,
+      items: [{ ...shown, status: 'ideas', position: 3 }],
+    });
+    expect(await sameColumn.json()).toEqual({ ok: true, moved: null });
+  });
+
+  describe('a card left open in the Web editor', () => {
+    const draftOf = (card: TaskRecord) => ({
+      id: card.id,
+      title: card.title,
+      note: card.note,
+      tag: card.tag,
+      ownerIds: card.owners.map((owner) => owner.id),
+      due: card.due ?? '',
+      status: card.status,
+      updatedAt: card.updatedAt,
+    });
+    const load = async () => (await getTask(projectId, id))!;
+    const save = (
+      draft: ReturnType<typeof draftOf>,
+      updatedAt = draft.updatedAt,
+    ) => human('peer', { ...draft, updatedAt }, 'PUT');
+
+    it('keeps an Agent note when the person edits only the title', async () => {
+      const opened = await load();
+      const base = draftOf(opened);
+      const current = { ...base, title: 'My title' };
+      expect((await agent('update', { note: 'Agent note' })).status).toBe(200);
+      const remote = await load();
+
+      expect(mergeLiveFields(opened, remote)).toBe(opened);
+      expect((await save(current)).status).toBe(409);
+      const { draft } = rebaseDraft(base, current, draftOf(remote));
+      expect((await save(draft)).status).toBe(200);
+      expect(await load()).toMatchObject({
+        title: 'My title',
+        note: 'Agent note',
+      });
+    });
+
+    it('rejects a save while the same note has conflicting edits', async () => {
+      const base = draftOf(await load());
+      const current = { ...base, note: 'My note' };
+      expect((await agent('update', { note: 'Agent note' })).status).toBe(200);
+      expect(
+        syncOpenCard({
+          base,
+          current,
+          remote: draftOf(await load()),
+          revision: base.updatedAt,
+        }),
+      ).toEqual({ kind: 'conflict', conflicts: ['note'] });
+      expect((await save(current)).status).toBe(409);
+      expect((await load()).note).toBe('Agent note');
+    });
+
+    it('approves with the new revision only after the changed note is shown', async () => {
+      expect(
+        (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+      ).toBe(200);
+      const opened = await load();
+      const base = draftOf(opened);
+      expect((await agent('update', { note: 'Late note' })).status).toBe(200);
+      const remote = await load();
+      expect(remote.submission?.id).toBe(opened.submission?.id);
+      const decide = (updatedAt: number) =>
+        human('reviewer', {
+          action: 'approve',
+          submissionId: opened.submission?.id,
+          updatedAt,
+        });
+      expect(
+        (await decide(mergeLiveFields(opened, remote).updatedAt)).status,
+      ).toBe(409);
+      const { draft, updated } = rebaseDraft(base, base, draftOf(remote));
+      expect(draft.note).toBe('Late note');
+      expect(updated).toEqual(['note']);
+      expect((await decide(draft.updatedAt)).status).toBe(200);
+    });
+
+    it('checks a human criterion after an Agent submits', async () => {
+      expect(
+        (
+          await agent('checklist.add', {
+            body: 'Human review',
+            verifier: 'human',
+          })
+        ).status,
+      ).toBe(200);
+      const base = draftOf(await load());
+      expect(
+        (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+      ).toBe(200);
+      const remote = await load();
+      const { draft } = rebaseDraft(base, base, draftOf(remote));
+      const [criterion] = remote.acceptanceCriteria;
+      const session = await createSessionToken(
+        { id: 'reviewer', login: 'bob', name: 'bob', avatarUrl: null },
+        sessionSecret,
+      );
+      const check = (taskUpdatedAt: number) =>
+        patchChecklist(
+          new Request(`${origin}/api/task-checklist`, {
+            method: 'PATCH',
+            headers: {
+              Cookie: `${SESSION_COOKIE}=${session}`,
+              Origin: origin,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              projectId,
+              taskId: id,
+              id: criterion.id,
+              completed: true,
+              evidence: 'Reviewed',
+              updatedAt: criterion.updatedAt,
+              taskUpdatedAt,
+            }),
+          }),
+        );
+      expect((await check(base.updatedAt)).status).toBe(409);
+      expect((await check(draft.updatedAt)).status).toBe(200);
+      expect((await approve()).status).toBe(200);
+    });
+
+    it.each(['POST', 'PATCH', 'DELETE'] as const)(
+      '%s checklist returns its own checklist and revision when another writer follows',
+      async (method) => {
+        const pendingReview = method === 'PATCH';
+        expect(
+          (
+            await agent('checklist.add', {
+              body: 'Human review',
+              verifier: 'human',
+            })
+          ).status,
+        ).toBe(200);
+        if (pendingReview)
+          expect(
+            (await agent('submit', { to: '@bob', evidence: [evidence] }))
+              .status,
+          ).toBe(200);
+        const opened = await load();
+        const base = draftOf(opened);
+        const [criterion] = opened.acceptanceCriteria;
+        const session = await createSessionToken(
+          { id: 'reviewer', login: 'bob', name: 'bob', avatarUrl: null },
+          sessionSecret,
+        );
+        const headers = {
+          Cookie: `${SESSION_COOKIE}=${session}`,
+          Origin: origin,
+          'Content-Type': 'application/json',
+        };
+        const update = { id: criterion.id, updatedAt: criterion.updatedAt };
+        const body =
+          method === 'POST'
+            ? { body: 'Extra check', verifier: 'human' }
+            : method === 'PATCH'
+              ? { ...update, completed: true, evidence: 'Reviewed' }
+              : update;
+        const write = {
+          POST: createChecklist,
+          PATCH: patchChecklist,
+          DELETE: deleteChecklist,
+        }[method];
+        const originalBatch = db.batch.bind(db);
+        let committedRevision: number | undefined;
+        const race = vi
+          .spyOn(db, 'batch')
+          .mockImplementationOnce(async (statements) => {
+            const results = await originalBatch(statements);
+            committedRevision = task().updated_at;
+            db.sqlite
+              .prepare(
+                'UPDATE tasks SET note = ?, updated_at = updated_at + 1 WHERE id = ?',
+              )
+              .run('Concurrent note', id);
+            db.sqlite
+              .prepare(`INSERT INTO task_acceptance_items
+              (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at)
+              VALUES ('another-item', ?, ?, 'Concurrent criterion', 1, 10, 'user-1', 1, 1)`)
+              .run(projectId, id);
+            return results;
+          });
+
+        const request: RequestInit = {
+          method,
+          headers,
+          body: JSON.stringify({
+            projectId,
+            taskId: id,
+            taskUpdatedAt: base.updatedAt,
+            ...body,
+          }),
+        };
+        const response = await write(
+          new Request(`${origin}/api/task-checklist`, request),
+        );
+        expect(race).toHaveBeenCalledOnce();
+        expect(response.status).toBe(method === 'POST' ? 201 : 200);
+        const payload = (await response.json()) as {
+          taskUpdatedAt: number;
+          acceptanceCriteria: TaskRecord['acceptanceCriteria'];
+        };
+        const actual = await load();
+        expect(payload.taskUpdatedAt).toBe(committedRevision);
+        expect(payload.acceptanceCriteria.map((item) => item.body)).toEqual(
+          method === 'POST'
+            ? ['Human review', 'Extra check']
+            : pendingReview
+              ? ['Human review']
+              : [],
+        );
+        expect(actual.updatedAt).toBeGreaterThan(payload.taskUpdatedAt);
+        expect(
+          actual.acceptanceCriteria.some((item) => item.id === 'another-item'),
+        ).toBe(true);
+
+        if (pendingReview) {
+          expect(payload.acceptanceCriteria[0].completed).toBe(true);
+          const decide = (updatedAt: number) =>
+            human('reviewer', {
+              action: 'approve',
+              submissionId: opened.submission?.id,
+              updatedAt,
+            });
+          expect((await decide(payload.taskUpdatedAt)).status).toBe(409);
+          const current = { ...base, updatedAt: payload.taskUpdatedAt };
+          expect(
+            syncOpenCard({
+              base,
+              current,
+              remote: draftOf(actual),
+              revision: payload.taskUpdatedAt,
+            }),
+          ).toEqual({ kind: 'rebased', updated: ['note'] });
+          expect((await decide(actual.updatedAt)).status).toBe(200);
+        }
+      },
+    );
+
+    it('returns the saved task version and rejects overwriting a write made before the response', async () => {
+      const initial = draftOf(await load());
+      const originalBatch = db.batch.bind(db);
+      let committedRevision: number | undefined;
+      vi.spyOn(db, 'batch').mockImplementationOnce(async (statements) => {
+        const results = await originalBatch(statements);
+        committedRevision = task().updated_at;
+        db.sqlite
+          .prepare(
+            'UPDATE tasks SET note = ?, updated_at = updated_at + 1 WHERE id = ?',
+          )
+          .run('Concurrent note', id);
+        db.sqlite
+          .prepare('UPDATE task_assignees SET user_id = ? WHERE task_id = ?')
+          .run('reviewer', id);
+        return results;
+      });
+
+      const draft = { ...initial, title: 'My title', note: 'My note' };
+      const response = await save(draft);
+      expect(response.status).toBe(200);
+      const payload = (await response.json()) as { task: TaskRecord };
+      expect(payload.task).toMatchObject({
+        title: 'My title',
+        note: 'My note',
+        updatedAt: committedRevision,
+        owners: [{ id: initial.ownerIds[0] }],
+      });
+      expect(
+        (
+          await save(
+            { ...draft, title: 'Another title' },
+            payload.task.updatedAt,
+          )
+        ).status,
+      ).toBe(409);
+      expect(await load()).toMatchObject({
+        title: 'My title',
+        note: 'Concurrent note',
+        owners: [{ id: 'reviewer' }],
+      });
+    });
+  });
+
+  it('marks only shipped cards that need a new submission after reopening', async () => {
+    const drag = (status: string) =>
+      human('user-1', {
+        movedTaskId: id,
+        items: [{ id, status, position: 0, updatedAt: task().updated_at }],
+      });
+    expect((await drag('shipped')).status).toBe(200);
+    expect(
+      (await getTask(projectId, id))?.reopenRequiresSubmission,
+    ).toBeUndefined();
+    expect((await drag('building')).status).toBe(200);
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    const approved = await approve();
+    expect(await approved.json()).toMatchObject({
+      task: { status: 'shipped', reopenRequiresSubmission: true },
+    });
+    expect((await drag('building')).status).toBe(200);
+    expect(
+      (await getTask(projectId, id))?.reopenRequiresSubmission,
+    ).toBeUndefined();
   });
 
   it('protects human criterion contracts before submission', async () => {

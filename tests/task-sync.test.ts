@@ -2,11 +2,13 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import {
+  mergeLiveFields,
   mergePolledTasks,
-  mergeReviewPoll,
+  rebaseDraft,
   reconcileReviewedDraft,
-  reviewActionRevision,
+  resolveConflict,
   shouldCloseTaskEditor,
+  syncOpenCard,
 } from '@/lib/task-sync';
 
 describe('task editor synchronization', () => {
@@ -27,33 +29,105 @@ describe('task editor synchronization', () => {
     expect(mergePolledTasks(current, incoming, null)).toEqual(incoming);
   });
 
-  it('uses a newer observed submission revision without replacing editable card fields', () => {
+  it('refreshes live fields only for the same revision', () => {
     const local = {
-      id: 'card',
-      title: 'Local title',
+      title: 'Shown title',
       updatedAt: 35,
-      turn: null,
-      agentState: null,
-      agentPresence: null,
-      submission: null as { id: string } | null,
-      acceptanceCriteria: [{ completed: false }],
+      submission: { id: 'submission-1' } as { id: string } | undefined,
+      reopenRequiresSubmission: undefined as boolean | undefined,
     };
     const remote = {
-      ...local,
       title: 'Server title',
-      updatedAt: 43,
-      submission: { id: 'latest-submission' },
-      acceptanceCriteria: [{ completed: true }],
+      updatedAt: 35,
+      submission: undefined,
+      reopenRequiresSubmission: true,
     };
-    const observed = mergeReviewPoll(local, remote);
-    expect(observed).toMatchObject({
-      title: 'Local title',
-      updatedAt: 43,
-      submission: remote.submission,
-      acceptanceCriteria: [{ completed: true }],
+    expect(mergeLiveFields(local, remote)).toMatchObject({
+      title: 'Shown title',
+      updatedAt: 35,
+      submission: undefined,
+      reopenRequiresSubmission: true,
     });
-    expect(reviewActionRevision(observed.updatedAt, 35)).toBe(43);
-    expect(reviewActionRevision(observed.updatedAt, 44)).toBe(44);
+    expect(mergeLiveFields(local, { ...remote, updatedAt: 43 })).toBe(local);
+    expect(mergeLiveFields(local, { ...remote, updatedAt: 34 })).toBe(local);
+  });
+
+  const base = {
+    id: 'task-1',
+    title: 'Title',
+    note: 'Note',
+    tag: '产品',
+    ownerIds: ['alice'],
+    due: '',
+    status: 'building',
+    updatedAt: 35,
+  };
+
+  it('moves untouched fields and the revision together while keeping local edits', () => {
+    const current = { ...base, title: 'My title ' };
+    const remote = {
+      ...base,
+      note: 'Agent note',
+      ownerIds: ['alice', 'bob'],
+      updatedAt: 43,
+    };
+    expect(rebaseDraft(base, current, remote)).toEqual({
+      draft: { ...remote, title: 'My title ' },
+      conflicts: [],
+      updated: ['note', 'ownerIds'],
+    });
+    expect(syncOpenCard({ base, current, remote, revision: 35 })).toEqual({
+      kind: 'rebased',
+      updated: ['note', 'ownerIds'],
+    });
+    for (const revision of [43, 44])
+      expect(syncOpenCard({ base, current, remote, revision })).toEqual({
+        kind: 'unchanged',
+      });
+  });
+
+  it('keeps the old revision when both sides edit the same field', () => {
+    const current = { ...base, note: 'My note' };
+    const remote = { ...base, note: 'Agent note', updatedAt: 43 };
+    expect(syncOpenCard({ base, current, remote, revision: 35 })).toEqual({
+      kind: 'conflict',
+      conflicts: ['note'],
+    });
+    expect(
+      syncOpenCard({
+        base,
+        current: { ...base, note: 'Agent note' },
+        remote,
+        revision: 35,
+      }),
+    ).toEqual({ kind: 'rebased', updated: [] });
+  });
+
+  it('resolves only conflicts the person was shown', () => {
+    const remote = {
+      ...base,
+      title: 'Agent title',
+      note: 'Agent note',
+      updatedAt: 43,
+    };
+    const current = { ...base, note: 'My note', due: '2026-12-01' };
+    const input = { base, current, remote, shown: ['note' as const] };
+    expect(resolveConflict({ ...input, keep: 'mine' })).toEqual({
+      draft: { ...remote, note: 'My note', due: '2026-12-01' },
+      updated: ['title'],
+    });
+    expect(resolveConflict({ ...input, keep: 'remote' })).toEqual({
+      draft: { ...remote, due: '2026-12-01' },
+      updated: ['title'],
+    });
+    for (const keep of ['mine', 'remote'] as const)
+      expect(
+        resolveConflict({
+          ...input,
+          current: { ...current, title: 'My later title' },
+          keep,
+        }),
+      ).toBeNull();
   });
 
   it('keeps edits made during review while adopting the returned status and revision', () => {
