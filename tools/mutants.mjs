@@ -4,6 +4,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Handoff notes have a bounded size',
+    file: 'lib/task-turn.ts',
+    from: 'const MAX_TURN_NOTE_LENGTH = 2000;',
+    to: 'const MAX_TURN_NOTE_LENGTH = 2500;',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'rejects overlong notes',
+  },
+  {
     name: 'split source snapshot guard',
     file: 'lib/task-split-allocation.ts',
     from: '(${splitSnapshotSql}) = ?',

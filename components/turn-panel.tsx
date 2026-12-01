@@ -19,6 +19,7 @@ import { groupTurnQueue, waitingLabel } from '@/miniprogram/utils/turn-queue';
 
 export { waitingLabel };
 import {
+  MAX_TURN_NOTE_LENGTH,
   TURN_REASON_LABELS,
   TURN_REASONS,
   type TurnReason,
@@ -375,7 +376,7 @@ export function TurnEditor({
         aria-label="交接说明"
         value={note}
         onChange={(event) => setNote(event.target.value)}
-        maxLength={500}
+        maxLength={MAX_TURN_NOTE_LENGTH}
         placeholder="要对方看什么、做什么（可选）"
         className="min-h-14 resize-none rounded-xl border-ink/15 bg-card px-3 py-2 text-xs focus-visible:ring-0"
       />
