@@ -23,6 +23,7 @@ export type NotificationChannelRecord = {
   signed: boolean;
   enabled: boolean;
   updatedAt: number;
+  unreadable?: boolean;
 };
 
 type ChannelRow = {
@@ -91,7 +92,110 @@ export function maskWebhookUrl(value: string) {
   }
 }
 
-function mapChannel(row: ChannelRow): NotificationChannelRecord {
+const SEALED = /^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const sealContext = (channelId: string) => `notification-channel:${channelId}`;
+
+/**
+ * Bot webhook URLs embed their bot key, and Feishu signing secrets are
+ * credentials, so both are sealed with the same AES-GCM key as the hosted
+ * WeChat credentials (WEIXIN_CREDENTIAL_KEY), bound to the channel id and
+ * field. Without that key (self-hosting), values stay in plaintext.
+ */
+async function sealChannelField(
+  channelId: string,
+  field: 'webhook_url' | 'secret',
+  value: string,
+) {
+  const { sealCredential, weixinCredentialsConfigured } =
+    await import('@/lib/weixin-crypto');
+  return weixinCredentialsConfigured()
+    ? sealCredential(sealContext(channelId), field, value)
+    : value;
+}
+
+async function openChannelField(
+  channelId: string,
+  field: 'webhook_url' | 'secret',
+  value: string | null,
+) {
+  if (value === null || !SEALED.test(value)) return value;
+  const { openCredential } = await import('@/lib/weixin-crypto');
+  return openCredential(sealContext(channelId), field, value);
+}
+
+/**
+ * Decrypts stored channels. Rows still in plaintext (created before
+ * encryption) are re-sealed in place when the key is configured; a row that
+ * cannot be decrypted (wrong or missing key) is skipped, never sent.
+ */
+async function openChannels(rows: ChannelRow[]): Promise<ChannelRow[]> {
+  return (await openChannelsWithFailures(rows)).filter(
+    (row): row is ChannelRow => !('unreadable' in row),
+  );
+}
+
+async function openChannelsWithFailures(
+  rows: ChannelRow[],
+): Promise<(ChannelRow | (ChannelRow & { unreadable: true }))[]> {
+  return Promise.all(
+    rows.map(async (row) => {
+      try {
+        const channel = {
+          ...row,
+          webhook_url: (await openChannelField(
+            row.id,
+            'webhook_url',
+            row.webhook_url,
+          ))!,
+          secret: await openChannelField(row.id, 'secret', row.secret),
+        };
+        if (!recoverySnapshot() && !SEALED.test(row.webhook_url))
+          await resealChannel(row, channel).catch((error: unknown) =>
+            console.error('Kanby channel re-encryption failed', error),
+          );
+        return channel;
+      } catch {
+        console.error(`Kanby channel ${row.id} could not be decrypted`);
+        return { ...row, unreadable: true as const };
+      }
+    }),
+  );
+}
+
+async function resealChannel(stored: ChannelRow, plain: ChannelRow) {
+  const webhookUrl = await sealChannelField(
+    plain.id,
+    'webhook_url',
+    plain.webhook_url,
+  );
+  if (webhookUrl === plain.webhook_url) return;
+  const secret =
+    plain.secret === null
+      ? null
+      : await sealChannelField(plain.id, 'secret', plain.secret);
+  await database()
+    .prepare(
+      'UPDATE notification_channels SET webhook_url = ?, secret = ? WHERE id = ? AND webhook_url = ? AND secret IS ?',
+    )
+    .bind(webhookUrl, secret, stored.id, stored.webhook_url, stored.secret)
+    .run();
+}
+
+function mapChannel(
+  row: ChannelRow & { unreadable?: true },
+): NotificationChannelRecord {
+  if (row.unreadable)
+    return {
+      id: row.id,
+      scope: row.user_id ? 'member' : 'project',
+      userId: row.user_id,
+      kind: row.kind,
+      target: '无法读取，请删除后重新添加',
+      signed: false,
+      enabled: false,
+      updatedAt: Number(row.updated_at),
+      unreadable: true,
+    };
   return {
     id: row.id,
     scope: row.user_id ? 'member' : 'project',
@@ -118,7 +222,7 @@ export async function listNotificationChannels(
     )
     .bind(projectId, viewerUserId)
     .all<ChannelRow>();
-  return result.results.map(mapChannel);
+  return (await openChannelsWithFailures(result.results)).map(mapChannel);
 }
 
 const MAX_CHANNELS_PER_SCOPE = 3;
@@ -145,8 +249,10 @@ export async function createNotificationChannel(input: {
       input.projectId,
       input.userId,
       input.kind,
-      input.webhookUrl,
-      input.secret,
+      await sealChannelField(id, 'webhook_url', input.webhookUrl),
+      input.secret === null
+        ? null
+        : await sealChannelField(id, 'secret', input.secret),
       input.createdBy,
       now,
       now,
@@ -486,6 +592,7 @@ export async function throttleRecipients(
         ? NOTIFICATION_CHANNEL_HOURLY_CAP
         : NOTIFICATION_HOURLY_CAP;
     const capped =
+      event.senderKey !== null &&
       rows.filter(
         (row) =>
           isTurnKind(row.event_kind) === turn &&
@@ -546,14 +653,10 @@ export async function sendTaskNotification(
          AND (user_id IS NULL OR user_id IN (SELECT value FROM json_each(?)))`,
     )
     .bind(event.projectId, JSON.stringify(recipientIds))
-    .all<ChannelRow>();
+    .all<ChannelRow>()
+    .then((result) => openChannels(result.results));
   const decisions = await throttleRecipients(
-    [
-      ...new Set([
-        ...recipientIds.map(userKey),
-        ...channels.results.map(channelKey),
-      ]),
-    ],
+    [...new Set([...recipientIds.map(userKey), ...channels.map(channelKey)])],
     { ...event, senderKey: event.actorId ?? null },
   );
   const suppressed = new Set<string>();
@@ -659,7 +762,7 @@ export async function sendTaskNotification(
     }),
   );
   const results = await Promise.all(
-    channels.results
+    channels
       .filter(
         (channel) =>
           !channel.user_id ||
@@ -724,10 +827,11 @@ export async function sendMemberNotice(
     .prepare(`SELECT id, project_id, user_id, kind, webhook_url, secret, enabled, updated_at
        FROM notification_channels WHERE user_id = ? AND enabled = 1 ORDER BY created_at`)
     .bind(userId)
-    .all<ChannelRow>();
+    .all<ChannelRow>()
+    .then((result) => openChannels(result.results));
   const seen = new Set<string>();
   await Promise.all(
-    channels.results.map(async (channel) => {
+    channels.map(async (channel) => {
       if (seen.has(channel.webhook_url)) return;
       seen.add(channel.webhook_url);
       await recordDelivery(

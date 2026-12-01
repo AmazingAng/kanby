@@ -6,6 +6,8 @@ Set `KANBY_TOKEN` for agents and CI. CLI 0.4.1+ defaults to `https://kanby.dev`.
 
 If an older CLI or saved official-service configuration still selects `https://kanby.0xaa.workers.dev`, set `KANBY_URL=https://kanby.dev` for the session. To persist the new URL, run `KANBY_URL=https://kanby.dev kanby auth login` with `KANBY_TOKEN` already set; credentials and the URL are saved only after successful authentication. Existing valid project Agent Tokens remain usable after the domain migration.
 
+To save credentials locally, use `kanby auth login` with its hidden prompt or pass the token on stdin with `--token-stdin`. Saved credentials are scoped to the URL origin.
+
 If `kanby` is not installed and a Kanby checkout is available, run `node packages/cli/bin/kanby.js <command>` from its root, or install it with `npm install --global ./packages/cli`. Do not confuse a missing executable or missing credentials with a server outage. `auth status --json` and `task list --json` provide read-only connectivity checks; a 401 response does not confirm successful authentication.
 
 ## Commands
@@ -185,7 +187,10 @@ CLI 0.8.0 adds `kanby task split <ref> --plan plan.json --json`. Title-only spli
       "acceptanceIds": ["existing-check-id"],
       "reviewerId": "project-member-id",
       "pullRequests": [
-        {"url": "https://github.com/example/service/pull/42", "deliveryRole": "required"}
+        {
+          "url": "https://github.com/example/service/pull/42",
+          "deliveryRole": "required"
+        }
       ],
       "evidence": ["Existing parent delivery evidence"]
     }

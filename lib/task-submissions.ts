@@ -208,6 +208,7 @@ function reviewNotification(
   kind: TaskNotification['kind'],
   reasonLabel: string | null,
   note: string | null,
+  actorId?: string,
 ): TaskNotification {
   return {
     projectId,
@@ -220,6 +221,7 @@ function reviewNotification(
     taskTitle: task.title,
     kind,
     actorName,
+    actorId,
     recipients: [recipient],
     reasonLabel,
     note,
@@ -588,6 +590,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
         'turn.changed',
         '待验收',
         input.note,
+        submitter.userId,
       ),
     ),
   ]);
@@ -896,6 +899,7 @@ export function finalizeTaskReview(
               'turn.rejected',
               null,
               returned.reason,
+              actor.actorId,
             ),
           ),
         ]
