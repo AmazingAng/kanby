@@ -1087,9 +1087,17 @@ const mutations = [
   {
     name: 'closed Issue completion trigger',
     file: 'lib/github-webhook.ts',
-    from: "kind === 'issue' && action === 'closed'",
-    to: "kind === 'issue' && action === 'opened'",
+    from: "kind === 'issue' &&\n                action === 'closed'",
+    to: "kind === 'issue' &&\n                action === 'opened'",
     test: 'tests/github-automation.test.ts',
+  },
+  {
+    name: 'unplanned Issue closure skips acceptance',
+    file: 'lib/github-webhook.ts',
+    from: "!['not_planned', 'duplicate'].includes",
+    to: "['not_planned', 'duplicate'].includes",
+    test: 'tests/github-automation.test.ts',
+    testName: 'records an issue closed as',
   },
   {
     name: 'same-repository PR auto-link boundary',
