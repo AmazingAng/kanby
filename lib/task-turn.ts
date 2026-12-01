@@ -12,6 +12,7 @@ export const TURN_REASON_LABELS: Record<TurnReason, string> = {
   awaiting_review: '待复核',
 };
 
+export const MAX_TURN_NOTE_LENGTH = 2000;
 export const MAX_COMMENT_LENGTH = 2000;
 
 export type TurnTarget = {

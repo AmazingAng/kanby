@@ -50,6 +50,7 @@ import {
   isTurnReason,
   markTaskRead,
   MAX_COMMENT_LENGTH,
+  MAX_TURN_NOTE_LENGTH,
   parseEventPosition,
   parseTargetSpec,
   resolveTarget,
@@ -557,11 +558,12 @@ export async function PATCH(request: Request) {
       );
       if (
         !evidence ||
-        (body.note !== undefined && typeof body.note !== 'string')
+        (body.note !== undefined && typeof body.note !== 'string') ||
+        note.length > MAX_TURN_NOTE_LENGTH
       )
         return reject(
           'invalid_submission',
-          'Provide up to 12 delivery evidence entries of 500 characters, and a note as text',
+          'Provide up to 12 delivery evidence entries of 500 characters and a valid handoff note',
           400,
         );
       const result = await runTaskCommand(
@@ -600,11 +602,12 @@ export async function PATCH(request: Request) {
       const note = typeof body.note === 'string' ? body.note.trim() : '';
       if (
         (target && !isTurnReason(reason)) ||
-        (body.note !== undefined && typeof body.note !== 'string')
+        (body.note !== undefined && typeof body.note !== 'string') ||
+        note.length > MAX_TURN_NOTE_LENGTH
       )
         return reject(
           'invalid_handoff',
-          'reason must be developing, awaiting_acceptance, awaiting_decision, blocked, or awaiting_review; note must be text',
+          `reason must be developing, awaiting_acceptance, awaiting_decision, blocked, or awaiting_review; note at most ${MAX_TURN_NOTE_LENGTH} characters`,
           400,
         );
       const result = await runTaskCommand(

@@ -50,7 +50,7 @@ Link each PR separately. PRs default to required. Manual submission and approval
 
 Task tags are exactly `产品`, `设计`, `代码`, or `增长`. The archive command returns a confirmation link for a signed-in project member. Select `cancelled` or `duplicate` for unfinished work. Accepted cards default to `accepted`. The archive view shows the reason and offers restore.
 
-Checklist item numbers are one-based and match the current display order; item IDs and unambiguous ID prefixes are also accepted. Re-list after concurrent changes. When the installed CLI supports checklist commands, put acceptance conditions in the structured checklist and check them only with supporting evidence. Older CLIs may lack those commands; use `task get` and `progress` to record evidence and remaining work without implying the checklist was checked.
+Checklist item numbers are one-based and match the current display order. Item IDs and unambiguous ID prefixes are also accepted. Re-list after concurrent changes. Before `task submit`, use the card description for the scope and review version, `task checklist add` for verification steps and expected outcomes, and `task link` for the delivery PRs. Check items only with supporting evidence. With an older CLI that lacks checklist commands, put the checks directly in the description with `task update --note`.
 
 For automatic Pull Request association, put `Kanby-Task: <ref>` on its own line in the PR body or name the branch `kanby/<ref>-description`. Project owners can disable this rule in Kanby Settings; `task link` remains the explicit fallback.
 
@@ -70,28 +70,41 @@ Use the returned `ref`, and confirm `due` is `2026-09-30`. Omit `--due` when the
 kanby task update <ref> --due "" --json
 ```
 
-## Verify, check, then hand off for acceptance
+## Prepare and submit a review card
 
-Descriptions and checklist items are separate data. When defining acceptance conditions:
+1. **Check the scope.** Read `kanby task context <ref> --json`. Compare the requested delivery with the full checklist. Approval requires every item on the card, including legacy items without a verifier. When a batch needs its own approval and later work remains on the parent, find an existing child or create one with `task split`, then submit the child.
+2. **Make the card usable on its own.** Put the scope, environment and deployed commit or artifact on the card description as applicable. Write each check and its expected result in the structured checklist. Link each relevant delivery PR on that card. Use `required` for PRs that are part of the deliverable and `reference` for supporting context. If the latest handoff corrects a check, update the card to reflect the correction. Use comments for discussion.
+3. **Assign the checks.** Complete `agent` items with observed evidence before submitting. `ci` items need a passing result from the configured workflow for the delivery head. Leave `human` items open for the reviewer and state how to perform them. Keep the delivery in development and record the blocker while an Agent or CI check is incomplete.
+4. **Submit and read it back.** Name the intended reviewer, use the handoff note for the immediate action, and attach or link the verification evidence. Read `task context` again to confirm the pending submission, designated reviewer, checklist and PRs. If GitHub has already submitted a valid delivery, inspect that submission before sending another request.
 
-```bash
-kanby task checklist add <ref> "The new deadline survives a task reload" --json
-kanby task checklist add <ref> "Invalid dates do not create a card" --json
-```
-
-When checklist commands are available, read the current checklist and perform the checks it requires. After the corresponding evidence exists:
+Example for a card with one API check and one human preview check. Set the shell variables from the actual card, selected repository and reviewer. Set `reviewer` to the GitHub login without `@` and get the Agent item ID from the checklist.
 
 ```bash
-kanby task checklist <ref> --json
-kanby task progress <ref> "Verified deadline persistence and rejection of invalid dates with passing integration tests" --json
-kanby task checklist check <ref> <first-verified-item-id> --json
-kanby task checklist check <ref> <second-verified-item-id> --json
-kanby task checklist <ref> --json
-# The Agent submits the verified delivery. The reviewer accepts it in Kanby.
-kanby task submit <ref> --evidence "Deadline creation verified; all acceptance criteria passed" --json
+kanby task checklist add "$ref" "API: an invalid deadline returns 400 and creates no card" --verifier agent --json
+kanby task checklist add "$ref" "Preview: set a deadline, reload the card and confirm the date is unchanged" --verifier human --json
+kanby task checklist "$ref" --json
+kanby task checklist check "$ref" "$agent_item_id" --evidence "$test_result" --json
+kanby task link "$ref" "$delivery_pr_url" --role required --json
+kanby task submit "$ref" --to "@$reviewer" --note "Set a deadline on preview and confirm it survives a reload." --evidence "$test_result" --json
+kanby task context "$ref" --json
 ```
 
-Replace item placeholders with IDs from the current list. `check <ref> 1` also selects the first current item; prefer IDs when concurrent edits are possible. Re-list and resolve again after a conflict. If any item remains unverified, report the blocker and leave the task open. Submit the verified delivery for human acceptance. The card stays in `building` until it is approved.
+### Diagnose disabled approval
+
+Use a read-only check to see the currently submitted version, designated reviewer and unfinished checks.
+
+```bash
+kanby task context "$ref" --json | jq '{
+  submission: (.task.submission | {state, acceptorId}),
+  currentTurn: .task.turn.user,
+  unfinished: [.task.acceptanceCriteria[]? | select(.completed == false) | {body, verifier}]
+}'
+```
+
+- If any items are unfinished, name them and identify their verifiers. If the checklist includes later batches, explain that approval applies to the whole card.
+- If the delivery is stale, review the changed evidence or PR version with the submitter before requesting acceptance again.
+- When a pending review needs a scope correction, put factual clarifications in the description. Coordinate a return with the reviewer if the checklist or reviewer needs to change. Keep existing check results tied to the work they verified.
+- If the submission is current and all items are complete, ask the reviewer to check the open editor for a changed-content acknowledgement or a draft conflict. The acknowledgement reads `已查看` in the Chinese Web UI.
 
 ## Task attachments
 
@@ -133,7 +146,7 @@ kanby task handoff <ref> --to @bob/agent --reason awaiting_review --note "复核
 `submit` accepts `--to owner` for the card owner or `--to @login` for a
 different human reviewer. Use `--evidence` for a delivery link or verification
 description. Supply it more than once to record separate items. Attachments and
-linked, merged PRs can also provide evidence. The human reviewer can approve or
+linked required PRs with known heads can also provide evidence. The human reviewer can approve or
 return the delivery with a reason. The old `handoff --reason awaiting_acceptance`
 uses the same evidence rules. `complete` is retired.
 

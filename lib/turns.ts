@@ -3,6 +3,7 @@ import { database, ensureSchema } from '@/lib/db';
 import {
   agentLabel,
   mapTurn,
+  MAX_TURN_NOTE_LENGTH,
   TURN_REASON_LABELS,
   TURN_ROW_COLUMNS,
   TURN_ROW_JOINS,
@@ -287,7 +288,9 @@ export async function setTaskTurn(input: {
   const now = Date.now();
   const target = input.target;
   const reason = target ? (input.reason ?? 'developing') : null;
-  const note = target ? input.note?.trim() || null : null;
+  const note = target
+    ? input.note?.trim().slice(0, MAX_TURN_NOTE_LENGTH) || null
+    : null;
   let targetLabelText: string | null = null;
   if (target) {
     const member = await db

@@ -9,7 +9,11 @@ import {
   maxDeliveryEvidence,
   maxDeliveryEvidenceLength,
 } from '@/packages/cli/bin/task-protocol.js';
-import { MAX_COMMENT_LENGTH, TURN_REASONS } from '@/lib/task-turn';
+import {
+  MAX_COMMENT_LENGTH,
+  MAX_TURN_NOTE_LENGTH,
+  TURN_REASONS,
+} from '@/lib/task-turn';
 
 const identifier = z.string().min(1);
 const revision = z.number().int().positive();
@@ -109,7 +113,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('submit'),
     ...task,
     acceptorId: identifier,
-    note: z.string().nullable(),
+    note: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
     evidence: z.array(evidence).max(maxDeliveryEvidence),
     release: z.boolean(),
   }),
@@ -124,7 +128,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     ...task,
     target: target.nullable(),
     reason: z.enum(TURN_REASONS).nullable(),
-    note: z.string().nullable(),
+    note: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
   }),
   z.object({
     type: z.literal('checklist.add'),
