@@ -50,7 +50,7 @@ Link each PR separately. PRs default to required. Manual submission and approval
 
 Task tags are exactly `产品`, `设计`, `代码`, or `增长`. The archive command returns a confirmation link for a signed-in project member. Select `cancelled` or `duplicate` for unfinished work. Accepted cards default to `accepted`. The archive view shows the reason and offers restore.
 
-Checklist item numbers are one-based and match the current display order; item IDs and unambiguous ID prefixes are also accepted. Re-list after concurrent changes. When the installed CLI supports checklist commands, put acceptance conditions in the structured checklist and check them only with supporting evidence. Older CLIs may lack those commands; use `task get` and `progress` to record evidence and remaining work without implying the checklist was checked.
+Checklist item numbers are one-based and match the current display order. Item IDs and unambiguous ID prefixes are also accepted. Re-list after concurrent changes. Before `task submit`, use the card description for the scope and review version, `task checklist add` for verification steps and expected outcomes, and `task link` for the delivery PRs. Check items only with supporting evidence. With an older CLI that lacks checklist commands, put the checks directly in the description with `task update --note`.
 
 For automatic Pull Request association, put `Kanby-Task: <ref>` on its own line in the PR body or name the branch `kanby/<ref>-description`. Project owners can disable this rule in Kanby Settings; `task link` remains the explicit fallback.
 
