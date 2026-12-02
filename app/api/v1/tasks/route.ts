@@ -21,6 +21,7 @@ import {
 import {
   AcceptanceCriteriaLimitError,
   AcceptanceCriterionRevisionConflictError,
+  getProjectRole,
   getTaskById,
   InvalidTaskAssigneeError,
   listTasks,
@@ -127,6 +128,16 @@ async function authenticated(
       401,
     )
   );
+}
+
+/** First candidate who is still a project member; the owner otherwise. */
+async function defaultAcceptor(
+  projectId: string,
+  candidates: (string | null | undefined)[],
+) {
+  const ids = candidates.filter((id): id is string => Boolean(id));
+  for (const id of ids) if (await getProjectRole(projectId, id)) return id;
+  return ids.at(-1)!;
 }
 
 async function taskByReference(projectId: string, reference: string) {
@@ -620,10 +631,11 @@ export async function PATCH(request: Request) {
               }
             : {
                 kind: 'member',
-                userId:
-                  pendingAcceptor?.acceptorId ??
-                  task.reviewerId ??
+                userId: await defaultAcceptor(auth.projectId, [
+                  pendingAcceptor?.acceptorId,
+                  task.reviewerId,
                   task.owner.id,
+                ]),
                 tokenId: null,
               }
           : action === 'submit' && body.to === 'owner'

@@ -75,6 +75,10 @@ export type TaskSubmission = {
   submittedAt: number;
 };
 
+/** Reviewer if still a project member, otherwise the owner. */
+export const defaultAcceptorSql = (alias: string) =>
+  `COALESCE((SELECT pm.user_id FROM project_members pm WHERE pm.project_id = ${alias}.project_id AND pm.user_id = ${alias}.reviewer_id), ${alias}.owner_id)`;
+
 export const pendingSubmissionSql = `EXISTS (
   SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id AND s.status = 'pending'
 )`;
@@ -481,7 +485,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
   const submissionId = crypto.randomUUID();
   const now = Math.max(Date.now(), Number(task.updated_at) + 1);
   const githubGuard = github
-    ? `AND COALESCE(tasks.reviewer_id, tasks.owner_id) = ?
+    ? `AND ${defaultAcceptorSql('tasks')} = ?
     AND (turn_reason IS NULL OR turn_reason <> 'awaiting_acceptance')
     AND COALESCE(turn_since, 0) <= ?
     AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.project_id = tasks.project_id AND e.dedupe_key = ?)

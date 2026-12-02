@@ -68,25 +68,17 @@ export async function prepareSplitAllocation(
   const sourceCriteria = new Map(criteria.results.map((c) => [c.id, c]));
   const member = members.results.find((m) => m.user_id === userId);
   if (!member) throw new TaskSubmissionError(403, 'forbidden', 'Forbidden');
-  const movesRequirements = children.some((c) => c.acceptanceIds.length);
-  // Splitting stales the pending delivery and adds children only a human can
-  // ship, so an agent must not restructure a card that awaits acceptance.
-  if (pending && actor?.source === 'agent')
-    throw new TaskSubmissionError(
-      403,
-      'requires_designated_acceptor',
-      '卡片正在等待验收，请由验收人或项目负责人拆分',
-    );
+  // Any split adds children the parent must wait for, which invalidates a
+  // pending submission, so only its acceptor or a project owner may split.
   if (
     pending &&
-    movesRequirements &&
     (actor?.source === 'agent' ||
       (member.role !== 'owner' && pending.acceptor_user_id !== userId))
   )
     throw new TaskSubmissionError(
       403,
       'requires_designated_acceptor',
-      '待验收清单只能由指定验收人或项目负责人拆分',
+      '待验收的卡片只能由指定验收人或项目负责人拆分',
     );
   for (const child of children) {
     if (
@@ -109,14 +101,14 @@ export async function prepareSplitAllocation(
     AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)
     AND NOT EXISTS (SELECT 1 FROM json_each(?) chosen WHERE NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = tasks.project_id AND pm.user_id = chosen.value))
     ${actor?.source === 'agent' ? 'AND NOT EXISTS (SELECT 1 FROM task_agent_claims WHERE task_id = tasks.id AND lease_expires_at > ? AND token_id <> ?)' : ''}
-    ${pending && movesRequirements ? `AND EXISTS (SELECT 1 FROM project_members pm JOIN task_submissions s ON s.project_id = pm.project_id WHERE s.task_id = tasks.id AND pm.user_id = ? AND (pm.role = 'owner' OR pm.user_id = s.acceptor_user_id))` : ''}`;
+    ${pending ? `AND EXISTS (SELECT 1 FROM project_members pm JOIN task_submissions s ON s.project_id = pm.project_id WHERE s.task_id = tasks.id AND pm.user_id = ? AND (pm.role = 'owner' OR pm.user_id = s.acceptor_user_id))` : ''}`;
   const values: (string | number)[] = [
     snapshot.snapshot,
     userId,
     JSON.stringify(children.map((c) => c.reviewerId)),
   ];
   if (actor?.source === 'agent') values.push(Date.now(), actor.actorId);
-  if (pending && movesRequirements) values.push(userId);
+  if (pending) values.push(userId);
   return {
     guard,
     values,
