@@ -95,33 +95,65 @@ export function parseGitHubAutomationSettings(
   };
 }
 
-export function extractKanbyTaskReference(input: {
+const kanbyKey = /(?:^|[^A-Z0-9])KANBY-(\d{1,9})(?![A-Z0-9])/i;
+const closingKey =
+  /(?:^|[^A-Z0-9])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+KANBY-(\d{1,9})(?![A-Z0-9])/i;
+
+/**
+ * Resolve the card a pull request or push delivers, explicit references
+ * first: a `Kanby-Task:` trailer, then the branch name, then a closing
+ * keyword (`Fixes KANBY-12`). A bare mention elsewhere (`Revert KANBY-12`)
+ * still links the card, but only as a reference that never gates delivery.
+ */
+export function extractKanbyTaskLink(input: {
   body?: string | null;
   branch?: string | null;
   title?: string | null;
   commits?: Array<string | null | undefined>;
-}) {
-  const sources = [
-    input.branch,
-    input.title,
-    input.body,
-    ...(input.commits ?? []),
-  ].filter((value): value is string => typeof value === 'string');
-  for (const source of sources) {
-    const key = source.match(/(?:^|[^A-Z0-9])KANBY-(\d{1,9})(?![A-Z0-9])/i);
-    if (key) return `kanby-${Number(key[1])}`;
+}): { reference: string; delivers: boolean } | null {
+  const messages = [input.body, ...(input.commits ?? [])].filter(
+    (value): value is string => typeof value === 'string',
+  );
+  for (const message of messages) {
+    const trailer = message.match(
+      /(?:^|\n)\s*Kanby-Task:[ \t]*(?:KANBY-(\d{1,9})|([0-9a-f][0-9a-f-]{7,79}))[ \t]*\r?(?:\n|$)/i,
+    );
+    if (trailer)
+      return {
+        reference: trailer[1]
+          ? `kanby-${Number(trailer[1])}`
+          : trailer[2]!.toLowerCase(),
+        delivers: true,
+      };
   }
-  const trailer = [input.body, ...(input.commits ?? [])]
-    .map((message) =>
-      message?.match(
-        /(?:^|\n)\s*Kanby-Task:\s*([0-9a-f][0-9a-f-]{7,79})\s*(?:\n|$)/i,
-      ),
-    )
-    .find(Boolean);
-  const branch = input.branch?.match(
+  const branch = input.branch ?? '';
+  const branchId = branch.match(
     /^kanby\/([0-9a-f][0-9a-f-]{7,79})(?:[-_/].*)?$/i,
   );
-  return (trailer?.[1] ?? branch?.[1] ?? null)?.toLowerCase() ?? null;
+  if (branchId)
+    return { reference: branchId[1]!.toLowerCase(), delivers: true };
+  const branchKey = branch.match(kanbyKey);
+  if (branchKey)
+    return { reference: `kanby-${Number(branchKey[1])}`, delivers: true };
+  const sources = [input.title, ...messages].filter(
+    (value): value is string => typeof value === 'string',
+  );
+  for (const source of sources) {
+    const closing = source.match(closingKey);
+    if (closing)
+      return { reference: `kanby-${Number(closing[1])}`, delivers: true };
+  }
+  for (const source of sources) {
+    const key = source.match(kanbyKey);
+    if (key) return { reference: `kanby-${Number(key[1])}`, delivers: false };
+  }
+  return null;
+}
+
+export function extractKanbyTaskReference(
+  input: Parameters<typeof extractKanbyTaskLink>[0],
+) {
+  return extractKanbyTaskLink(input)?.reference ?? null;
 }
 
 export async function getProjectGitHubAutomation(
@@ -403,15 +435,17 @@ export async function autoLinkPullRequest(input: {
   deliveryId: string;
   actorLogin: string;
   actorAvatarUrl: string | null;
+  updatedAt?: number;
 }) {
   await ensureSchema();
   const qualified = input.body.match(
     /^Kanby-Task:[ \t]*([a-z0-9-]{1,80})\/KANBY-(\d{1,9})[ \t]*\r?$/im,
   );
-  const reference = qualified
-    ? `kanby-${Number(qualified[2])}`
-    : extractKanbyTaskReference(input);
-  if (!reference) return 0;
+  const found = qualified
+    ? { reference: `kanby-${Number(qualified[2])}`, delivers: true }
+    : extractKanbyTaskLink(input);
+  if (!found) return 0;
+  const { reference } = found;
   const numericReference = reference.match(/^kanby-(\d+)$/)?.[1] ?? null;
   const db = database();
   const candidates = await db
@@ -456,15 +490,17 @@ export async function autoLinkPullRequest(input: {
       .prepare(
         `INSERT INTO github_task_links
            (task_id, project_id, repository_id, kind, item_number, branch, url,
-            title, state, ci_status, updated_at)
-           VALUES (?, ?, ?, 'pull_request', ?, ?, ?, ?, ?, NULL, ?)
+            title, state, ci_status, updated_at, delivery_role)
+           VALUES (?, ?, ?, 'pull_request', ?, ?, ?, ?, ?, NULL, ?, ?)
            ON CONFLICT(task_id, repository_id, kind, item_number) DO UPDATE SET
              branch = excluded.branch,
              url = excluded.url,
              title = excluded.title,
              state = excluded.state,
              updated_at = excluded.updated_at
-           WHERE github_task_links.state <> 'merged'`,
+           WHERE github_task_links.state <> 'merged'
+             AND (? IS NULL OR github_task_links.head_updated_at IS NULL
+               OR ? >= github_task_links.head_updated_at)`,
       )
       .bind(
         task.id,
@@ -476,6 +512,9 @@ export async function autoLinkPullRequest(input: {
         input.title,
         input.state,
         now,
+        found.delivers ? 'required' : 'reference',
+        input.updatedAt ?? null,
+        input.updatedAt ?? null,
       ),
     db
       .prepare(

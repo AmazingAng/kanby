@@ -1496,3 +1496,120 @@ describe('mini board and scoped detail regressions', () => {
     },
   );
 });
+
+it('mini lists and decides stages independently while preserving the task and enforcing stage permissions', async () => {
+  const { runStageReview } = await import('@/lib/stage-reviews');
+  const token = await paired();
+  const taskId = 'task-00000001';
+  const stageId = '11111111-1111-4111-8111-111111111111';
+  await runStageReview(
+    'project-1',
+    { kind: 'human', userId: 'user-1', actorId: 'user-1', name: 'Alice' },
+    {
+      action: 'create',
+      id: stageId,
+      taskId,
+      title: 'C dev',
+      scope: 'C only at abc',
+      reviewerId: 'user-1',
+      evidence: ['dev proof'],
+    },
+  );
+  const before = db.sqlite
+    .prepare('SELECT * FROM tasks WHERE id=?')
+    .get(taskId);
+  const detail = await tasks.GET(
+    request(
+      `tasks?projectId=project-1&taskId=${taskId}`,
+      'GET',
+      undefined,
+      token,
+    ),
+  );
+  expect(
+    ((await detail.json()) as { reviews: unknown[] }).reviews,
+  ).toHaveLength(1);
+  const send = (review: unknown) =>
+    tasks.POST(
+      request(
+        'tasks',
+        'POST',
+        { action: 'stage_review', projectId: 'project-1', taskId, review },
+        token,
+      ),
+    );
+  expect((await send(null)).status).toBe(400);
+  expect(
+    (
+      await send({
+        action: 'resubmit',
+        id: stageId,
+        revision: 1,
+        evidence: ['proof'],
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await send({
+        action: 'approve',
+        id: stageId,
+        revision: 99,
+        note: 'checked',
+      })
+    ).status,
+  ).toBe(409);
+  expect(
+    (
+      await send({
+        action: 'approve',
+        id: stageId,
+        revision: 1,
+        note: 'C dev verified',
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    db.sqlite.prepare('SELECT * FROM tasks WHERE id=?').get(taskId),
+  ).toEqual(before);
+});
+
+it('rolls back a mini stage decision if its event/outbox transaction fails', async () => {
+  const { runStageReview } = await import('@/lib/stage-reviews');
+  const token = await paired();
+  const id = '11111111-1111-4111-8111-111111111111';
+  const taskId = 'task-00000001';
+  await runStageReview(
+    'project-1',
+    { kind: 'human', userId: 'user-1', actorId: 'user-1', name: 'Alice' },
+    {
+      action: 'create',
+      id,
+      taskId,
+      title: 'C',
+      scope: 'dev abc',
+      reviewerId: 'user-1',
+      evidence: ['proof'],
+    },
+  );
+  db.exec(
+    "CREATE TRIGGER reject_stage_event BEFORE INSERT ON task_events WHEN NEW.kind = 'stage.approve' BEGIN SELECT RAISE(ABORT,'temporary database failure'); END;",
+  );
+  const response = await tasks.POST(
+    request(
+      'tasks',
+      'POST',
+      {
+        action: 'stage_review',
+        projectId: 'project-1',
+        taskId,
+        review: { action: 'approve', id, revision: 1, note: 'verified' },
+      },
+      token,
+    ),
+  );
+  expect(response.status).toBe(500);
+  expect(
+    db.sqlite.prepare('SELECT status FROM task_stage_reviews').get(),
+  ).toEqual({ status: 'pending' });
+});

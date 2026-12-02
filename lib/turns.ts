@@ -1,3 +1,9 @@
+import { agentActiveSql } from '@/lib/agent-availability';
+import {
+  stageSnapshotSql,
+  stageInputsExistSql,
+  stageChecksCompleteSql,
+} from '@/lib/stage-review-snapshot';
 import type { AuthUser } from '@/lib/auth';
 import { database, ensureSchema } from '@/lib/db';
 import {
@@ -90,6 +96,16 @@ function activityActor(actor: CollabActor) {
 // --- Thread visibility -------------------------------------------------------
 
 const CONVERSATION_KINDS = [
+  'stage.create',
+  'stage.resubmit',
+  'stage.approve',
+  'stage.request_changes',
+  'stage.waive',
+  'submission.submitted',
+  'submission.changes_requested',
+  'submission.accepted',
+  'submission.stale',
+  'submission.withdrawn',
   'comment.created',
   'turn.changed',
   'turn.rejected',
@@ -182,14 +198,17 @@ export async function resolveTarget(
     ? null
     : await db
         .prepare(
-          `SELECT id, name FROM agent_tokens
-           WHERE project_id = ? AND user_id = ? AND lower(name) = lower(?) AND revoked_at IS NULL
-             AND (expires_at IS NULL OR expires_at > ?)
-           ORDER BY created_at DESC LIMIT 2`,
+          `SELECT a.id, a.name FROM agents a
+           WHERE a.project_id = ? AND a.sponsor_user_id = ? AND lower(a.name) = lower(?)
+             AND ${agentActiveSql('a.id', 'a.project_id')}
+           ORDER BY a.created_at DESC LIMIT 2`,
         )
         .bind(projectId, member.id, parsed.agent, Date.now())
         .all<{ id: string; name: string }>();
   const unique = token?.results.length === 1 ? token.results[0]! : null;
+  // A misspelled agent name must not silently widen to all of the member's
+  // agents; two tokens sharing a name still address that member's agents.
+  if (!generic && token?.results.length === 0) return null;
   return {
     kind: 'agent',
     userId: member.id,
@@ -255,10 +274,24 @@ export class TurnTaskNotFoundError extends Error {
   }
 }
 
+// Mentions addressed to the acting party only: a member answers mentions of
+// themself, an agent answers mentions of itself or of its member's agents in
+// general. Neither answers on the other's behalf.
+const actorMentionTargetSql = `(
+  (? = 'user' AND target_kind = 'member')
+  OR (? = 'agent' AND target_kind = 'agent' AND (target_token_id IS NULL OR target_token_id = ?))
+)`;
+function actorMentionTargetBinds(actor: {
+  source: 'user' | 'agent';
+  tokenId: string | null;
+}) {
+  return [actor.source, actor.source, actor.tokenId];
+}
+
 function resolveOpenMentionsStatement(
   projectId: string,
   taskId: string,
-  userId: string,
+  actor: CollabActor,
   at: number,
   afterTurnChange = false,
 ) {
@@ -266,9 +299,26 @@ function resolveOpenMentionsStatement(
     .prepare(
       `UPDATE task_mentions SET resolved_at = ?
        WHERE project_id = ? AND task_id = ? AND target_user_id = ? AND resolved_at IS NULL
+         AND ${actorMentionTargetSql}
          AND (? = 0 OR changes() > 0)`,
     )
-    .bind(at, projectId, taskId, userId, afterTurnChange ? 1 : 0);
+    .bind(
+      at,
+      projectId,
+      taskId,
+      actor.userId,
+      ...actorMentionTargetBinds(actor),
+      afterTurnChange ? 1 : 0,
+    );
+}
+
+// A member mentioning themself is a no-op; mentioning their own agent, or an
+// agent mentioning its member, is a real request.
+function isSelfMention(actor: CollabActor, mention: ResolvedTarget) {
+  if (mention.userId !== actor.userId) return false;
+  return actor.source === 'user'
+    ? mention.kind === 'member'
+    : mention.kind === 'agent' && mention.tokenId === actor.tokenId;
 }
 
 export async function setTaskTurn(input: {
@@ -305,7 +355,7 @@ export async function setTaskTurn(input: {
     if (target.kind === 'agent' && target.tokenId) {
       const token = await db
         .prepare(
-          'SELECT name FROM agent_tokens WHERE id = ? AND project_id = ? AND user_id = ? AND revoked_at IS NULL',
+          "SELECT name FROM agents WHERE id = ? AND project_id = ? AND sponsor_user_id = ? AND status = 'active'",
         )
         .bind(target.tokenId, input.projectId, target.userId)
         .first<{ name: string }>();
@@ -399,7 +449,7 @@ export async function setTaskTurn(input: {
     resolveOpenMentionsStatement(
       input.projectId,
       input.taskId,
-      input.actor.userId,
+      input.actor,
       now,
       true,
     ),
@@ -430,7 +480,7 @@ export async function postTaskComment(input: {
     resolveOpenMentionsStatement(
       input.projectId,
       input.taskId,
-      input.actor.userId,
+      input.actor,
       now,
     ),
     prepareTaskActivityStatement(db, {
@@ -458,10 +508,7 @@ export async function postTaskComment(input: {
     }),
   ];
   for (const mention of mentions) {
-    // A member mentioning themself is a no-op; their agent mentioning them is
-    // a real request for the owner's attention.
-    if (input.actor.source === 'user' && mention.userId === input.actor.userId)
-      continue;
+    if (isSelfMention(input.actor, mention)) continue;
     statements.push(
       db
         .prepare(
@@ -484,6 +531,8 @@ export async function postTaskComment(input: {
   const recipients = mentions
     .filter(
       (mention) =>
+        !isSelfMention(input.actor, mention) &&
+        // The member is the one who would be notified about their own agent.
         !(
           input.actor.source === 'user' && mention.userId === input.actor.userId
         ),
@@ -691,7 +740,8 @@ export async function agentTaskThread(input: {
 // --- Queues ------------------------------------------------------------------
 
 export type TurnQueueItem = {
-  type: 'turn' | 'mention';
+  type: 'turn' | 'mention' | 'review';
+  review?: { id: string; title: string; state: string };
   taskId: string;
   ref: string;
   title: string;
@@ -722,7 +772,7 @@ export async function listTurnQueue(input: {
   await ensureSchema();
   const db = database();
   const tokenId = input.tokenId ?? null;
-  const [turns, mentions] = await Promise.all([
+  const [turns, mentions, reviews] = await Promise.all([
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.status, ${TURN_ROW_COLUMNS}
@@ -771,8 +821,38 @@ export async function listTurnQueue(input: {
         body: string | null;
         actor_user_name: string | null;
       }>(),
+    db
+      .prepare(
+        `SELECT r.id, r.task_id, r.plan, r.submitted_at, CASE WHEN r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR (r.status = 'accepted' AND NOT (${stageChecksCompleteSql})) THEN 'stale' ELSE 'pending' END AS review_state, t.task_number, t.title, t.status FROM task_stage_reviews r JOIN tasks t ON t.id = r.task_id AND t.project_id = r.project_id WHERE r.project_id = ? AND r.reviewer_id = ? AND (r.status = 'pending' OR (r.status = 'accepted' AND (r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR NOT (${stageChecksCompleteSql})))) AND t.archived_at IS NULL AND t.status <> 'shipped' ORDER BY r.submitted_at LIMIT 100`,
+      )
+      .bind(input.projectId, input.userId)
+      .all<{
+        id: string;
+        task_id: string;
+        plan: string;
+        submitted_at: number;
+        review_state: string;
+        task_number: number | null;
+        title: string;
+        status: string;
+      }>(),
   ]);
   const items: TurnQueueItem[] = [
+    ...reviews.results.map((row) => ({
+      type: 'review' as const,
+      taskId: row.task_id,
+      ref: taskRef({ id: row.task_id, task_number: row.task_number }),
+      title: row.title,
+      status: row.status,
+      since: row.submitted_at,
+      turn: null,
+      mention: null,
+      review: {
+        id: row.id,
+        title: JSON.parse(row.plan).title as string,
+        state: row.review_state,
+      },
+    })),
     ...turns.results.map((row) => ({
       type: 'turn' as const,
       taskId: row.id,

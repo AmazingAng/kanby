@@ -1166,6 +1166,9 @@ export async function updateLinkedTasksFromGitHub(input: {
              issue_updated_at = COALESCE(?, issue_updated_at)
            WHERE task_id = ? AND repository_id = ? AND kind = ? AND item_number = ?
              AND (state <> 'merged' OR ? = 'merged')
+             -- head_updated_at holds the newest GitHub updated_at seen for the
+             -- PR, so a delayed or replayed older event cannot roll back state.
+             AND (kind <> 'pull_request' OR ? IS NULL OR head_updated_at IS NULL OR ? >= head_updated_at)
              AND (kind <> 'issue' OR issue_updated_at IS NULL OR ? > issue_updated_at
                OR (? = issue_updated_at AND (? <> 'closed' OR state = 'closed')))`,
         )
@@ -1192,6 +1195,8 @@ export async function updateLinkedTasksFromGitHub(input: {
           input.kind,
           input.number,
           input.state,
+          input.headUpdatedAt ?? null,
+          input.headUpdatedAt ?? null,
           input.issueUpdatedAt ?? null,
           input.issueUpdatedAt ?? null,
           input.state,
@@ -1203,7 +1208,9 @@ export async function updateLinkedTasksFromGitHub(input: {
                 SELECT 1 FROM github_task_links l WHERE l.task_id = tasks.id AND l.project_id = tasks.project_id
                   AND l.kind = 'pull_request' AND l.repository_id = ? AND l.item_number = ? AND l.delivery_role = 'required'
               )) THEN status ELSE COALESCE(?, status) END,
-            updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND project_id = ? AND archived_at IS NULL`,
+            updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND project_id = ? AND archived_at IS NULL
+            -- Only an event that actually updated the link may move the card.
+            AND changes() > 0`,
         )
         .bind(
           input.kind,

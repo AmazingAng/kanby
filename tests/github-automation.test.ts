@@ -2053,6 +2053,83 @@ describe('project GitHub automation', () => {
     ).toEqual({ status: 'ideas' });
   });
 
+  it('ignores a delayed older PR event after a newer close', async () => {
+    const task = seedTask(database, { id: '0123abcd-late-event' });
+    const opened = pullRequestPayload({
+      action: 'opened',
+      taskReference: '0123abcd',
+      at: '2026-10-01T10:00:00Z',
+    });
+    const closed = pullRequestPayload({
+      action: 'closed',
+      taskReference: '0123abcd',
+      at: '2026-10-01T11:00:00Z',
+    });
+    expect((await signedWebhook('pull_request', 'late-1', opened)).status).toBe(
+      200,
+    );
+    expect((await signedWebhook('pull_request', 'late-2', closed)).status).toBe(
+      200,
+    );
+    database.sqlite
+      .prepare("UPDATE tasks SET status = 'ideas' WHERE id = ?")
+      .run(task.id);
+    // A replay of the original "opened" delivery arrives after the close.
+    expect((await signedWebhook('pull_request', 'late-3', opened)).status).toBe(
+      200,
+    );
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT state FROM github_task_links WHERE task_id = ? AND kind = 'pull_request'",
+        )
+        .get(task.id),
+    ).toEqual({ state: 'closed' });
+    expect(
+      database.sqlite
+        .prepare('SELECT status FROM tasks WHERE id = ?')
+        .get(task.id),
+    ).toEqual({ status: 'ideas' });
+  });
+
+  it('submits a merged PR to the card reviewer when it differs from the owner', async () => {
+    const task = seedTask(database, { id: '0123abcd-reviewer-merge' });
+    database.sqlite
+      .prepare(
+        'INSERT INTO users (id, login, name, created_at, updated_at) VALUES (?, ?, ?, 1, 1)',
+      )
+      .run('user-2', 'bob', 'Bob');
+    database.sqlite
+      .prepare(
+        "INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('project-1', 'user-2', 'member', 1)",
+      )
+      .run();
+    database.sqlite
+      .prepare("UPDATE tasks SET reviewer_id = 'user-2' WHERE id = ?")
+      .run(task.id);
+    const merged = pullRequestPayload({
+      action: 'closed',
+      taskReference: '0123abcd',
+      merged: true,
+      at: '2026-10-01T10:00:00Z',
+    });
+    expect(
+      (await signedWebhook('pull_request', 'reviewer-merge-1', merged)).status,
+    ).toBe(200);
+    expect(
+      database.sqlite
+        .prepare(
+          'SELECT status, acceptor_user_id FROM task_submissions WHERE task_id = ?',
+        )
+        .get(task.id),
+    ).toEqual({ status: 'pending', acceptor_user_id: 'user-2' });
+    expect(
+      database.sqlite
+        .prepare('SELECT turn_user_id, turn_reason FROM tasks WHERE id = ?')
+        .get(task.id),
+    ).toEqual({ turn_user_id: 'user-2', turn_reason: 'awaiting_acceptance' });
+  });
+
   it('submits default GitHub merges for human acceptance exactly once, even after return', async () => {
     const task = seedTask(database, { id: '0123abcd-auto-accept' });
     const tokenId = 'b73c526a-f6ad-4621-96a8-0d12d235ddb3';

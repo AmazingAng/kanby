@@ -267,6 +267,34 @@
       "when": 1796133600002,
       "tag": "0037_review_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1796198400000,
+      "tag": "0038_stage_reviews",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1796284800000,
+      "tag": "0039_finished_task_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1796371200000,
+      "tag": "0040_agents",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1796457600000,
+      "tag": "0041_project_autonomy",
+      "breakpoints": true
     }
   ]
 }

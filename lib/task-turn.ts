@@ -58,7 +58,7 @@ export const TURN_ROW_COLUMNS = `t.turn_kind, t.turn_user_id, t.turn_token_id, t
   tu.login AS turn_user_login, tu.name AS turn_user_name, tu.avatar_url AS turn_user_avatar_url,
   tt.name AS turn_agent_name`;
 export const TURN_ROW_JOINS = `LEFT JOIN users tu ON tu.id = t.turn_user_id
-  LEFT JOIN agent_tokens tt ON tt.id = t.turn_token_id`;
+  LEFT JOIN agents tt ON tt.id = t.turn_token_id`;
 
 export function mapTurn(row: TurnRow): TaskTurn | undefined {
   if (

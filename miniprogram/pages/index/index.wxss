@@ -1,0 +1,18 @@
+.stage-review {
+  border: 1rpx solid #e6e7df;
+  border-radius: 20rpx;
+  padding: 24rpx;
+  margin-bottom: 20rpx;
+}
+.stage-scope {
+  font-size: 28rpx;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 16rpx 0;
+}
+.stage-actions {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 16rpx;
+}

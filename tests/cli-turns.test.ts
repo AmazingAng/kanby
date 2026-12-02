@@ -1,5 +1,9 @@
+import {
+  GET as reviewsGET,
+  POST as reviewsPOST,
+} from '@/app/api/v1/reviews/route';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +20,7 @@ import {
   configureEnvironment,
   seedAgentToken,
   seedProject,
+  setAutonomy,
 } from './support/fixtures';
 
 const cli = join(process.cwd(), 'packages/cli/bin/kanby.js');
@@ -78,13 +83,17 @@ beforeEach(async () => {
             : body,
         });
         const handler =
-          url.pathname === '/api/v1/next'
-            ? nextGET
-            : url.pathname === '/api/v1/projects'
-              ? projectsGET
-              : incoming.method === 'PATCH'
-                ? tasksPATCH
-                : tasksGET;
+          url.pathname === '/api/v1/reviews'
+            ? incoming.method === 'POST'
+              ? reviewsPOST
+              : reviewsGET
+            : url.pathname === '/api/v1/next'
+              ? nextGET
+              : url.pathname === '/api/v1/projects'
+                ? projectsGET
+                : incoming.method === 'PATCH'
+                  ? tasksPATCH
+                  : tasksGET;
         const response = await handler(request);
         outgoing.writeHead(response.status, {
           'Content-Type': 'application/json',
@@ -266,4 +275,243 @@ describe('turn-based CLI commands', () => {
       (JSON.parse(json.stdout) as { unread: Array<{ body: string }> }).unread,
     ).toEqual([expect.objectContaining({ body: '第二步不对' })]);
   });
+});
+
+it('CLI creates/replays/lists stage requests through the real HTTP boundary and reports rejected revisions', async () => {
+  const planPath = join(configRoot, 'stage.json');
+  const id = '11111111-1111-4111-8111-111111111111';
+  writeFileSync(
+    planPath,
+    JSON.stringify({
+      action: 'create',
+      id,
+      title: 'C dev',
+      scope: 'dev abc only',
+      reviewerId: 'user-1',
+      evidence: ['dev test proof'],
+    }),
+  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const created = await runCli([
+      'task',
+      'review',
+      'KANBY-7',
+      '--plan',
+      planPath,
+      '--json',
+    ]);
+    expect(created.status).toBe(0);
+    expect(JSON.parse(created.stdout)).toMatchObject({
+      id,
+      state: 'pending',
+      revision: 1,
+    });
+  }
+  const listed = await runCli(['task', 'review', 'KANBY-7', '--json']);
+  expect(JSON.parse(listed.stdout)).toHaveLength(1);
+  const context = await runCli(['task', 'context', 'KANBY-7', '--json']);
+  expect(JSON.parse(context.stdout).task.stageReviews).toEqual([
+    expect.objectContaining({ id, state: 'pending' }),
+  ]);
+  const plain = await runCli(['task', 'context', 'KANBY-7']);
+  expect(plain.stdout).toContain('Stage reviews:');
+  const next = await runCli(['next']);
+  expect(next.stdout).toContain('阶段验收 C dev');
+  writeFileSync(
+    planPath,
+    JSON.stringify({
+      action: 'resubmit',
+      id,
+      revision: 99,
+      evidence: ['new proof'],
+    }),
+  );
+  const failed = await runCli([
+    'task',
+    'review',
+    'KANBY-7',
+    '--plan',
+    planPath,
+  ]);
+  expect(failed.status).not.toBe(0);
+  expect(failed.stderr).toContain('验收请求已变化');
+});
+
+it('CLI approves a whole submission with revision, note and evidence as the actual agent', async () => {
+  setAutonomy(database, 'supervised');
+  const reviewerId = '44444444-4444-4444-8444-444444444444';
+  const reviewerToken = seedAgentToken(
+    database,
+    reviewerId,
+    'r'.repeat(48),
+    'reviewer',
+  );
+  const submitted = await runCli([
+    'task',
+    'submit',
+    'KANBY-7',
+    '--to',
+    'owner',
+    '--evidence',
+    'delivery proof',
+    '--json',
+  ]);
+  expect(submitted.status).toBe(0);
+  token = reviewerToken;
+  const context = JSON.parse(
+    (await runCli(['task', 'context', 'KANBY-7', '--json'])).stdout,
+  );
+  const noNote = await runCli(['task', 'approve', 'KANBY-7']);
+  expect(noNote.status).not.toBe(0);
+  expect(noNote.stderr).toContain('--note');
+  const stale = await runCli([
+    'task',
+    'approve',
+    'KANBY-7',
+    '--note',
+    'Verified',
+    '--revision',
+    '1',
+  ]);
+  expect(stale.status).not.toBe(0);
+  const result = await runCli([
+    'task',
+    'approve',
+    'KANBY-7',
+    '--note',
+    'Verified exact delivery',
+    '--evidence',
+    'review report',
+    '--revision',
+    String(context.task.updatedAt),
+    '--submission',
+    context.task.submission.id,
+    '--json',
+  ]);
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout).status).toBe('shipped');
+  const event = database.sqlite
+    .prepare(
+      "SELECT source,actor_id,metadata,body FROM task_events WHERE kind='submission.accepted'",
+    )
+    .get() as { metadata: string };
+  expect(event).toMatchObject({
+    source: 'agent',
+    actor_id: reviewerId,
+    body: 'Verified exact delivery',
+  });
+  expect(JSON.parse(event.metadata).approvalEvidence).toEqual([
+    'review report',
+  ]);
+});
+it('CLI approves a selected stage or an explicit approval plan without completing the whole card', async () => {
+  setAutonomy(database, 'supervised');
+  const builderToken = token;
+  const reviewerToken = seedAgentToken(
+    database,
+    '44444444-4444-4444-8444-444444444444',
+    'r'.repeat(48),
+    'reviewer',
+  );
+  const planPath = join(configRoot, 'stage-approve.json');
+  for (const [index, id] of [
+    '11111111-1111-4111-8111-111111111111',
+    '22222222-2222-4222-8222-222222222222',
+  ].entries()) {
+    token = builderToken;
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        action: 'create',
+        id,
+        title: `Stage ${index}`,
+        scope: 'dev abc',
+        reviewerId: 'user-1',
+        evidence: ['proof'],
+      }),
+    );
+    expect(
+      (await runCli(['task', 'review', 'KANBY-7', '--plan', planPath])).status,
+    ).toBe(0);
+    token = reviewerToken;
+    if (index === 0) {
+      expect(
+        (
+          await runCli([
+            'task',
+            'approve',
+            'KANBY-7',
+            '--review',
+            id,
+            '--note',
+            'Verified stage',
+            '--revision',
+            '99',
+          ])
+        ).status,
+      ).not.toBe(0);
+      const result = await runCli([
+        'task',
+        'approve',
+        'KANBY-7',
+        '--review',
+        id,
+        '--note',
+        'Verified stage',
+        '--revision',
+        '1',
+        '--json',
+      ]);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout).state).toBe('accepted');
+    } else {
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          action: 'approve',
+          id,
+          revision: 1,
+          note: 'Verified stage plan',
+        }),
+      );
+      expect(
+        (await runCli(['task', 'review', 'KANBY-7', '--plan', planPath]))
+          .status,
+      ).toBe(0);
+    }
+  }
+  expect(
+    database.sqlite
+      .prepare("SELECT status FROM tasks WHERE id='task-cli-0001'")
+      .get(),
+  ).toEqual({ status: 'building' });
+});
+it('CLI rejects missing pin values and ambiguous stage approval arguments', async () => {
+  for (const flags of [
+    ['--revision'],
+    ['--submission'],
+    ['--review'],
+    ['--review', 'missing'],
+    ['--review', 'missing', '--submission', 'x'],
+    ['--review', 'missing', '--evidence', 'proof'],
+    ['--evidence'],
+  ]) {
+    const result = await runCli([
+      'task',
+      'approve',
+      'KANBY-7',
+      '--note',
+      'verified',
+      ...flags,
+      '--json',
+    ]);
+    expect(result.status).not.toBe(0);
+  }
+  expect(
+    database.sqlite
+      .prepare(
+        "SELECT COUNT(*) AS n FROM task_events WHERE kind IN ('submission.accepted','stage.approve')",
+      )
+      .get(),
+  ).toEqual({ n: 0 });
 });

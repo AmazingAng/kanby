@@ -44,6 +44,37 @@ const target = z.object({
   tokenId: identifier.nullable(),
 });
 
+const memberId = z.string().trim().min(1).max(80);
+const ownerIds = z
+  .array(memberId)
+  .min(1)
+  .max(3)
+  .refine((ids) => new Set(ids).size === ids.length);
+
+export function parseCreateAssignment(body: Record<string, unknown>) {
+  return z
+    .object({
+      ownerIds: ownerIds.optional(),
+      ownerId: memberId.optional(),
+      turnUserId: memberId.optional(),
+    })
+    .transform(({ ownerIds, ownerId, turnUserId }) => ({
+      ownerIds: ownerIds ?? (ownerId ? [ownerId] : undefined),
+      turnUserId,
+    }))
+    .safeParse(body);
+}
+
+export const approvalDetailsSchema = z.object({
+  note: z.string().trim().max(2000).optional(),
+  evidence: z
+    .array(z.string().trim().min(1).max(maxDeliveryEvidenceLength))
+    .max(maxDeliveryEvidence)
+    .transform((items) => [...new Set(items)])
+    .optional(),
+});
+export type TaskApprovalDetails = z.infer<typeof approvalDetailsSchema>;
+
 export const taskCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('split'),
@@ -57,6 +88,8 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     status,
     due,
     note: z.string().max(2000).optional(),
+    ownerIds: ownerIds.optional(),
+    turnUserId: memberId.optional(),
   }),
   z.object({
     type: z.literal('update'),
@@ -107,6 +140,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     ...task,
     expectedUpdatedAt: revision,
     expectedSubmissionId: identifier.max(120).optional(),
+    approval: approvalDetailsSchema.optional(),
     mode: z.enum(['submission', 'mini_legacy']),
   }),
   z.object({
@@ -120,11 +154,17 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('submit'),
     ...task,
     acceptorId: identifier,
+    acceptorAgentId: identifier.nullable().optional(),
     note: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
     evidence: z.array(evidence).max(maxDeliveryEvidence),
     release: z.boolean(),
   }),
   z.object({ type: z.literal('evidence.add'), ...task, evidence }),
+  z.object({
+    type: z.literal('withdraw'),
+    ...task,
+    reason: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
+  }),
   z.object({
     type: z.literal('comment'),
     ...task,

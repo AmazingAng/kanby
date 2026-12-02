@@ -316,6 +316,9 @@ describe('interaction sessions contract', () => {
     db.sqlite
       .prepare("UPDATE agent_tokens SET user_id='user-2' WHERE id=?")
       .run(otherId);
+    db.sqlite
+      .prepare("UPDATE agents SET sponsor_user_id='user-2' WHERE id=?")
+      .run(otherId);
     const otherHeaders = {
       Authorization: `Bearer ${other}`,
       'Content-Type': 'application/json',
@@ -338,6 +341,9 @@ describe('interaction sessions contract', () => {
     expect((await get(`id=${s.id}`, otherHeaders)).status).toBe(200);
     db.sqlite
       .prepare("UPDATE agent_tokens SET project_id='project-2' WHERE id=?")
+      .run(otherId);
+    db.sqlite
+      .prepare("UPDATE agents SET project_id='project-2' WHERE id=?")
       .run(otherId);
     expect((await get(`id=${s.id}`, otherHeaders)).status).toBe(404);
     expect(

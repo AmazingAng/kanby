@@ -46,6 +46,13 @@ If `kanby` is not installed and a Kanby checkout is available, run `node package
 
 Task refs are the short prefixes returned by list/create. Mutations accept `--idempotency-key <stable-key>`.
 
+Use `kanby task create "Title" --ownerId <member-id>` to give a new card
+to a project member and put it in their Turn queue. Use `--turnUserId
+<member-id>` when someone else should handle the first turn. With default
+ownership the card can stay in the backlog until assigned. Updating the
+primary owner of a card before it has a turn starts that first turn. Use
+`task handoff` for later changes to whose turn it is.
+
 Deadlines are date-only values in `YYYY-MM-DD` format. Set one only when the user or authoritative task context supplies an unambiguous date; never invent or infer it. `task create --due` sends the deadline in the creation request (CLI 0.3.0+ and a server with deadline creation support). Confirm the returned `due`; an older server may ignore a field it does not know. When it is absent, update the returned task reference with `task update --due` instead of creating another card. Clear an existing deadline with `--due ""` only when explicitly requested.
 
 Link each PR separately. PRs default to required. Manual submission and approval accept open or merged required PRs, and capture their head commits for review. GitHub-triggered submission still waits for all required PRs to merge. For a new reference-only PR, add `--role reference` to `task link`. Project members can change an existing PR’s role in the web card.
@@ -205,3 +212,54 @@ Select existing parent checks, PR URLs, and delivery evidence. Each check moves 
 The server commits the whole plan or none. A conflict requires rereading the card and revising the plan, not replacing `updatedAt` blindly. Retry an uncertain network result with the same idempotency key.
 
 A pending parent submission becomes stale after splitting, even for a title-only split. Moving its acceptance requirements requires the designated human reviewer or project owner to execute the split in the web UI. Before submission, agents may move requirements without changing their meaning or verifier. Children must be accepted before the parent can be approved. Keep integration requirements on the parent, and submit each child separately with its own version and evidence. Do not claim migrated checklist completion or parent approval as acceptance of a new child.
+
+## Stage acceptance without stopping development (CLI 0.9.0)
+
+Use `task review` when a person needs to accept only a batch, environment or milestone on the same card. This keeps the card's development status, claim and turn. Use a child card only when the work itself needs independent ownership/progress. Whole-card `task submit` remains for the entire deliverable.
+
+```sh
+kanby task review KANBY-143 --json
+kanby task review KANBY-143 --plan stage-c.json --json
+```
+
+Example plan (generate and retain a fresh UUID for `id`; reuse the exact plan for retries):
+
+```json
+{
+  "action": "create",
+  "id": "11111111-1111-4111-8111-111111111111",
+  "title": "批次 C · dev 验收",
+  "scope": "dev deployment <SHA>; verify the stated batch-C behavior only",
+  "reviewerId": "<project member ID>",
+  "acceptanceIds": ["<existing checklist ID>"],
+  "pullRequests": ["https://github.com/owner/repo/pull/123"],
+  "evidence": ["Deployment version and test results"],
+  "required": true
+}
+```
+
+Only selected PR heads/check contracts and agent/CI proofs affect this review's freshness. Evidence is frozen in the request; new unrelated evidence or PRs do not silently join its scope. Reviewer approval does not complete the card or auto-check parent criteria. Required stages must be accepted at the current version before whole-card completion. If a required stage can no longer pass (its selected item was deleted or split away, or its PR closed unmerged), ask the stage reviewer or project owner to waive it on the web; agents cannot waive.
+
+If a whole-card submission was made for just this stage, add `convertSubmissionId` from task context. Only its original submitting token, designated reviewer or project owner can convert it. This atomically preserves the old history, restores development, and creates the stage request without moving or weakening checklist requirements. Do not convert a production card unless requested.
+
+To resubmit changed/returned work, use a plan with `action: "resubmit"`, the existing `id`, the `revision` from `task review`, and a fresh `evidence` array. Selection and reviewer stay fixed. Read the current scope and verify it before resubmitting. Reviewers can use web/mini; CLI 0.10.0 also lets authorized Agent Tokens approve. Stage request-changes and waiver permissions remain human-only; whole-delivery return follows the same member reviewer authorization.
+
+## Approve delivery from CLI (0.10.0)
+
+An active `task:write` Agent may explicitly approve whole or stage submissions in **all** project modes, including `supervised`, when its sponsor is the designated reviewer or project owner. This supports a person directing their Agent through CLI. The Agent identity, exact credential, member authority and verification result are recorded; it does not impersonate a browser session. The same Agent may execute an authorized member’s explicit approval even if it submitted the work. Automatic acceptance and automatic review routing still follow project settings. Waiting alone is not authorization to approve; verify the requested delivery before issuing the command.
+
+```sh
+# Whole-card approval, after inspecting task context and verifying the delivery
+kanby task approve KANBY-143 --note "Verified the submitted release" --evidence "test report URL" --json
+
+# One stage only; the whole card continues development
+kanby task approve KANBY-143 --review <stage-id> --note "Verified batch C at dev SHA ..." --json
+
+# Pin the exact version reviewed by an earlier operation
+kanby task approve KANBY-143 --revision <task-updatedAt> --submission <submission-id> --note "Verified this exact delivery"
+kanby task approve KANBY-143 --review <stage-id> --revision <stage-revision> --note "Verified this exact stage"
+```
+
+Without pins, CLI reads the current task/request once and sends those explicit versions. It never retries a revision conflict with a newer version. A stage `--plan` can also use `{"action":"approve","id":"<stage-id>","revision":1,"note":"verified scope/version/result"}`. Stage approval evidence belongs in its note; whole approval supports repeatable `--evidence`.
+
+Approving does not check unchecked criteria, rewrite reviewer assignments, bypass stale delivery, or close incomplete children/required stages. Plain `update --status shipped` remains rejected; use the approval command. Tokens cannot gain another member's reviewer role by changing CLI arguments. Explicit whole-delivery return uses the same reviewer authority. Existing archive/withdraw, reopening and stage-waiver rules are preserved.

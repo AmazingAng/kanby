@@ -4,6 +4,100 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Agent approval rechecks token revocation at commit',
+    file: 'lib/review-actor.ts',
+    from: 'a.revoked_at IS NULL',
+    to: '1 = 1',
+    test: 'tests/agent-approval.test.ts',
+    testName: 'does not substitute another active credential',
+  },
+  {
+    name: 'Agent approval retains write scope at commit',
+    file: 'lib/review-actor.ts',
+    from: "instr(',' || a.scopes || ',', ',task:write,') > 0",
+    to: '1 = 1',
+    test: 'tests/agent-approval.test.ts',
+    testName: 'rechecks the approving token atomically: scopes=',
+  },
+  {
+    name: 'Agent approval audit records the member principal',
+    file: 'lib/task-submissions.ts',
+    from: 'reviewerUserId: review.reviewerUserId,',
+    to: "reviewerUserId: 'wrong-principal',",
+    test: 'tests/agent-approval.test.ts',
+    testName: 'allows the assigned member agent',
+  },
+
+  {
+    name: 'whole-task approval stores the reviewer evidence',
+    file: 'lib/task-submissions.ts',
+    from: '{ approvalEvidence: approval.evidence }',
+    to: '{ approvalEvidence: [] }',
+    test: 'tests/task-submissions.test.ts',
+    testName:
+      'records reviewer notes and evidence on the exact approved submission',
+  },
+  {
+    name: 'approval details require an identified submission',
+    file: 'lib/task-commands.ts',
+    from: 'if (input.approval && !input.expectedSubmissionId)',
+    to: 'if (false)',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'rejects invalid approval evidence and requires a submission ID',
+  },
+
+  {
+    name: 'session signing uses one clock instant',
+    file: 'lib/auth.ts',
+    from: 'iat: issuedAtSeconds,\n        exp: issuedAtSeconds + SESSION_LIFETIME_SECONDS,',
+    to: 'iat: Math.floor(Date.now() / 1000),\n        exp: Math.floor(Date.now() / 1000) + SESSION_LIFETIME_SECONDS,',
+    test: 'tests/auth-security.test.ts',
+    testName: 'authenticates a session signed across a clock-second boundary',
+  },
+
+  {
+    name: 'initial assignment preserves cleared turns',
+    file: 'lib/task-initial-turn.ts',
+    from: "e.kind IN ('turn.changed', 'turn.rejected')",
+    to: "e.kind IN ('turn.rejected')",
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'preserves an explicit clear',
+  },
+  {
+    name: 'initial assignment suppresses self-notification',
+    file: 'lib/task-initial-turn.ts',
+    from: 'const notify = recipient.id !== actor.userId;',
+    to: 'const notify = true;',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'initializes a self-assigned card silently',
+  },
+  {
+    name: 'initial assignment honors first-turn override',
+    file: 'lib/db.ts',
+    from: 'input.turnUserId ?? input.ownerIds?.[0]',
+    to: 'input.ownerIds?.[0] ?? input.turnUserId',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'honors an explicit first-turn member',
+  },
+  {
+    name: 'initial assignment uses the committed card link',
+    file: 'lib/task-initial-turn.ts',
+    from: 'resolveTaskLink: true',
+    to: 'resolveTaskLink: false',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'sends the correct card link',
+  },
+  {
+    name: 'initial assignment stops notification retries on completion',
+    file: 'lib/task-event-outbox.ts',
+    from: "t.status <> 'shipped' AND t.turn_user_id",
+    to: 't.turn_user_id',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName:
+      'does not retry an assignment notification after the card is complete',
+  },
+
+  {
     name: 'Handoff notes have a bounded size',
     file: 'lib/task-turn.ts',
     from: 'const MAX_TURN_NOTE_LENGTH = 2000;',
@@ -46,7 +140,7 @@ const mutations = [
   {
     name: 'split child reviewer used for default submit',
     file: 'app/api/v1/tasks/route.ts',
-    from: 'task.reviewerId,\n                task.owner.id,',
+    from: 'task.reviewerId,\n                  task.owner.id,',
     to: 'task.owner.id,',
     test: 'tests/task-split-allocation.test.ts',
     testName: 'uses the configured reviewer',
@@ -112,8 +206,8 @@ const mutations = [
   {
     name: 'Agent cannot rewrite the human verifier contract',
     file: 'lib/db.ts',
-    from: "(current.verifier === 'human' || current.verifier === 'ci')",
-    to: "(current.verifier === 'ci')",
+    from: "(current.verifier === 'human' ||\n        current.verifier === 'ci' ||",
+    to: "(current.verifier === 'ci' ||",
     test: 'tests/task-submissions.test.ts',
     testName: 'protects human criterion contracts',
   },
@@ -144,8 +238,8 @@ const mutations = [
   {
     name: 'task save response cannot borrow a later revision',
     file: 'lib/db.ts',
-    from: 'if (!updated) return null;\n  return hydrateTask(\n    db,\n    projectId,\n    updated,',
-    to: 'if (!updated) return null;\n  updated.updated_at = (await db.prepare("SELECT updated_at FROM tasks WHERE id = ?").bind(input.id).first<{ updated_at: number }>())?.updated_at ?? updated.updated_at;\n  return hydrateTask(\n    db,\n    projectId,\n    updated,',
+    from: 'if (!updated) return null;\n  return hydrateTask(db, projectId, updated, owners);',
+    to: 'if (!updated) return null;\n  updated.updated_at = (await db.prepare("SELECT updated_at FROM tasks WHERE id = ?").bind(input.id).first<{ updated_at: number }>())?.updated_at ?? updated.updated_at;\n  return hydrateTask(db, projectId, updated, owners);',
     test: 'tests/task-submissions.test.ts',
     testName: 'returns the saved task version and rejects overwriting',
   },
@@ -216,8 +310,8 @@ const mutations = [
   {
     name: 'outbox ignores superseded handoffs',
     file: 'lib/task-event-outbox.ts',
-    from: "t.archived_at IS NULL AND t.turn_user_id = pm.user_id AND t.turn_since = e.created_at\n          AND t.turn_reason = COALESCE(json_extract(e.metadata, '$.to.reason'), json_extract(e.metadata, '$.reason'))",
-    to: 't.archived_at IS NULL',
+    from: "t.turn_user_id = pm.user_id AND t.turn_since = e.created_at\n          AND t.turn_reason = COALESCE(json_extract(e.metadata, '$.to.reason'), json_extract(e.metadata, '$.reason'))",
+    to: '1',
     test: 'tests/turn-collaboration.test.ts',
     testName: 'discards a retry after the turn',
   },
@@ -330,8 +424,8 @@ const mutations = [
   {
     name: 'submission approval is restricted to the reviewer or owner',
     file: 'lib/task-submissions.ts',
-    from: "(member.role !== 'owner' && actor.actorId !== submission.acceptor_user_id)",
-    to: 'false',
+    from: "(member.role === 'owner' || reviewerUserId === submission.acceptor_user_id)",
+    to: 'true',
     test: 'tests/task-submissions.test.ts',
     testName: 'keeps direct human completion available',
   },
@@ -825,8 +919,8 @@ const mutations = [
   {
     name: 'create deadline database persistence',
     file: 'lib/db.ts',
-    from: 'user.avatarUrl,\n        task.due ?? null,',
-    to: 'user.avatarUrl,\n        null,',
+    from: 'owner.avatarUrl,\n        task.due ?? null,',
+    to: 'owner.avatarUrl,\n        null,',
     test: 'tests/agent-deadline-workflow.test.ts',
   },
   {
@@ -1083,8 +1177,8 @@ const mutations = [
   {
     name: 'GitHub PR marker exact trailer',
     file: 'lib/github-automation.ts',
-    from: '\\s*Kanby-Task:\\s*',
-    to: '\\s*Kanby_Task:\\s*',
+    from: '\\s*Kanby-Task:[ \\t]*',
+    to: '\\s*Kanby_Task:[ \\t]*',
     test: 'tests/github-automation.test.ts',
   },
   {
@@ -1233,8 +1327,8 @@ const mutations = [
   {
     name: 'member Agent Token active limit boundary',
     file: 'lib/agent.ts',
-    from: '       ) < ?`,',
-    to: '       ) <= ?`,',
+    from: ') < ? AND NOT EXISTS (',
+    to: ') <= ? AND NOT EXISTS (',
     test: 'tests/agent-token-self-service.test.ts',
   },
   {
@@ -1392,11 +1486,12 @@ const mutations = [
     test: 'tests/turn-collaboration.test.ts',
   },
   {
-    name: 'archive writes require a human rather than an Agent Token',
+    name: 'Agent archive honors project autonomy',
     file: 'app/api/v1/tasks/route.ts',
-    from: "if (action === 'archive')",
-    to: "if (action === 'unused-archive-action')",
-    test: 'tests/agent-archive.test.ts',
+    from: '!agentsMayDecide(await getProjectAutonomy(auth.projectId))',
+    to: 'agentsMayDecide(await getProjectAutonomy(auth.projectId))',
+    test: 'tests/agent-autonomy.test.ts',
+    testName: 'lets agents archive unneeded cards',
   },
   {
     name: 'archive reason is required on an unfinished task',
@@ -1415,12 +1510,12 @@ const mutations = [
     testName: 'when the same revision races',
   },
   {
-    name: 'human archive releases the active claim',
-    file: 'lib/db.ts',
-    from: "'DELETE FROM task_agent_claims WHERE task_id = ? AND project_id = ? AND changes() > 0'",
-    to: "'DELETE FROM task_agent_claims WHERE task_id = ? AND project_id = ? AND 0'",
-    test: 'tests/task-lifecycle.test.ts',
-    testName: 'when the same revision races',
+    name: 'finished task cleanup releases active claims',
+    file: 'drizzle/0039_finished_task_cleanup.sql',
+    from: 'DELETE FROM task_agent_claims WHERE task_id = NEW.id AND project_id = NEW.project_id;',
+    to: 'DELETE FROM task_agent_claims WHERE task_id = NEW.id AND project_id = NEW.project_id AND 0;',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'clears claims, open mentions and the turn',
   },
   {
     name: 'Agent checklist claim enforcement',
