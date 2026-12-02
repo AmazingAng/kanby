@@ -701,6 +701,49 @@ describe('handoff', () => {
     ).toEqual({ turn_note: null });
   });
 
+  it('assigns a first turn from the web and leaves the card untouched after an invalid recipient', async () => {
+    seedChannel(database, 'bob-bot', 'user-2', 'wecom', wecomUrl);
+    const handoff = async (userId: string) =>
+      turnPOST(
+        await webRequest('alice', '/api/task-turn', 'POST', {
+          projectId: 'project-1',
+          taskId: 'task-00000001',
+          to: { kind: 'member', userId },
+          reason: 'developing',
+          note: 'Please review',
+        }),
+      );
+
+    const invalid = await handoff('missing-member');
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({
+      error: 'Target is not a project member or agent',
+    });
+    expect(
+      database.sqlite.prepare('SELECT turn_user_id FROM tasks').get(),
+    ).toEqual({ turn_user_id: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const saved = await handoff('user-2');
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({
+      turn: {
+        kind: 'member',
+        user: { id: 'user-2' },
+        reason: 'developing',
+        note: 'Please review',
+      },
+    });
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'turn.changed'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('validates targets and reasons, and can clear a turn', async () => {
     const bad = await patch(aliceToken, {
       id: 'task-00000001',
