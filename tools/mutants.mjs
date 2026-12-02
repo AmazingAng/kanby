@@ -86,6 +86,14 @@ const mutations = [
     testName: 'rejects duplicate',
   },
   {
+    name: 'split acceptor guard ignores stale submissions',
+    file: 'lib/task-split-allocation.ts',
+    from: "s.project_id = ? AND s.status = 'pending' AND (${versionMatchesSql})",
+    to: "s.project_id = ? AND s.status = 'pending'",
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'once the pending submission is stale',
+  },
+  {
     name: 'split child reviewer used for default submit',
     file: 'app/api/v1/tasks/route.ts',
     from: 'task.reviewerId ?? task.owner.id',

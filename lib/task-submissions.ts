@@ -70,7 +70,8 @@ export const pendingSubmissionSql = `EXISTS (
   SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id AND s.status = 'pending'
 )`;
 
-const versionMatchesSql = `s.snapshot IS NULL OR (
+/** True while submission `s` still matches the card's delivery inputs. */
+export const versionMatchesSql = `s.snapshot IS NULL OR (
   s.snapshot = (SELECT snapshot FROM task_delivery_inputs WHERE task_id = s.task_id)
   AND NOT EXISTS (
     SELECT 1 FROM task_events e WHERE e.id = s.id AND e.source = 'github'
