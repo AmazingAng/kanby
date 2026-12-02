@@ -242,6 +242,20 @@ export async function runStageReview(
         );
       plan.evidence = input.evidence;
       recipient = previous.reviewer_id;
+    } else if (input.action === 'waive') {
+      // A required stage whose inputs were deleted, split away or closed can
+      // never be approved again; the reviewer or owner may stop requiring it.
+      if (!canReview)
+        fail(
+          403,
+          'requires_designated_acceptor',
+          '请由指定验收人或项目负责人豁免，Agent 不能豁免',
+        );
+      if (!plan.required) fail(409, 'not_required', '本阶段已不是必需验收');
+      if (present(previous).state === 'accepted')
+        fail(409, 'already_accepted', '当前版本已经验收通过');
+      plan.required = false;
+      recipient = previous.submitter_user_id;
     } else {
       if (!canReview)
         fail(
@@ -269,12 +283,16 @@ export async function runStageReview(
       ${input.action === 'approve' ? `AND (${stageInputsExistSql}) AND (${stageChecksCompleteSql}) AND r.snapshot = (${stageSnapshotSql}) AND r.status = 'pending'` : ''}`)
         .bind(
           JSON.stringify(plan),
-          input.action === 'request_changes' ? previous.snapshot : snapshot,
+          input.action === 'request_changes' || input.action === 'waive'
+            ? previous.snapshot
+            : snapshot,
           input.action === 'resubmit'
             ? 'pending'
             : input.action === 'approve'
               ? 'accepted'
-              : 'returned',
+              : input.action === 'waive'
+                ? previous.status
+                : 'returned',
           version,
           input.action === 'resubmit' ? null : input.note,
           now,
@@ -298,6 +316,7 @@ export async function runStageReview(
     resubmit: '重新提交阶段验收',
     approve: '通过阶段验收',
     request_changes: '要求修改阶段交付',
+    waive: '豁免阶段验收',
   }[input.action];
   writes.push(
     prepareTaskActivityStatement(

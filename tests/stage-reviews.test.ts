@@ -763,3 +763,60 @@ it('adds stage storage to a populated 0037 database without changing existing ac
     legacy.close();
   }
 });
+it('lets the reviewer waive a required stage whose inputs are gone so the card can finish', async () => {
+  check('gone');
+  const review = await runStageReview('project-1', actor, {
+    action: 'create',
+    ...base,
+    acceptanceIds: ['gone'],
+  });
+  db.sqlite.exec("DELETE FROM task_acceptance_items WHERE id = 'gone'");
+  const dbActor = {
+    source: 'user' as const,
+    actorId: actor.userId,
+    actorName: actor.name,
+    actorLogin: 'alice',
+    actorAvatarUrl: null,
+  };
+  const approveCard = () =>
+    prepareTaskReview(
+      db as unknown as D1Database,
+      'project-1',
+      base.taskId,
+      dbActor,
+      'approve',
+    );
+  await expect(approveCard()).rejects.toMatchObject({
+    code: 'stage_reviews_incomplete',
+  });
+  await expect(
+    runStageReview('project-1', agentActor, {
+      ...decision('request_changes', review.revision),
+      action: 'waive',
+    }),
+  ).rejects.toMatchObject({ code: 'requires_designated_acceptor' });
+  await expect(
+    runStageReview('project-1', member('user-9'), {
+      ...decision('request_changes', review.revision),
+      action: 'waive',
+    }),
+  ).rejects.toMatchObject({ code: 'requires_designated_acceptor' });
+  const waived = await runStageReview('project-1', actor, {
+    ...decision('request_changes', review.revision),
+    action: 'waive',
+    note: '清单已拆到子卡',
+  });
+  expect(waived).toMatchObject({ required: false, revision: 2 });
+  expect(await approveCard()).toBeNull();
+  expect(
+    db.sqlite
+      .prepare("SELECT body FROM task_events WHERE kind = 'stage.waive'")
+      .get(),
+  ).toEqual({ body: '清单已拆到子卡' });
+  await expect(
+    runStageReview('project-1', actor, {
+      ...decision('request_changes', 2),
+      action: 'waive',
+    }),
+  ).rejects.toMatchObject({ code: 'not_required' });
+});

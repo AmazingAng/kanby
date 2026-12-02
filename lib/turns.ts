@@ -99,6 +99,7 @@ const CONVERSATION_KINDS = [
   'stage.resubmit',
   'stage.approve',
   'stage.request_changes',
+  'stage.waive',
   'comment.created',
   'turn.changed',
   'turn.rejected',

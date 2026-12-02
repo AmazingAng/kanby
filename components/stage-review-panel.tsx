@@ -377,6 +377,24 @@ export function StageReviewPanel(props: Props) {
                         </button>
                       </>
                     )}
+                    {mayReview && review.required && (
+                      <button
+                        type="button"
+                        className={buttonClass}
+                        title="所选清单或 PR 已无法恢复时，改为参考验收，不再阻止整卡完成"
+                        disabled={busy || !notes[review.id]?.trim()}
+                        onClick={() =>
+                          void send({
+                            action: 'waive',
+                            id: review.id,
+                            revision: review.revision,
+                            note: notes[review.id],
+                          })
+                        }
+                      >
+                        不再要求
+                      </button>
+                    )}
                     {mayResubmit &&
                       ['stale', 'returned'].includes(review.state) && (
                         <button

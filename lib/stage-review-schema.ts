@@ -27,7 +27,7 @@ export const stageCommandSchema = z.discriminatedUnion('action', [
   }),
   z.object({
     ...key,
-    action: z.enum(['approve', 'request_changes']),
+    action: z.enum(['approve', 'request_changes', 'waive']),
     revision: z.number().int().positive(),
     note: z.string().trim().min(1).max(2000),
   }),
