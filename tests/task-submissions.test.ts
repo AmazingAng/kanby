@@ -176,6 +176,28 @@ describe('agent submission and human acceptance', () => {
     });
   });
 
+  it('replays a successful submit even after another agent claims the card', async () => {
+    const body = { action: 'submit', id, to: '@bob', evidence: ['proof'] };
+    expect((await agent('claim')).status).toBe(200);
+    const first = await agentPatch(agentRequest(token, body, 'submit-replay'));
+    expect(first.status).toBe(200);
+    const other = seedAgentToken(
+      db,
+      '7c2a5e33-7f7d-4d5a-9fa0-3e4b5c6d7e8f',
+      'h'.repeat(48),
+      'Other',
+    );
+    expect(
+      (
+        await agentPatch(
+          agentRequest(other, { action: 'claim', id }, 'other-claim'),
+        )
+      ).status,
+    ).toBe(200);
+    const retry = await agentPatch(agentRequest(token, body, 'submit-replay'));
+    expect(retry.status).toBe(200);
+  });
+
   it("frees a revoked token's claim for the project's other agents", async () => {
     expect((await agent('claim')).status).toBe(200);
     const other = seedAgentToken(

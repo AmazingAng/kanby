@@ -880,6 +880,24 @@ describe('comments, mentions and unread content', () => {
     expect(data.mentions).toHaveLength(1);
   });
 
+  it('rejects a misspelled agent name instead of widening to every agent', async () => {
+    const handoff = await patch(bobToken, {
+      id: 'task-00000001',
+      action: 'handoff',
+      to: '@alice/codx',
+      reason: 'developing',
+    });
+    expect(handoff.status).toBe(400);
+    await patch(bobToken, {
+      id: 'task-00000001',
+      action: 'comment',
+      body: '@alice/codx 看一下',
+    });
+    expect(
+      database.sqlite.prepare('SELECT COUNT(*) AS n FROM task_mentions').get(),
+    ).toEqual({ n: 0 });
+  });
+
   it('keeps member and agent mentions separate when either replies', async () => {
     const openMentions = () =>
       database.sqlite

@@ -425,26 +425,14 @@ export async function PATCH(request: Request) {
       'Task reference was not found or is ambiguous',
       404,
     );
-  if (
-    // Claims guard code work and card structure only. Progress, comments,
-    // handoffs and attachments stay open so reviewers can always speak.
-    (['update', 'link', 'split'].includes(action) ||
-      action === 'submit' ||
-      (action === 'handoff' && body.reason === 'awaiting_acceptance')) &&
-    !(await canMutateTask(auth, task.id))
-  ) {
-    return fail(
-      'claimed_by_another_agent',
-      'Task is actively claimed by another Agent Token',
-      409,
-    );
-  }
   const idempotency = await idempotent(
     auth,
     request,
     `task:${action}`,
     requestBody,
   );
+  // Replay first: a retried submit that already succeeded (and released the
+  // claim) must return its original result, not a later claim conflict.
   const replayed = replay(idempotency);
   if (replayed) return replayed;
   const reject = async (code: string, message: string, status: number) => {
@@ -452,6 +440,19 @@ export async function PATCH(request: Request) {
       await abortIdempotentRequest(idempotency.reservation);
     return fail(code, message, status);
   };
+  if (
+    // Claims guard code work and card structure only. Progress, comments,
+    // handoffs and attachments stay open so reviewers can always speak.
+    (['update', 'link', 'split'].includes(action) ||
+      action === 'submit' ||
+      (action === 'handoff' && body.reason === 'awaiting_acceptance')) &&
+    !(await canMutateTask(auth, task.id))
+  )
+    return reject(
+      'claimed_by_another_agent',
+      'Task is actively claimed by another Agent Token',
+      409,
+    );
 
   let response: unknown;
   try {

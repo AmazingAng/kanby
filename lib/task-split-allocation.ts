@@ -69,6 +69,14 @@ export async function prepareSplitAllocation(
   const member = members.results.find((m) => m.user_id === userId);
   if (!member) throw new TaskSubmissionError(403, 'forbidden', 'Forbidden');
   const movesRequirements = children.some((c) => c.acceptanceIds.length);
+  // Splitting stales the pending delivery and adds children only a human can
+  // ship, so an agent must not restructure a card that awaits acceptance.
+  if (pending && actor?.source === 'agent')
+    throw new TaskSubmissionError(
+      403,
+      'requires_designated_acceptor',
+      '卡片正在等待验收，请由验收人或项目负责人拆分',
+    );
   if (
     pending &&
     movesRequirements &&

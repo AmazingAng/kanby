@@ -204,6 +204,9 @@ export async function resolveTarget(
         .bind(projectId, member.id, parsed.agent, Date.now())
         .all<{ id: string; name: string }>();
   const unique = token?.results.length === 1 ? token.results[0]! : null;
+  // A misspelled agent name must not silently widen to all of the member's
+  // agents; two tokens sharing a name still address that member's agents.
+  if (!generic && token?.results.length === 0) return null;
   return {
     kind: 'agent',
     userId: member.id,

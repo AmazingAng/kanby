@@ -187,6 +187,7 @@ type TaskAcceptanceCriterionRow = {
   id: string;
   task_id: string;
   body: string;
+  created_by?: string | null;
   completed: number;
   verifier: CriterionVerifier | null;
   workflow: string | null;
@@ -1293,6 +1294,22 @@ async function pendingCriterionReview(
     .first<{ acceptor_user_id: string }>();
 }
 
+// Agents may maintain the acceptance items agents wrote, but not weaken or
+// remove the ones a member wrote: created_by is a user id for members and a
+// token id for agents.
+async function criterionWrittenByMember(
+  db: D1Database,
+  createdBy: string | null | undefined,
+) {
+  if (!createdBy) return false;
+  return Boolean(
+    await db
+      .prepare('SELECT 1 FROM users WHERE id = ?')
+      .bind(createdBy)
+      .first(),
+  );
+}
+
 function criterionMaintainerRequired() {
   return new CriterionVerificationError(
     403,
@@ -1452,7 +1469,7 @@ export async function updateAcceptanceCriterion(
   const db = database();
   const current = await db
     .prepare(
-      'SELECT body, completed, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
+      'SELECT body, completed, verifier, workflow, evidence, verified_by, created_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
     )
     .bind(input.id, taskId, projectId)
     .first<
@@ -1464,6 +1481,7 @@ export async function updateAcceptanceCriterion(
         | 'workflow'
         | 'evidence'
         | 'verified_by'
+        | 'created_by'
       >
     >();
   if (!current) return null;
@@ -1486,7 +1504,9 @@ export async function updateAcceptanceCriterion(
   if (contractChanged) {
     if (
       actor.source === 'agent' &&
-      (current.verifier === 'human' || current.verifier === 'ci')
+      (current.verifier === 'human' ||
+        current.verifier === 'ci' ||
+        (await criterionWrittenByMember(db, current.created_by)))
     )
       throw criterionMaintainerRequired();
     if (verifier === 'ci' || current.verifier === 'ci')
@@ -1653,14 +1673,20 @@ export async function deleteAcceptanceCriterion(
   const db = database();
   const current = await db
     .prepare(
-      'SELECT body, verifier FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
+      'SELECT body, verifier, created_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
     )
     .bind(input.id, taskId, projectId)
-    .first<Pick<TaskAcceptanceCriterionRow, 'body' | 'verifier'>>();
+    .first<
+      Pick<TaskAcceptanceCriterionRow, 'body' | 'verifier' | 'created_by'>
+    >();
   if (!current) return null;
   if (await pendingCriterionReview(db, projectId, taskId))
     throw criterionContractLocked();
-  if (current.verifier === 'human' && actor.source === 'agent')
+  if (
+    actor.source === 'agent' &&
+    (current.verifier === 'human' ||
+      (await criterionWrittenByMember(db, current.created_by)))
+  )
     throw criterionMaintainerRequired();
   if (current.verifier === 'ci')
     await requireCriterionWorkflowOwner(projectId, actor);

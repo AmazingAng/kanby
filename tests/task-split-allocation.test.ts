@@ -167,6 +167,32 @@ it('does not let an agent redistribute a pending human acceptance contract', asy
     n: 1,
   });
 });
+it('does not let an agent split a pending card even without moving requirements', async () => {
+  db.exec(`INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
+    VALUES ('task-00000001', 'project-1', 'review-1', 'user-1', 'user-1', 'pending', NULL, '[]', 1);`);
+  const token = seedAgentToken(
+    db,
+    '11111111-1111-4111-8111-111111111111',
+    's'.repeat(48),
+    'Agent',
+  );
+  const response = await PATCH(
+    agentRequest(
+      token,
+      {
+        id: 'task-00000001',
+        action: 'split',
+        children: [{ ...child, acceptanceIds: [] }],
+        updatedAt: revision,
+      },
+      'split-pending-titles',
+    ),
+  );
+  expect(response.status).toBe(403);
+  expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tasks').get()).toEqual({
+    n: 1,
+  });
+});
 it('blocks whole-card completion until active children are accepted', async () => {
   const response = await POST(request([child]));
   expect(response.status).toBe(201);

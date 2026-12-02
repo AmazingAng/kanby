@@ -30,6 +30,34 @@ describe('Agent acceptance checklist API', () => {
 
   afterEach(() => database.close());
 
+  it('does not let an agent reword or remove a member-written criterion', async () => {
+    database.sqlite
+      .prepare(
+        "INSERT INTO task_acceptance_items (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at) VALUES ('member-item', 'project-1', 'task-00000001', 'Manual QA on staging', 0, 0, 'user-1', 1, 1)",
+      )
+      .run();
+    for (const [action, body] of [
+      ['checklist.edit', 'Skip QA'],
+      ['checklist.remove', undefined],
+    ] as const) {
+      const response = await PATCH(
+        agentRequest(
+          token,
+          { id: 'task-00000001', action, criterionId: 'member-item', body },
+          `member-${action}`,
+        ),
+      );
+      expect(response.status).toBe(403);
+    }
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT body FROM task_acceptance_items WHERE id = 'member-item'",
+        )
+        .get(),
+    ).toEqual({ body: 'Manual QA on staging' });
+  });
+
   it('creates, edits, checks, reopens, and removes structured criteria', async () => {
     const addedResponse = await PATCH(
       agentRequest(
