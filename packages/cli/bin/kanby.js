@@ -436,6 +436,7 @@ Usage:
   kanby task checklist edit <ref> <item-number-or-id> <criterion>
   kanby task checklist check|uncheck|remove <ref> <item-number-or-id> [--evidence <text>]
   kanby task create <title> [--status <status>] [--note <text>] [--due YYYY-MM-DD]
+                         [--ownerId <member-id>] [--turnUserId <member-id>]
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
   kanby task split <ref> <title> [<title> ...]
   kanby task split <ref> --plan <plan.json> [--json]
@@ -730,6 +731,10 @@ async function main() {
 
   if (command === 'create') {
     if (!first) throw new Error('Task title is required');
+    const ownerId = option('ownerId', undefined);
+    const turnUserId = option('turnUserId', undefined);
+    if (ownerId === true || turnUserId === true)
+      throw new Error('--ownerId and --turnUserId require a member ID');
     const data = await api('/api/v1/tasks', {
       method: 'POST',
       headers: {
@@ -742,6 +747,8 @@ async function main() {
         status: option('status', 'ideas'),
         note: option('note', ''),
         due: option('due', undefined),
+        ownerId,
+        turnUserId,
       }),
     });
     out(data, (item) => `Created ${taskLine(item)}`);

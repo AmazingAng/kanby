@@ -19,6 +19,7 @@ import {
   AcceptanceCriteriaLimitError,
   AcceptanceCriterionRevisionConflictError,
   getTaskById,
+  InvalidTaskAssigneeError,
   listTasks,
   TaskClaimConflictError,
   TaskHierarchyError,
@@ -43,6 +44,7 @@ import {
   checklistActions as checklistWireActions,
   taskTags,
 } from '@/packages/cli/bin/task-protocol.js';
+import { parseCreateAssignment } from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
 import { parseTaskDueDate } from '@/lib/task-due';
 import {
@@ -337,6 +339,13 @@ export async function POST(request: Request) {
       'Due must be a valid YYYY-MM-DD date or an empty string',
       400,
     );
+  const assignment = parseCreateAssignment(body);
+  if (!assignment.success)
+    return fail(
+      'invalid_owner',
+      'Provide valid owner and first-turn member IDs',
+      400,
+    );
   const idempotency = await idempotent(
     auth,
     request,
@@ -346,17 +355,30 @@ export async function POST(request: Request) {
   const replayed = replay(idempotency);
   if (replayed) return replayed;
   const note = typeof body.note === 'string' ? body.note.trim() : '';
-  const task = await runTaskCommand(
-    auth.projectId,
-    { kind: 'agent', identity: auth },
-    {
-      type: 'create',
-      title,
-      status,
-      due,
-      note: note.slice(0, 2000),
-    },
-  );
+  let task: TaskRecord;
+  try {
+    task = await runTaskCommand(
+      auth.projectId,
+      { kind: 'agent', identity: auth },
+      {
+        type: 'create',
+        title,
+        status,
+        due,
+        note: note.slice(0, 2000),
+        ...assignment.data,
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof InvalidTaskAssigneeError)) throw error;
+    if (idempotency.kind === 'acquired')
+      await abortIdempotentRequest(idempotency.reservation);
+    return fail(
+      'invalid_owner',
+      'Assignee or first-turn member is not in this project',
+      404,
+    );
+  }
   const response = { ok: true, data: publicTask(task) };
   if (idempotency.kind === 'acquired')
     await completeIdempotentRequest(idempotency.reservation, response, 201);

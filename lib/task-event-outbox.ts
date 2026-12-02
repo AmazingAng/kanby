@@ -25,18 +25,26 @@ export function prepareTaskEventNotification(
   event: TaskNotification,
   options?: {
     availableAt?: number;
+    resolveTaskLink?: boolean;
     submission?: boolean;
     onlyIfPreviousStatementChanged?: boolean;
   },
 ) {
+  const payload = options?.resolveTaskLink
+    ? `json_set(?, '$.projectSlug', (SELECT slug FROM projects WHERE id = ?),
+        '$.taskRef', COALESCE((SELECT 'KANBY-' || task_number FROM tasks WHERE id = ?), ?))`
+    : '?';
   return db
     .prepare(`INSERT INTO task_event_outbox (event_id, task_id, payload, review_guard, next_attempt_at)
-      SELECT ?, ?, ?, ?, ? WHERE (? = 0 OR changes() > 0) AND EXISTS (SELECT 1 FROM task_events WHERE id = ? AND task_id = ? AND project_id = ?)
+      SELECT ?, ?, ${payload}, ?, ? WHERE (? = 0 OR changes() > 0) AND EXISTS (SELECT 1 FROM task_events WHERE id = ? AND task_id = ? AND project_id = ?)
       ON CONFLICT(event_id) DO NOTHING`)
     .bind(
       eventId,
       event.taskId,
       JSON.stringify(event),
+      ...(options?.resolveTaskLink
+        ? [event.projectId, event.taskId, event.taskRef]
+        : []),
       options?.submission ? 1 : 0,
       options?.availableAt ?? Date.now(),
       options?.onlyIfPreviousStatementChanged ? 1 : 0,
@@ -57,7 +65,7 @@ async function eligibleRecipients(
       JOIN project_members pm ON pm.project_id = e.project_id
       WHERE e.id = ? AND e.project_id = ? AND e.task_id = ?
         AND (e.kind = 'comment.created' OR (
-          t.archived_at IS NULL AND t.turn_user_id = pm.user_id AND t.turn_since = e.created_at
+          t.archived_at IS NULL AND t.status <> 'shipped' AND t.turn_user_id = pm.user_id AND t.turn_since = e.created_at
           AND t.turn_reason = COALESCE(json_extract(e.metadata, '$.to.reason'), json_extract(e.metadata, '$.reason'))
         ))
         AND pm.user_id IN (SELECT value FROM json_each(?))`)

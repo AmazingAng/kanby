@@ -5,6 +5,7 @@ import {
 } from '@/lib/auth';
 import {
   getProjectRole,
+  InvalidTaskAssigneeError,
   listTasks,
   permanentlyDeleteArchivedTask,
   TaskRevisionConflictError,
@@ -14,6 +15,7 @@ import {
 import { attachmentStorage } from '@/lib/storage';
 import { TaskSubmissionError } from '@/lib/task-submissions';
 import { taskStatuses, taskTags } from '@/packages/cli/bin/task-protocol.js';
+import { parseCreateAssignment } from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
 import {
   isJsonContentType,
@@ -88,20 +90,32 @@ export async function POST(request: Request) {
     typeof body.status === 'string' && statuses.has(body.status as ColumnId)
       ? (body.status as ColumnId)
       : null;
-  if (!title || title.length > 160 || !status || !projectId)
+  const assignment = parseCreateAssignment(body);
+  if (
+    !title ||
+    title.length > 160 ||
+    !status ||
+    !projectId ||
+    !assignment.success
+  )
     return Response.json({ error: 'Invalid task' }, { status: 400 });
   if (!(await getProjectRole(projectId, user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
-  return Response.json(
-    {
-      task: await runTaskCommand(
-        projectId,
-        { kind: 'human', user },
-        { type: 'create', title, status },
-      ),
-    },
-    { status: 201 },
-  );
+  try {
+    const task = await runTaskCommand(
+      projectId,
+      { kind: 'human', user },
+      { type: 'create', title, status, ...assignment.data },
+    );
+    return Response.json({ task }, { status: 201 });
+  } catch (error) {
+    if (error instanceof InvalidTaskAssigneeError)
+      return Response.json(
+        { error: error.message, code: 'invalid_owner' },
+        { status: 404 },
+      );
+    throw error;
+  }
 }
 
 export async function PUT(request: Request) {
