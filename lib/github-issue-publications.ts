@@ -148,7 +148,7 @@ export async function routeGitHubIssue(input: {
     JOIN github_repositories gr ON gr.id = selected.repository_id AND gr.active = 1 AND gr.private = 1
     JOIN github_project_installations gpi ON gpi.project_id = t.project_id AND gpi.installation_id = gr.installation_id
     JOIN task_agent_claims claim ON claim.task_id = t.id AND claim.project_id = t.project_id
-    JOIN agent_tokens agent ON agent.id = claim.token_id AND agent.revoked_at IS NULL
+    JOIN agents agent ON agent.id = claim.token_id AND agent.status = 'active'
     WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL AND t.status <> 'shipped'
       AND (t.turn_reason IS NULL OR t.turn_reason = 'developing') AND claim.token_id = ? AND claim.lease_expires_at > ?
       AND NOT EXISTS (SELECT 1 FROM github_task_links link WHERE link.task_id = t.id AND link.project_id = t.project_id AND link.kind = 'issue')

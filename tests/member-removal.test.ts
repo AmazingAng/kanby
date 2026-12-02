@@ -45,6 +45,9 @@ describe('member removal', () => {
       .prepare("UPDATE agent_tokens SET user_id = 'user-2' WHERE id = ?")
       .run(tokenId);
     database.sqlite
+      .prepare("UPDATE agents SET sponsor_user_id = 'user-2' WHERE id = ?")
+      .run(tokenId);
+    database.sqlite
       .prepare(
         "INSERT INTO task_agent_claims (task_id, project_id, token_id, agent_name, lease_expires_at, created_at, updated_at) VALUES ('t', 'project-1', ?, 'bob-agent', ?, 1, 1)",
       )
@@ -83,6 +86,9 @@ describe('member removal', () => {
       .prepare(
         "UPDATE agent_tokens SET user_id = 'user-2', revoked_at = 1 WHERE id = ?",
       )
+      .run(tokenId);
+    database.sqlite
+      .prepare("UPDATE agents SET sponsor_user_id = 'user-2' WHERE id = ?")
       .run(tokenId);
     database.sqlite
       .prepare(

@@ -23,6 +23,7 @@ import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import { revokeAgentToken } from '@/lib/agent';
 import { listTurnQueue } from '@/lib/turns';
 import {
+  applyMigrationFile,
   applyMigrations,
   createMigratedDatabase,
   TestD1Database,
@@ -1627,6 +1628,7 @@ describe('agent submission and human acceptance', () => {
     expect(JSON.parse(migrated.snapshot)).toEqual(original);
     db.exec(readFileSync('drizzle/0034_github_pr_delivery_roles.sql', 'utf8'));
     db.exec(readFileSync('drizzle/0035_subtask_reviewer.sql', 'utf8'));
+    applyMigrationFile(db, '0040_agents.sql');
     expect((await getTask(projectId, id))?.submission).toMatchObject({
       id: 'old-snapshot',
       state: 'stale',
@@ -1702,6 +1704,8 @@ describe('agent submission and human acceptance', () => {
       '0036_review_integrity.sql',
       '0037_review_hardening.sql',
       '0038_stage_reviews.sql',
+      '0039_finished_task_cleanup.sql',
+      '0040_agents.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

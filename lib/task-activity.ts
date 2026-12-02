@@ -326,8 +326,8 @@ export async function listProjectAgentStates(
       `SELECT c.task_id, c.agent_name, c.lease_expires_at, c.updated_at,
         e.body AS latest_progress, e.created_at AS latest_progress_at, u.name AS owner_name
        FROM task_agent_claims c
-       LEFT JOIN agent_tokens at ON at.id = c.token_id
-       LEFT JOIN users u ON u.id = at.user_id
+       LEFT JOIN agents at ON at.id = c.token_id
+       LEFT JOIN users u ON u.id = at.sponsor_user_id
        LEFT JOIN task_events e ON e.id = (
          SELECT recent.id FROM task_events recent
          WHERE recent.project_id = c.project_id

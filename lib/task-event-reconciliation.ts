@@ -37,8 +37,8 @@ export async function reconcileTaskEvents() {
         c.created_at, 'legacy-agent:' || c.id, c.id
       FROM candidates c
       JOIN task_event_reconciliation_log l ON l.source_id = c.id AND l.disposition = 'backfilled'
-      LEFT JOIN agent_tokens a ON a.id = c.token_id AND a.project_id = c.project_id
-      LEFT JOIN users u ON u.id = a.user_id
+      LEFT JOIN agents a ON a.id = c.token_id AND a.project_id = c.project_id
+      LEFT JOIN users u ON u.id = a.sponsor_user_id
       WHERE true ON CONFLICT(legacy_agent_update_id) DO NOTHING`),
     db.prepare(`UPDATE task_event_reconciliation SET cursor = COALESCE(
       (SELECT MAX(legacy_position) FROM (${candidateRows})), cursor)

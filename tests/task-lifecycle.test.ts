@@ -18,6 +18,7 @@ import {
 import { appendTaskActivity } from '@/lib/task-activity';
 
 import {
+  applyMigrationFile,
   applyMigrations,
   createMigratedDatabase,
   TestD1Database,
@@ -233,6 +234,7 @@ describe('task archive and permanent deletion', () => {
       '0035_subtask_reviewer.sql',
     ])
       database.exec(readFileSync(`drizzle/${file}`, 'utf8'));
+    applyMigrationFile(database, '0040_agents.sql');
     expect((await listTasks('project-1'))[0]).toMatchObject({
       id: active.id,
       status: 'ideas',
