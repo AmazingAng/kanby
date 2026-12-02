@@ -3461,6 +3461,22 @@ export function KanbanApp({
     }
   }
 
+  const syncErrorBanner = syncError && (
+    <div
+      role="alert"
+      className="mb-4 flex w-full shrink-0 items-center justify-between gap-3 rounded-2xl border border-[#c94032]/20 bg-[#c94032]/5 px-4 py-3 text-left text-xs text-[#9d3026]"
+    >
+      <p>{syncError}</p>
+      <button
+        type="button"
+        aria-label="关闭错误提示"
+        onClick={() => setSyncError('')}
+      >
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
+
   if (!auth) {
     return (
       <main className="grid min-h-screen place-items-center bg-background">
@@ -3806,15 +3822,7 @@ export function KanbanApp({
                 </div>
               )}
             </div>
-            {syncError && (
-              <button
-                onClick={() => setSyncError('')}
-                className="mb-4 flex w-full items-center justify-between rounded-2xl border border-[#c94032]/20 bg-[#c94032]/5 px-4 py-3 text-left text-xs text-[#9d3026]"
-              >
-                <span>{syncError}</span>
-                <X className="size-3.5" />
-              </button>
-            )}
+            {!taskDraft && syncErrorBanner}
             {!isDemo && boardView === 'turns' ? (
               <TurnQueue
                 items={turnQueue}
@@ -4293,6 +4301,7 @@ export function KanbanApp({
                 <X />
               </Button>
             </div>
+            {syncErrorBanner}
             {draftConflict?.remote.id === taskDraft.id && (
               <div
                 role="alert"
