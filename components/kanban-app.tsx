@@ -1,5 +1,6 @@
 'use client';
 
+import { StageReviewPanel } from '@/components/stage-review-panel';
 import { TaskSplitPlanner } from '@/components/task-split-planner';
 import type { SplitChild } from '@/lib/task-split-schema';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
@@ -5167,13 +5168,30 @@ export function KanbanApp({
                     )}
                   </div>
                   <AgentPresenceList sessions={editedTask?.agentPresence} />
+                  {!isDemo && editedTask && activeProjectId && (
+                    <StageReviewPanel
+                      key={`${activeProjectId}:${editedTask.id}`}
+                      projectId={activeProjectId}
+                      taskId={editedTask.id}
+                      userId={auth?.user?.id ?? null}
+                      owner={activeProject?.role === 'owner'}
+                      members={assignableMembers}
+                      criteria={editedTask.acceptanceCriteria ?? []}
+                      links={
+                        editedTask.githubLinks ??
+                        (editedTask.githubLink ? [editedTask.githubLink] : [])
+                      }
+                      submission={editedTask.submission}
+                      shipped={editedTask.status === 'shipped'}
+                    />
+                  )}
                   {editedTask?.submission && (
                     <div className="space-y-3 rounded-2xl border border-ink/10 bg-canvas p-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <Label>
                           {editedTask.submission.state === 'stale'
-                            ? '交付已变化'
-                            : '待验收'}
+                            ? '整卡交付已变化'
+                            : '整卡待验收'}
                         </Label>
                         <span className="text-xs text-ink-subtle">
                           {editedTask.turn?.label}
@@ -5296,7 +5314,7 @@ export function KanbanApp({
                               >
                                 {auth?.user?.id ===
                                 editedTask.submission.acceptorId
-                                  ? '通过验收'
+                                  ? '通过整卡验收'
                                   : '接管并通过'}
                               </Button>
                               <Button

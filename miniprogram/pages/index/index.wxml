@@ -49,7 +49,7 @@
             <text class="inbox-marker inbox-marker-{{group.id}}" /><text>{{group.label}}</text><text class="inbox-count">{{group.items.length}}</text>
           </view>
           <view wx:if="{{group.id !== 'agent' || agentQueueExpanded}}" class="inbox-items">
-            <view wx:for="{{group.items}}" wx:key="taskId" class="task-row" hover-class="task-row-pressed" data-id="{{item.taskId}}" bindtap="openTask" role="button" aria-label="{{item.title}}">
+            <view wx:for="{{group.items}}" wx:key="queueKey" class="task-row" hover-class="task-row-pressed" data-id="{{item.taskId}}" bindtap="openTask" role="button" aria-label="{{item.title}}">
               <view class="task-row-content">
                 <view class="task-meta"><text class="task-ref">{{item.ref}}</text><text class="turn-label">{{group.id === 'agent' && item.turn ? item.turn.label : item.displayReason}}</text><text wx:if="{{item.mentionCount && (item.type === 'turn' || item.mentionCount > 1)}}" class="inbox-mentions">@ {{item.mentionCount}}</text><text wx:if="{{item.waitLabel}}" class="inbox-age">已等 {{item.waitLabel}}</text></view>
                 <view class="task-title">{{item.title}}</view>
@@ -100,12 +100,23 @@
           <button size="mini" wx:if="{{task.hasLongNote}}" class="text-action" bindtap="toggleDescription">{{descriptionExpanded ? '收起说明 −' : '展开完整说明 ＋'}}</button>
         </view>
         <view class="detail-section">
+          <view wx:if="{{reviews.length}}" class="section-label">阶段验收 · 开发继续</view>
+          <view wx:for="{{reviews}}" wx:key="id" class="stage-review">
+            <view class="section-header"><text>{{item.title}}</text><text class="caption">{{item.stateLabel}}</text></view>
+            <view class="stage-scope">{{item.scope}}</view>
+            <view wx:for="{{item.evidence}}" wx:for-item="proof" wx:key="*this" class="caption">{{proof}}</view>
+            <view wx:if="{{item.note}}" class="caption">验收反馈：{{item.note}}</view>
+            <view wx:if="{{item.status === 'pending' && item.canReview}}" class="stage-actions">
+              <button size="mini" disabled="{{busy || !detailReady || item.state === 'stale'}}" data-id="{{item.id}}" data-action="approve" bindtap="decideStage">通过本阶段</button>
+              <button size="mini" disabled="{{busy || !detailReady}}" data-id="{{item.id}}" data-action="request_changes" bindtap="decideStage">需要修改</button>
+            </view>
+          </view>
           <view class="section-header"><view class="section-label">验收清单</view><text class="section-count">{{task.completedCount}} / {{task.totalCount}}</text></view>
           <view wx:if="{{!task.totalCount}}" class="muted">暂无验收项</view>
           <view class="checklist">
             <button size="mini" wx:for="{{task.acceptanceCriteria}}" wx:key="id" class="criterion {{item.completed ? 'criterion-completed' : ''}}" data-id="{{item.id}}" disabled="{{busy || !detailReady || item.verifier === 'agent' || item.verifier === 'ci'}}" bindtap="check"><view class="check-box {{item.completed ? 'check-box-checked' : ''}}">{{item.completed ? '✓' : ''}}</view><text class="criterion-text">{{item.body}}{{item.verifierLabel ? ' · ' + item.verifierLabel : ''}}{{item.evidence ? '\n' + item.evidence : ''}}</text></button>
           </view>
-          <button size="mini" wx:if="{{task.status === 'building'}}" class="primary accept-button" disabled="{{busy || !detailReady || task.completedCount !== task.totalCount}}" bindtap="accept">确认验收完成<text>↗</text></button>
+          <button size="mini" wx:if="{{task.status === 'building'}}" class="primary accept-button" disabled="{{busy || !detailReady || task.completedCount !== task.totalCount}}" bindtap="accept">确认整卡完成<text>↗</text></button>
           <view wx:if="{{task.status === 'building' && task.completedCount !== task.totalCount}}" class="caption">检查并勾选全部验收项后，即可确认完成</view>
         </view>
         <view wx:if="{{task.attachments.length || task.githubLinks.length}}" class="detail-section">

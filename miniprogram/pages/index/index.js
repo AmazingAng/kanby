@@ -97,6 +97,7 @@ Page({
     busy: false,
     writing: false,
     loaded: false,
+    reviews: [],
     detailReady: false,
     selectedPreview: null,
     viewMode: 'queue',
@@ -350,6 +351,20 @@ Page({
       }
       const content = {
         task: taskView(result.task),
+        reviews: (result.reviews || []).map((review) => ({
+          ...review,
+          canReview:
+            review.reviewerId === this.data.user?.id ||
+            this.data.projects.some(
+              (p) => p.id === context.projectId && p.role === 'owner',
+            ),
+          stateLabel: {
+            pending: '待验收',
+            stale: '交付已变化，请重新提交',
+            accepted: '已通过',
+            returned: '需修改',
+          }[review.state],
+        })),
         activity: result.activity.items.map(activityView),
         nextCursor: result.activity.nextCursor,
       };
@@ -407,10 +422,13 @@ Page({
             ...group,
             items: group.items.map((item) => ({
               ...item,
+              queueKey: item.review?.id || item.taskId,
               displayReason:
-                item.type === 'mention'
-                  ? item.mention?.by || '提到你'
-                  : item.turn?.reasonLabel || '轮到你',
+                item.type === 'review'
+                  ? `阶段验收 · ${item.review?.title || ''}`
+                  : item.type === 'mention'
+                    ? item.mention?.by || '提到你'
+                    : item.turn?.reasonLabel || '轮到你',
               displayNote: item.turn?.note || item.mention?.body || '',
               waitLabel: item.since > 0 ? waitingLabel(item.since, now) : '',
             })),
@@ -599,6 +617,37 @@ Page({
         ...(evidence ? { evidence } : {}),
       });
       if (this.isCurrent(context)) await this.loadContent();
+    }, true);
+  },
+  async decideStage(event) {
+    if (!this.canWrite()) return;
+    const review = (this.data.reviews || []).find(
+      (r) => r.id === event.currentTarget.dataset.id,
+    );
+    if (!review) return;
+    const action = event.currentTarget.dataset.action;
+    await this.run(async (context) => {
+      const note = await new Promise((resolve) =>
+        wx.showModal({
+          title: action === 'approve' ? '通过本阶段' : '需要修改',
+          content: '只记录本阶段的结果，整卡开发继续。',
+          editable: true,
+          placeholderText: '填写验收结果和原因',
+          success: (r) => resolve(r.confirm ? (r.content || '').trim() : ''),
+          fail: () => resolve(''),
+        }),
+      );
+      if (!note || !this.isCurrent(context)) return;
+      await this.requestTasks('tasks', 'POST', {
+        action: 'stage_review',
+        projectId: context.projectId,
+        taskId: context.taskId,
+        review: { action, id: review.id, revision: review.revision, note },
+      });
+      if (this.isCurrent(context)) {
+        this._lists = {};
+        await this.loadContent();
+      }
     }, true);
   },
   async accept() {

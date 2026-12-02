@@ -358,6 +358,10 @@ function nextLines(data) {
     lines.push(
       `${item.ref}\t${item.turn?.reasonLabel ?? ''}\t${item.turn?.label ?? ''}\twaiting ${waited(item.waitingMs)}\t${item.unreadCount ? `${item.unreadCount} new` : ''}\t${item.title}${item.turn?.note ? `\n  ${item.turn.note}` : ''}`,
     );
+  for (const item of data.reviews ?? [])
+    lines.push(
+      `${item.ref}\t阶段验收 ${item.review.title}\t等待人工验收，开发可以继续`,
+    );
   lines.push(data.mentions.length ? '\nMentions:' : '\nMentions: none open');
   for (const item of data.mentions)
     lines.push(
@@ -438,6 +442,7 @@ Usage:
   kanby task create <title> [--status <status>] [--note <text>] [--due YYYY-MM-DD]
                          [--ownerId <member-id>] [--turnUserId <member-id>]
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
+  kanby task review <ref> [--plan <stage.json>] [--json]
   kanby task split <ref> <title> [<title> ...]
   kanby task split <ref> --plan <plan.json> [--json]
   kanby task claim <ref> [--lease 15]
@@ -946,6 +951,40 @@ async function main() {
     if (!message) throw new Error('Progress message is required');
     const data = await mutate(first, 'progress', { message });
     out(data, (item) => `Progress recorded at ${date(item.createdAt)}`);
+    return;
+  }
+  if (command === 'review') {
+    if (!first) throw new Error('Task ref is required');
+    const planFile = option('plan', undefined);
+    if (planFile === undefined) {
+      const reviews = await api(
+        `/api/v1/reviews?taskId=${encodeURIComponent(first)}`,
+      );
+      out(
+        reviews,
+        (items) =>
+          items
+            .map((r) => `${r.id} v${r.revision} ${r.state} ${r.title}`)
+            .join('\n') || 'No stage reviews',
+      );
+      return;
+    }
+    if (typeof planFile !== 'string' || (await stat(planFile)).size > 64 * 1024)
+      throw new Error('Review plan must be a JSON file of at most 64 KiB');
+    const plan = JSON.parse(await readFile(planFile, 'utf8'));
+    if (!plan || !['create', 'resubmit'].includes(plan.action) || !plan.id)
+      throw new Error(
+        'Review plan requires a stable UUID id and action create or resubmit',
+      );
+    const result = await api('/api/v1/reviews', {
+      method: 'POST',
+      body: JSON.stringify({ ...plan, taskId: first }),
+    });
+    out(
+      result,
+      (r) =>
+        `Stage ${r.title}: ${r.state} (v${r.revision}); development continues`,
+    );
     return;
   }
   if (command === 'split') {

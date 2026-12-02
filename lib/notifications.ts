@@ -12,7 +12,8 @@ export type NotificationEventKind =
   | 'turn.changed'
   | 'turn.rejected'
   | 'submission.stale'
-  | 'mention';
+  | 'mention'
+  | 'stage.review';
 
 export type NotificationChannelRecord = {
   id: string;
@@ -338,13 +339,15 @@ function notificationHeadline(
   recipientNames: string[],
 ) {
   const who = recipientNames.join('、');
-  return event.kind === 'submission.stale'
-    ? `${event.taskRef} 交付已变化，请重新提交验收`
-    : event.kind === 'mention'
-      ? `${event.actorName} 在 ${event.taskRef} 提到了 ${who}`
-      : event.kind === 'turn.rejected'
-        ? `${event.taskRef} 验收被 ${event.actorName} 打回，轮到 ${who}`
-        : `${event.taskRef} 轮到 ${who}${event.reasonLabel ? `（${event.reasonLabel}）` : ''}`;
+  return event.kind === 'stage.review'
+    ? `${event.taskRef} ${event.reasonLabel ?? '阶段验收更新'}`
+    : event.kind === 'submission.stale'
+      ? `${event.taskRef} 交付已变化，请重新提交验收`
+      : event.kind === 'mention'
+        ? `${event.actorName} 在 ${event.taskRef} 提到了 ${who}`
+        : event.kind === 'turn.rejected'
+          ? `${event.taskRef} 验收被 ${event.actorName} 打回，轮到 ${who}`
+          : `${event.taskRef} 轮到 ${who}${event.reasonLabel ? `（${event.reasonLabel}）` : ''}`;
 }
 
 export function notificationText(

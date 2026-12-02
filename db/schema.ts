@@ -1368,3 +1368,43 @@ export const meowAccounts = sqliteTable('meow_accounts', {
   lastError: text('last_error'),
   updatedAt: integer('updated_at').notNull(),
 });
+
+export const taskStageReviews = sqliteTable(
+  'task_stage_reviews',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    submitterKind: text('submitter_kind').notNull(),
+    submitterId: text('submitter_id').notNull(),
+    submitterUserId: text('submitter_user_id').notNull(),
+    reviewerId: text('reviewer_id').notNull(),
+    plan: text('plan').notNull(),
+    initialPlan: text('initial_plan').notNull(),
+    snapshot: text('snapshot').notNull(),
+    status: text('status').notNull(),
+    revision: integer('revision').notNull().default(1),
+    submittedAt: integer('submitted_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    note: text('note'),
+  },
+  (table) => [
+    index('idx_stage_review_inbox').on(
+      table.projectId,
+      table.reviewerId,
+      table.status,
+      table.submittedAt,
+    ),
+    index('idx_stage_review_task').on(table.taskId),
+    check('stage_kind', sql`${table.submitterKind} IN ('human','agent')`),
+    check(
+      'stage_status',
+      sql`${table.status} IN ('pending','accepted','returned')`,
+    ),
+    check('stage_plan', sql`json_valid(${table.plan})`),
+  ],
+);
