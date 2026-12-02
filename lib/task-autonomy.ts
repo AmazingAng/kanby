@@ -37,16 +37,27 @@ export async function autoAcceptIfEligible(projectId: string, taskId: string) {
   const facts = await db
     .prepare(
       `SELECT
-        (SELECT COUNT(*) FROM task_acceptance_items WHERE task_id = ?1 AND project_id = ?2 AND verifier = 'human') AS human_items,
-        (SELECT COUNT(*) FROM task_acceptance_items WHERE task_id = ?1 AND project_id = ?2 AND completed = 0) AS open_items,
-        (SELECT COUNT(*) FROM task_acceptance_items WHERE task_id = ?1 AND project_id = ?2
+        (SELECT COUNT(*) FROM task_acceptance_items WHERE task_id = ? AND project_id = ? AND verifier = 'human') AS human_items,
+        (SELECT COUNT(*) FROM task_acceptance_items WHERE task_id = ? AND project_id = ? AND completed = 0) AS open_items,
+        (SELECT COUNT(*) FROM task_acceptance_items WHERE task_id = ? AND project_id = ?
           AND verifier IN ('agent', 'ci') AND completed = 1) AS verified_items,
-        (SELECT COUNT(*) FROM github_task_links WHERE task_id = ?1 AND project_id = ?2
+        (SELECT COUNT(*) FROM github_task_links WHERE task_id = ? AND project_id = ?
           AND kind = 'pull_request' AND delivery_role = 'required') AS required_prs,
-        (SELECT COUNT(*) FROM github_task_links WHERE task_id = ?1 AND project_id = ?2
+        (SELECT COUNT(*) FROM github_task_links WHERE task_id = ? AND project_id = ?
           AND kind = 'pull_request' AND delivery_role = 'required' AND state <> 'merged') AS unmerged_prs`,
     )
-    .bind(taskId, projectId)
+    .bind(
+      taskId,
+      projectId,
+      taskId,
+      projectId,
+      taskId,
+      projectId,
+      taskId,
+      projectId,
+      taskId,
+      projectId,
+    )
     .first<Eligibility>();
   if (
     !facts ||
