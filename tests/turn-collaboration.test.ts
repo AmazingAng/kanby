@@ -181,6 +181,9 @@ describe('turn parsing helpers', () => {
     expect(activityVisibility('comment.created')).toBe('conversation');
     expect(activityVisibility('agent.heartbeat')).toBe('record');
     expect(activityVisibility('github.ci.success')).toBe('record');
+    expect(activityVisibility('submission.changes_requested')).toBe(
+      'conversation',
+    );
   });
 
   it('accepts only official bot webhooks and never reveals them', () => {

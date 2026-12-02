@@ -238,7 +238,7 @@ Example plan (generate and retain a fresh UUID for `id`; reuse the exact plan fo
 }
 ```
 
-Only selected PR heads/check contracts and agent/CI proofs affect this review's freshness. Evidence is frozen in the request; new unrelated evidence or PRs do not silently join its scope. Reviewer approval does not complete the card or auto-check parent criteria. Required stages must be accepted at the current version before whole-card completion.
+Only selected PR heads/check contracts and agent/CI proofs affect this review's freshness. Evidence is frozen in the request; new unrelated evidence or PRs do not silently join its scope. Reviewer approval does not complete the card or auto-check parent criteria. Required stages must be accepted at the current version before whole-card completion. If a required stage can no longer pass (its selected item was deleted or split away, or its PR closed unmerged), ask the stage reviewer or project owner to waive it on the web; agents cannot waive.
 
 If a whole-card submission was made for just this stage, add `convertSubmissionId` from task context. Only its original submitting token, designated reviewer or project owner can convert it. This atomically preserves the old history, restores development, and creates the stage request without moving or weakening checklist requirements. Do not convert a production card unless requested.
 
