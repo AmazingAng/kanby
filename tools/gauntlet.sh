@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-EXPECTED_LAYERS=26
+EXPECTED_LAYERS=27
 COMPLETED_LAYERS=0
 
 check_cli_contract() {
@@ -38,6 +38,7 @@ run_layer "GitHub Issue publication coverage" npm run test:github-publication
 run_layer "Meow credential and sender coverage" npm run test:meow
 run_layer "subtask allocation coverage" npm run test:split
 run_layer "stage acceptance coverage" npm run test:stages
+run_layer "Agent approval identity coverage" npm run test:agent-approval
 run_layer "stage acceptance negative controls" node tools/check-stage-mutants.mjs
 run_layer "TypeScript" npx tsc --noEmit
 run_layer "lint" npm run lint

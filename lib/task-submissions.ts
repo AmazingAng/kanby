@@ -1,3 +1,4 @@
+import { approvalPrincipal, approvalActorGuard } from '@/lib/review-actor';
 import { stageCompleteSql } from '@/lib/stage-review-snapshot';
 import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import { database } from '@/lib/db';
@@ -687,6 +688,7 @@ type Review = {
   task: ReviewTask;
   actor: TaskActivityActor;
   takeover: boolean;
+  reviewerUserId: string;
 };
 
 export async function prepareTaskReview(
@@ -763,19 +765,27 @@ export async function prepareTaskReview(
       );
     return null;
   }
+  const reviewerUserId =
+    actor && (decision === 'approve' || actor.source !== 'agent')
+      ? await approvalPrincipal(
+          db,
+          projectId,
+          actor.actorId,
+          actor.source === 'agent',
+        )
+      : null;
   const member =
-    actor &&
-    actor.source !== 'agent' &&
+    reviewerUserId &&
     (await db
       .prepare(
         'SELECT role FROM project_members WHERE project_id = ? AND user_id = ?',
       )
-      .bind(projectId, actor.actorId)
+      .bind(projectId, reviewerUserId)
       .first<{ role: string }>());
   if (
     !actor ||
     !member ||
-    (member.role !== 'owner' && actor.actorId !== submission.acceptor_user_id)
+    (member.role !== 'owner' && reviewerUserId !== submission.acceptor_user_id)
   )
     throw new TaskSubmissionError(
       403,
@@ -809,7 +819,8 @@ export async function prepareTaskReview(
     submission,
     actor,
     task,
-    takeover: actor.actorId !== submission.acceptor_user_id,
+    takeover: reviewerUserId !== submission.acceptor_user_id,
+    reviewerUserId: reviewerUserId!,
   };
 }
 
@@ -823,11 +834,18 @@ function reviewerSql(fresh: boolean) {
 
 export function statusReviewGuard(status: ColumnId, review: Review | null) {
   if (status === 'building') return { sql: '1', values: [] };
-  if (status === 'shipped' && review)
+  if (status === 'shipped' && review) {
+    const guard = approvalActorGuard(
+      review.submission.project_id,
+      review.actor.actorId,
+      review.reviewerUserId,
+      review.actor.source === 'agent',
+    );
     return {
-      sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql}`,
-      values: [review.actor.actorId, review.submission.id],
+      sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql} AND (${guard.sql})`,
+      values: [review.reviewerUserId, review.submission.id, ...guard.values],
     };
+  }
   return {
     sql: `(status = ? OR (NOT ${status === 'shipped' ? `${anySubmissionSql} AND NOT ${uncheckedTypedCriterionSql} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql}` : pendingSubmissionSql}))`,
     values: [status],
@@ -890,6 +908,7 @@ export function finalizeTaskReview(
         metadata: {
           submissionId: submission.id,
           takeover,
+          reviewerUserId: review.reviewerUserId,
           ...(returned ? { returnedToUserId: returned.recipient.userId } : {}),
           ...(!returned && approval?.evidence?.length
             ? { approvalEvidence: approval.evidence }

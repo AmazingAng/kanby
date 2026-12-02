@@ -2063,14 +2063,20 @@ export async function updateTask(
     TaskSubmissionError,
   } = await import('@/lib/task-submissions');
   if (
-    input.agentTokenId &&
+    (input.agentTokenId || input.activity?.actor.source === 'agent') &&
     input.status !== existing.status &&
-    (existing.status === 'shipped' || input.status === 'shipped')
+    (existing.status === 'shipped' || input.status === 'shipped') &&
+    !(
+      input.status === 'shipped' &&
+      input.requireSubmission &&
+      input.expectedSubmissionId &&
+      input.activity?.actor.source === 'agent'
+    )
   )
     throw new TaskSubmissionError(
       403,
       'requires_human_acceptance',
-      '只有人可以通过验收或重开已完成的卡片',
+      '请通过明确的验收命令完成卡片；重开已完成卡片仍需人工操作',
     );
   if (input.status === 'ideas' && existing.status === 'building') {
     const pending = await db

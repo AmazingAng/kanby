@@ -45,7 +45,10 @@ import {
   checklistActions as checklistWireActions,
   taskTags,
 } from '@/packages/cli/bin/task-protocol.js';
-import { parseCreateAssignment } from '@/lib/task-command-schema';
+import {
+  parseCreateAssignment,
+  taskCommandSchema,
+} from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
 import { parseTaskDueDate } from '@/lib/task-due';
 import {
@@ -456,7 +459,29 @@ export async function PATCH(request: Request) {
 
   let response: unknown;
   try {
-    if (action === 'claim') {
+    if (action === 'approve') {
+      const command = taskCommandSchema.safeParse({
+        type: 'approve',
+        taskId: task.id,
+        expectedUpdatedAt: body.updatedAt,
+        expectedSubmissionId: body.submissionId,
+        approval: body.approval,
+        mode: 'submission',
+      });
+      if (!command.success || command.data.type !== 'approve')
+        return reject(
+          'invalid_approval',
+          'Approval requires a valid task revision, submission ID and approval details',
+          400,
+        );
+      const updated = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        command.data,
+      );
+      if (!updated) return reject('not_found', 'Task not found', 404);
+      response = { ok: true, data: publicTask(updated) };
+    } else if (action === 'claim') {
       const result = await claimTask(
         auth,
         task.id,
@@ -949,7 +974,7 @@ export async function PATCH(request: Request) {
     } else {
       return reject(
         'invalid_action',
-        'Action must be update, split, claim, heartbeat, progress, comment, handoff, submit, evidence.add, release, link, issue.route, or checklist.*',
+        'Action must be approve, update, split, claim, heartbeat, progress, comment, handoff, submit, evidence.add, release, link, issue.route, or checklist.*',
         400,
       );
     }

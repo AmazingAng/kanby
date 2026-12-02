@@ -49,7 +49,8 @@
     "test:mini": "vitest run tests/weixin-mini.test.ts tests/weixin-mini-client.test.ts --coverage --coverage.include=lib/weixin-mini.ts --coverage.include=app/api/mini/**/route.ts --coverage.thresholds.lines=100 --coverage.thresholds.statements=100 --coverage.thresholds.functions=100 --coverage.thresholds.branches=100",
     "test:meow": "vitest run tests/meow.test.ts --coverage --coverage.include=lib/meow.ts --coverage.include=app/api/meow/route.ts --coverage.thresholds.lines=90 --coverage.thresholds.statements=90 --coverage.thresholds.functions=100 --coverage.thresholds.branches=85",
     "test:split": "vitest run tests/task-split-allocation.test.ts tests/task-split-schema.test.ts tests/task-subtasks.test.ts --coverage --coverage.include=lib/task-split*.ts --coverage.thresholds.lines=95 --coverage.thresholds.statements=90 --coverage.thresholds.functions=100 --coverage.thresholds.branches=90",
-    "test:stages": "vitest run tests/stage-reviews.test.ts tests/cli-turns.test.ts --coverage --coverage.include=lib/stage-review*.ts --coverage.thresholds.lines=95 --coverage.thresholds.statements=90 --coverage.thresholds.functions=100 --coverage.thresholds.branches=85"
+    "test:stages": "vitest run tests/stage-reviews.test.ts tests/cli-turns.test.ts tests/agent-approval.test.ts --coverage --coverage.include=lib/stage-review*.ts --coverage.thresholds.lines=95 --coverage.thresholds.statements=90 --coverage.thresholds.functions=100 --coverage.thresholds.branches=85",
+    "test:agent-approval": "vitest run tests/agent-approval.test.ts tests/task-submissions.test.ts tests/stage-reviews.test.ts --coverage --coverage.include=lib/review-actor.ts --coverage.thresholds.lines=100 --coverage.thresholds.statements=100 --coverage.thresholds.branches=100 --coverage.thresholds.functions=100"
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",

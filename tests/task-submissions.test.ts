@@ -996,7 +996,7 @@ describe('agent submission and human acceptance', () => {
     expect(task().status).toBe('shipped');
   });
 
-  it('blocks all Agent entry points to shipped', async () => {
+  it('blocks Agent status shortcuts to shipped without an explicit approval', async () => {
     const old = await agent('complete');
     expect(old.status).toBe(410);
     expect(await old.json()).toMatchObject({

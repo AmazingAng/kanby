@@ -124,7 +124,7 @@ const decision = (
   note: 'checked',
   evidence: ['fresh proof'],
 });
-it('rejects agent approval even when token owner is the reviewer', async () => {
+it('rejects agent approval without a live scoped token', async () => {
   await runStageReview('project-1', agentActor, { action: 'create', ...base });
   await expect(
     runStageReview('project-1', agentActor, decision('approve')),
@@ -362,7 +362,7 @@ it('retains multiple review entries alongside the developer turn in inbox groupi
   expect(grouped.find((g) => g.id === 'acceptance')?.items).toHaveLength(2);
   expect(grouped.find((g) => g.id === 'agent')?.items).toHaveLength(1);
 });
-it('authenticates API and rejects agent review decisions at the server', async () => {
+it('authenticates API and allows the reviewer agent to approve at the server', async () => {
   const token = seedAgentToken(
     db,
     '22222222-2222-4222-8222-222222222222',
@@ -381,7 +381,7 @@ it('authenticates API and rejects agent review decisions at the server', async (
   );
   expect(create.status).toBe(200);
   const response = await agentPost(agentRequest(token, decision('approve')));
-  expect(response.status).toBe(403);
+  expect(response.status).toBe(200);
   const session = await createSessionToken(
     { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
     sessionSecret,

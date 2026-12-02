@@ -335,3 +335,163 @@ it('CLI creates/replays/lists stage requests through the real HTTP boundary and 
   expect(failed.status).not.toBe(0);
   expect(failed.stderr).toContain('验收请求已变化');
 });
+
+it('CLI approves a whole submission with revision, note and evidence as the actual agent', async () => {
+  const submitted = await runCli([
+    'task',
+    'submit',
+    'KANBY-7',
+    '--to',
+    'owner',
+    '--evidence',
+    'delivery proof',
+    '--json',
+  ]);
+  expect(submitted.status).toBe(0);
+  const context = JSON.parse(
+    (await runCli(['task', 'context', 'KANBY-7', '--json'])).stdout,
+  );
+  const noNote = await runCli(['task', 'approve', 'KANBY-7']);
+  expect(noNote.status).not.toBe(0);
+  expect(noNote.stderr).toContain('--note');
+  const stale = await runCli([
+    'task',
+    'approve',
+    'KANBY-7',
+    '--note',
+    'Verified',
+    '--revision',
+    '1',
+  ]);
+  expect(stale.status).not.toBe(0);
+  const result = await runCli([
+    'task',
+    'approve',
+    'KANBY-7',
+    '--note',
+    'Verified exact delivery',
+    '--evidence',
+    'review report',
+    '--revision',
+    String(context.task.updatedAt),
+    '--submission',
+    context.task.submission.id,
+    '--json',
+  ]);
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout).status).toBe('shipped');
+  const event = database.sqlite
+    .prepare(
+      "SELECT source,actor_id,metadata,body FROM task_events WHERE kind='submission.accepted'",
+    )
+    .get() as { metadata: string };
+  expect(event).toMatchObject({
+    source: 'agent',
+    actor_id: tokenId,
+    body: 'Verified exact delivery',
+  });
+  expect(JSON.parse(event.metadata).approvalEvidence).toEqual([
+    'review report',
+  ]);
+});
+it('CLI approves a selected stage or an explicit approval plan without completing the whole card', async () => {
+  const planPath = join(configRoot, 'stage-approve.json');
+  for (const [index, id] of [
+    '11111111-1111-4111-8111-111111111111',
+    '22222222-2222-4222-8222-222222222222',
+  ].entries()) {
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        action: 'create',
+        id,
+        title: `Stage ${index}`,
+        scope: 'dev abc',
+        reviewerId: 'user-1',
+        evidence: ['proof'],
+      }),
+    );
+    expect(
+      (await runCli(['task', 'review', 'KANBY-7', '--plan', planPath])).status,
+    ).toBe(0);
+    if (index === 0) {
+      expect(
+        (
+          await runCli([
+            'task',
+            'approve',
+            'KANBY-7',
+            '--review',
+            id,
+            '--note',
+            'Verified stage',
+            '--revision',
+            '99',
+          ])
+        ).status,
+      ).not.toBe(0);
+      const result = await runCli([
+        'task',
+        'approve',
+        'KANBY-7',
+        '--review',
+        id,
+        '--note',
+        'Verified stage',
+        '--revision',
+        '1',
+        '--json',
+      ]);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout).state).toBe('accepted');
+    } else {
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          action: 'approve',
+          id,
+          revision: 1,
+          note: 'Verified stage plan',
+        }),
+      );
+      expect(
+        (await runCli(['task', 'review', 'KANBY-7', '--plan', planPath]))
+          .status,
+      ).toBe(0);
+    }
+  }
+  expect(
+    database.sqlite
+      .prepare("SELECT status FROM tasks WHERE id='task-cli-0001'")
+      .get(),
+  ).toEqual({ status: 'building' });
+});
+it('CLI rejects missing pin values and ambiguous stage approval arguments', async () => {
+  for (const flags of [
+    ['--revision'],
+    ['--submission'],
+    ['--review'],
+    ['--review', 'missing'],
+    ['--review', 'missing', '--submission', 'x'],
+    ['--review', 'missing', '--evidence', 'proof'],
+    ['--evidence'],
+  ]) {
+    const result = await runCli([
+      'task',
+      'approve',
+      'KANBY-7',
+      '--note',
+      'verified',
+      ...flags,
+      '--json',
+    ]);
+    expect(result.status).not.toBe(0);
+  }
+  expect(
+    database.sqlite
+      .prepare(
+        "SELECT COUNT(*) AS n FROM task_events WHERE kind IN ('submission.accepted','stage.approve')",
+      )
+      .get(),
+  ).toEqual({ n: 0 });
+});

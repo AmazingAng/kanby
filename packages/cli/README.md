@@ -95,7 +95,7 @@ kanby task submit <ref> --evidence "All agreed tests passed" --json
 
 Repeat validation and `check` for each criterion, then re-read the list before
 submitting. Stable checklist IDs avoid selecting a different item after
-concurrent reordering. The task remains in `building` until the human reviewer
+concurrent reordering. The task remains in `building` until the authorized reviewer or their agent
 approves it. Use `kanby task evidence add <ref> <link-or-description>` to
 contribute evidence. The project member reviewing the delivery can request
 changes in the Web app. `task complete` is retired; use `task submit`.
@@ -222,6 +222,19 @@ CLI 0.9.0 supports independent stage reviews on one card. Use
 The plan contains a stable UUID `id`, `action: "create"`, title, scope/environment/version,
 reviewerId, existing acceptanceIds and pullRequests, and an evidence array.
 `required` defaults to true. Development status, claim and turn stay unchanged.
-Only human reviewers can approve. For resubmission use `action: "resubmit"`, the
+CLI 0.10.0 supports approval by an active task:write token owned by the designated reviewer or a project owner. For resubmission use `action: "resubmit"`, the
 request id/revision and updated evidence. See the repository skill's CLI reference
 for the complete plan and explicit whole-submission conversion.
+
+### Approve a reviewed delivery (0.10.0)
+
+```sh
+kanby task approve KANBY-143 --note "Verified the current release" --evidence "test report"
+kanby task approve KANBY-143 --review <stage-id> --note "Verified batch C on dev at SHA ..."
+```
+
+Whole approval requires the current pending submission and complete delivery requirements.
+Stage approval only accepts that scope and keeps the card in development. Both record the
+actual Agent Token actor and its owning member. Use `--revision` and, for whole approval,
+`--submission` to pin previously reviewed versions. Without pins, CLI reads once before
+sending the decision; it never refreshes and retries a rejected version automatically.

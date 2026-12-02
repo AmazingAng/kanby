@@ -7,7 +7,7 @@ const controls = [
     file: 'lib/stage-reviews.ts',
     from: "actor.kind === 'human' &&",
     to: 'true &&',
-    test: 'rejects agent approval',
+    test: 'lets the reviewer waive a required stage',
   },
   {
     file: 'lib/stage-reviews.ts',

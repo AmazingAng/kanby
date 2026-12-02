@@ -1,3 +1,4 @@
+import { approvalPrincipal, approvalActorGuard } from '@/lib/review-actor';
 import { database } from '@/lib/db';
 import { prepareTaskActivityStatement } from '@/lib/task-activity';
 import { prepareTaskEventNotification } from '@/lib/task-event-outbox';
@@ -108,6 +109,27 @@ export async function runStageReview(
   const canReview =
     actor.kind === 'human' &&
     (membership.role === 'owner' || previous?.reviewer_id === actor.userId);
+  const principal =
+    input.action === 'approve'
+      ? await approvalPrincipal(
+          db,
+          projectId,
+          actor.actorId,
+          actor.kind === 'agent',
+        )
+      : null;
+  const canApprove =
+    principal === actor.userId &&
+    (membership.role === 'owner' || previous?.reviewer_id === principal);
+  const approvalGuard =
+    input.action === 'approve' && principal
+      ? approvalActorGuard(
+          projectId,
+          actor.actorId,
+          principal,
+          actor.kind === 'agent',
+        )
+      : { sql: '1', values: [] as string[] };
   let conversion: {
     submitter_user_id: string;
     submitter_token_id: string | null;
@@ -257,11 +279,11 @@ export async function runStageReview(
       plan.required = false;
       recipient = previous.submitter_user_id;
     } else {
-      if (!canReview)
+      if (input.action === 'approve' ? !canApprove : !canReview)
         fail(
           403,
           'requires_designated_acceptor',
-          '请由指定验收人或项目负责人验收，Agent 不能验收',
+          '请由指定验收人、项目负责人或其 Agent 批准验收',
         );
       if (previous.status !== 'pending')
         fail(409, 'not_pending', '请重新提交后再验收');
@@ -280,7 +302,7 @@ export async function runStageReview(
         .prepare(`UPDATE task_stage_reviews AS r SET plan = ?, snapshot = ?, status = ?, revision = ?, note = ?, updated_at = ?, submitted_at = CASE WHEN ? = 'resubmit' AND status = 'returned' THEN ? ELSE submitted_at END
       WHERE r.id = ? AND r.project_id = ? AND r.task_id = ? AND r.revision = ? AND ${liveTask} AND ${member} AND (${reviewer} OR EXISTS (SELECT 1 FROM project_members WHERE project_id = r.project_id AND user_id = ? AND role = 'owner')) AND (${permission})
       AND (${stageSnapshotSql}) = ?
-      ${input.action === 'approve' ? `AND (${stageInputsExistSql}) AND (${stageChecksCompleteSql}) AND r.snapshot = (${stageSnapshotSql}) AND r.status = 'pending'` : ''}`)
+      ${input.action === 'approve' ? `AND (${stageInputsExistSql}) AND (${stageChecksCompleteSql}) AND r.snapshot = (${stageSnapshotSql}) AND r.status = 'pending'` : ''} AND (${approvalGuard.sql})`)
         .bind(
           JSON.stringify(plan),
           input.action === 'request_changes' || input.action === 'waive'
@@ -303,11 +325,14 @@ export async function runStageReview(
           input.taskId,
           input.revision,
           actor.userId,
-          actor.kind === 'human' ? actor.userId : '',
+          actor.kind === 'human' || input.action === 'approve'
+            ? actor.userId
+            : '',
           ...(input.action === 'resubmit' && original
             ? [actor.kind, actor.actorId]
             : [actor.userId, actor.userId]),
           snapshot,
+          ...approvalGuard.values,
         ),
     );
   }
@@ -333,6 +358,7 @@ export async function runStageReview(
         body: 'note' in input ? input.note : plan.scope,
         metadata: {
           reviewId: input.id,
+          ...(input.action === 'approve' ? { reviewerUserId: principal } : {}),
           revision: version,
           plan,
           snapshot,

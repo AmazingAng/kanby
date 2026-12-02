@@ -242,4 +242,24 @@ Only selected PR heads/check contracts and agent/CI proofs affect this review's 
 
 If a whole-card submission was made for just this stage, add `convertSubmissionId` from task context. Only its original submitting token, designated reviewer or project owner can convert it. This atomically preserves the old history, restores development, and creates the stage request without moving or weakening checklist requirements. Do not convert a production card unless requested.
 
-To resubmit changed/returned work, use a plan with `action: "resubmit"`, the existing `id`, the `revision` from `task review`, and a fresh `evidence` array. Selection and reviewer stay fixed. Read the current scope and verify it before resubmitting. Human reviewers approve or request changes on web/mini; Agent Tokens cannot approve.
+To resubmit changed/returned work, use a plan with `action: "resubmit"`, the existing `id`, the `revision` from `task review`, and a fresh `evidence` array. Selection and reviewer stay fixed. Read the current scope and verify it before resubmitting. Reviewers can use web/mini; CLI 0.10.0 also lets authorized Agent Tokens approve. Requesting changes or waiving a stage retains the existing human permissions.
+
+## Approve delivery from CLI (0.10.0)
+
+An active `task:write` Agent Token may approve when its owner is the designated reviewer or a project owner. This is an Agent action recorded with the token identity, not a human-session impersonation. No browser confirmation is required. A reviewer-owned token may approve work submitted by the same member; actual verification and an explicit result are still required.
+
+```sh
+# Whole-card approval, after inspecting task context and verifying the delivery
+kanby task approve KANBY-143 --note "Verified the submitted release" --evidence "test report URL" --json
+
+# One stage only; the whole card continues development
+kanby task approve KANBY-143 --review <stage-id> --note "Verified batch C at dev SHA ..." --json
+
+# Pin the exact version reviewed by an earlier operation
+kanby task approve KANBY-143 --revision <task-updatedAt> --submission <submission-id> --note "Verified this exact delivery"
+kanby task approve KANBY-143 --review <stage-id> --revision <stage-revision> --note "Verified this exact stage"
+```
+
+Without pins, CLI reads the current task/request once and sends those explicit versions. It never retries a revision conflict with a newer version. A stage `--plan` can also use `{"action":"approve","id":"<stage-id>","revision":1,"note":"verified scope/version/result"}`. Stage approval evidence belongs in its note; whole approval supports repeatable `--evidence`.
+
+Approving does not check unchecked criteria, rewrite reviewer assignments, bypass stale delivery, or close incomplete children/required stages. Plain `update --status shipped` remains rejected; use the approval command. Tokens cannot gain another member's reviewer role by changing CLI arguments. Archive, reopening, stage waivers and request-changes permissions are unchanged.

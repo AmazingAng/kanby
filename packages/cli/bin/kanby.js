@@ -103,6 +103,18 @@ function option(name, fallback) {
   return value !== undefined && !value.startsWith('--') ? value : true;
 }
 
+function options(name) {
+  return args.flatMap((flag, index) =>
+    flag === `--${name}`
+      ? [
+          args[index + 1] && !args[index + 1].startsWith('--')
+            ? args[index + 1]
+            : true,
+        ]
+      : [],
+  );
+}
+
 function has(name) {
   return args.includes(`--${name}`);
 }
@@ -360,7 +372,7 @@ function nextLines(data) {
     );
   for (const item of data.reviews ?? [])
     lines.push(
-      `${item.ref}\t阶段验收 ${item.review.title}\t等待人工验收，开发可以继续`,
+      `${item.ref}\t阶段验收 ${item.review.title}\t等待验收，开发可以继续`,
     );
   lines.push(data.mentions.length ? '\nMentions:' : '\nMentions: none open');
   for (const item of data.mentions)
@@ -442,6 +454,8 @@ Usage:
   kanby task create <title> [--status <status>] [--note <text>] [--due YYYY-MM-DD]
                          [--ownerId <member-id>] [--turnUserId <member-id>]
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
+  kanby task approve <ref> --note <result> [--evidence <proof> ...] [--revision <n>] [--submission <id>]
+  kanby task approve <ref> --review <stage-id> --note <result> [--revision <n>]
   kanby task review <ref> [--plan <stage.json>] [--json]
   kanby task split <ref> <title> [<title> ...]
   kanby task split <ref> --plan <plan.json> [--json]
@@ -956,6 +970,88 @@ async function main() {
     out(data, (item) => `Progress recorded at ${date(item.createdAt)}`);
     return;
   }
+  if (command === 'approve') {
+    if (!first) throw new Error('Task ref is required');
+    const note = option('note', undefined);
+    if (typeof note !== 'string' || !note.trim() || note.trim().length > 2000)
+      throw new Error(
+        'Approval requires --note <verification result> (1–2000 characters)',
+      );
+    const selectedReview = option('review', undefined);
+    const pinnedRevision = option('revision', undefined);
+    const revision =
+      pinnedRevision === undefined ? undefined : Number(pinnedRevision);
+    if (
+      revision !== undefined &&
+      (typeof pinnedRevision !== 'string' ||
+        !Number.isSafeInteger(revision) ||
+        revision < 1)
+    )
+      throw new Error('--revision must be a positive integer');
+    const pinnedSubmission = option('submission', undefined);
+    if (
+      pinnedSubmission !== undefined &&
+      (typeof pinnedSubmission !== 'string' || !pinnedSubmission.trim())
+    )
+      throw new Error('--submission requires a submission ID');
+    if (selectedReview !== undefined) {
+      if (
+        typeof selectedReview !== 'string' ||
+        !selectedReview ||
+        pinnedSubmission !== undefined ||
+        options('evidence').length
+      )
+        throw new Error(
+          'Stage approval uses --review <id> and --note; put verification evidence in the note',
+        );
+      const reviews = await api(
+        `/api/v1/reviews?taskId=${encodeURIComponent(first)}`,
+      );
+      const review = reviews.find((item) => item.id === selectedReview);
+      if (!review) throw new Error('Stage review not found');
+      const result = await api('/api/v1/reviews', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'approve',
+          taskId: first,
+          id: review.id,
+          revision: revision ?? review.revision,
+          note: note.trim(),
+        }),
+      });
+      out(
+        result,
+        (item) => `Approved stage ${item.title}; card development continues`,
+      );
+      return;
+    }
+    const evidence = options('evidence');
+    if (
+      evidence.length > maxDeliveryEvidence ||
+      evidence.some(
+        (value) =>
+          typeof value !== 'string' ||
+          !value.trim() ||
+          value.length > maxDeliveryEvidenceLength,
+      )
+    )
+      throw new Error('Use bounded non-empty --evidence values');
+    const task = await api(
+      `/api/v1/tasks?id=${encodeURIComponent(first)}&markRead=0`,
+    );
+    const submissionId = pinnedSubmission ?? task.submission?.id;
+    if (!submissionId)
+      throw new Error(
+        'No pending whole-card submission; submit the delivery before approval',
+      );
+    const result = await mutate(first, 'approve', {
+      updatedAt: revision ?? task.updatedAt,
+      submissionId,
+      approval: { note: note.trim(), evidence },
+    });
+    out(result, (item) => `Approved ${item.ref}: ${item.status}`);
+    return;
+  }
   if (command === 'review') {
     if (!first) throw new Error('Task ref is required');
     const planFile = option('plan', undefined);
@@ -975,9 +1071,13 @@ async function main() {
     if (typeof planFile !== 'string' || (await stat(planFile)).size > 64 * 1024)
       throw new Error('Review plan must be a JSON file of at most 64 KiB');
     const plan = JSON.parse(await readFile(planFile, 'utf8'));
-    if (!plan || !['create', 'resubmit'].includes(plan.action) || !plan.id)
+    if (
+      !plan ||
+      !['create', 'resubmit', 'approve'].includes(plan.action) ||
+      !plan.id
+    )
       throw new Error(
-        'Review plan requires a stable UUID id and action create or resubmit',
+        'Review plan requires a stable UUID id and action create, resubmit or approve',
       );
     const result = await api('/api/v1/reviews', {
       method: 'POST',

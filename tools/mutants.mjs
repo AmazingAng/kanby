@@ -4,6 +4,31 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Agent approval rechecks token revocation at commit',
+    file: 'lib/review-actor.ts',
+    from: 'a.revoked_at IS NULL',
+    to: '1 = 1',
+    test: 'tests/agent-approval.test.ts',
+    testName: 'rechecks the approving token atomically: revoked_at=1',
+  },
+  {
+    name: 'Agent approval retains write scope at commit',
+    file: 'lib/review-actor.ts',
+    from: "instr(',' || a.scopes || ',', ',task:write,') > 0",
+    to: '1 = 1',
+    test: 'tests/agent-approval.test.ts',
+    testName: 'rechecks the approving token atomically: scopes=',
+  },
+  {
+    name: 'Agent approval audit records the member principal',
+    file: 'lib/task-submissions.ts',
+    from: 'reviewerUserId: review.reviewerUserId,',
+    to: "reviewerUserId: 'wrong-principal',",
+    test: 'tests/agent-approval.test.ts',
+    testName: 'allows the assigned member agent',
+  },
+
+  {
     name: 'whole-task approval stores the reviewer evidence',
     file: 'lib/task-submissions.ts',
     from: '{ approvalEvidence: approval.evidence }',
@@ -367,7 +392,7 @@ const mutations = [
   {
     name: 'submission approval is restricted to the reviewer or owner',
     file: 'lib/task-submissions.ts',
-    from: "(member.role !== 'owner' && actor.actorId !== submission.acceptor_user_id)",
+    from: "(member.role !== 'owner' && reviewerUserId !== submission.acceptor_user_id)",
     to: 'false',
     test: 'tests/task-submissions.test.ts',
     testName: 'keeps direct human completion available',

@@ -91,7 +91,7 @@ export async function runTaskCommand(
         'A human must manage the task archive',
       );
     if (
-      input.type === 'approve' ||
+      (input.type === 'approve' && input.mode === 'mini_legacy') ||
       input.type === 'request_changes' ||
       input.type === 'reorder' ||
       ((input.type === 'create' || input.type === 'update') &&
@@ -214,6 +214,16 @@ export async function runTaskCommand(
         requireClientRevision: true,
       });
     case 'approve': {
+      if (
+        agent &&
+        (!input.expectedSubmissionId || !input.approval?.note?.trim())
+      )
+        throw new TaskSubmissionError(
+          400,
+          'invalid_approval',
+          'Agent approval requires the reviewed submission ID and a non-empty approval note',
+        );
+
       if (input.approval && !input.expectedSubmissionId)
         throw new TaskSubmissionError(
           400,
