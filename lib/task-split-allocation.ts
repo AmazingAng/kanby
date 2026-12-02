@@ -1,5 +1,5 @@
 import type { TaskActivityActor } from '@/lib/db';
-import { TaskSubmissionError } from '@/lib/task-submissions';
+import { TaskSubmissionError, versionMatchesSql } from '@/lib/task-submissions';
 import type { SplitChild } from '@/lib/task-split-schema';
 
 // Capture BEFORE loading rows; compare again in the first child INSERT. CI and
@@ -60,7 +60,7 @@ export async function prepareSplitAllocation(
       .all<{ user_id: string; role: string }>(),
     db
       .prepare(
-        "SELECT acceptor_user_id FROM task_submissions WHERE task_id = ? AND project_id = ? AND status = 'pending'",
+        `SELECT acceptor_user_id FROM task_submissions s WHERE s.task_id = ? AND s.project_id = ? AND s.status = 'pending' AND (${versionMatchesSql})`,
       )
       .bind(parentId, projectId)
       .first<{ acceptor_user_id: string }>(),
@@ -101,7 +101,8 @@ export async function prepareSplitAllocation(
     AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)
     AND NOT EXISTS (SELECT 1 FROM json_each(?) chosen WHERE NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = tasks.project_id AND pm.user_id = chosen.value))
     ${actor?.source === 'agent' ? 'AND NOT EXISTS (SELECT 1 FROM task_agent_claims WHERE task_id = tasks.id AND lease_expires_at > ? AND token_id <> ?)' : ''}
-    ${pending ? `AND EXISTS (SELECT 1 FROM project_members pm JOIN task_submissions s ON s.project_id = pm.project_id WHERE s.task_id = tasks.id AND pm.user_id = ? AND (pm.role = 'owner' OR pm.user_id = s.acceptor_user_id))` : ''}`;
+    ${pending ? `AND EXISTS (SELECT 1 FROM project_members pm JOIN task_submissions s ON s.project_id = pm.project_id WHERE s.task_id = tasks.id AND pm.user_id = ? AND (pm.role = 'owner' OR pm.user_id = s.acceptor_user_id))` : ''}
+    ${!pending ? `AND NOT EXISTS (SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id AND s.status = 'pending' AND (${versionMatchesSql}))` : ''}`;
   const values: (string | number)[] = [
     snapshot.snapshot,
     userId,

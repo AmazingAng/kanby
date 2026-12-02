@@ -641,3 +641,87 @@ it('submits to the owner when the stored reviewer has left the project', async (
       .get(),
   ).toEqual({ acceptor_user_id: 'user-1' });
 });
+
+it('lets an agent move requirements once the pending submission is stale', async () => {
+  db.exec(`UPDATE tasks SET turn_reason = 'awaiting_acceptance' WHERE id = 'task-00000001';
+    INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
+    VALUES ('task-00000001', 'project-1', 'review-1', 'user-1', 'reviewer', 'pending', '{"pullRequests":[],"attachments":[],"evidence":[]}', '[]', 1);`);
+  expect(
+    (await getTaskById('project-1', 'task-00000001'))?.submission,
+  ).toMatchObject({ state: 'stale' });
+  const token = seedAgentToken(
+    db,
+    '11111111-1111-4111-8111-111111111111',
+    's'.repeat(48),
+    'Agent',
+  );
+  const response = await PATCH(
+    agentRequest(
+      token,
+      {
+        id: 'task-00000001',
+        action: 'split',
+        children: [child],
+        updatedAt: revision,
+      },
+      'split-stale',
+    ),
+  );
+  expect(response.status).toBeLessThan(300);
+  expect(
+    db.sqlite
+      .prepare("SELECT task_id FROM task_acceptance_items WHERE id = 'check-c'")
+      .get(),
+  ).not.toEqual({ task_id: 'task-00000001' });
+});
+
+it.each([true, false])(
+  'rechecks restored submission validity before split writes (move checks: %s)',
+  async (moveChecks) => {
+    db.exec(`UPDATE tasks SET turn_reason = 'awaiting_acceptance' WHERE id = 'task-00000001';
+    INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
+    SELECT task_id, 'project-1', 'review-1', 'user-1', 'reviewer', 'pending', snapshot, '[]', 1 FROM task_delivery_inputs WHERE task_id = 'task-00000001';
+    INSERT INTO task_attachments VALUES ('new-proof', 'project-1', 'task-00000001', 'key', 'proof.txt', 'text/plain', 1, 'user-1', 1);`);
+    expect(
+      (await getTaskById('project-1', 'task-00000001'))?.submission?.state,
+    ).toBe('stale');
+    const token = seedAgentToken(
+      db,
+      '11111111-1111-4111-8111-111111111111',
+      's'.repeat(48),
+      'Agent',
+    );
+    const original = db.batch.bind(db);
+    db.batch = async (statements) => {
+      if (statements.some((s) => s.query.includes('INSERT INTO tasks'))) {
+        db.exec("DELETE FROM task_attachments WHERE id = 'new-proof'");
+      }
+      return original(statements);
+    };
+    const response = await PATCH(
+      agentRequest(
+        token,
+        {
+          id: 'task-00000001',
+          action: 'split',
+          updatedAt: revision,
+          children: [
+            { ...child, acceptanceIds: moveChecks ? child.acceptanceIds : [] },
+          ],
+        },
+        'restored-before-split',
+      ),
+    );
+    expect(response.status).toBe(409);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tasks').get()).toEqual({
+      n: 1,
+    });
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT task_id FROM task_acceptance_items WHERE id = 'check-c'",
+        )
+        .get(),
+    ).toEqual({ task_id: 'task-00000001' });
+  },
+);

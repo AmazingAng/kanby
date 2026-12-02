@@ -4,6 +4,15 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'split rechecks restored submissions even without moving criteria',
+    file: 'lib/task-split-allocation.ts',
+    from: '!pending ? `AND NOT EXISTS (SELECT 1 FROM task_submissions s',
+    to: '!pending && children.some((c) => c.acceptanceIds.length) ? `AND NOT EXISTS (SELECT 1 FROM task_submissions s',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'rechecks restored submission validity',
+  },
+
+  {
     name: 'Agent approval rechecks token revocation at commit',
     file: 'lib/review-actor.ts',
     from: 'a.revoked_at IS NULL',
@@ -136,6 +145,14 @@ const mutations = [
     to: 'false',
     test: 'tests/task-split-allocation.test.ts',
     testName: 'rejects duplicate',
+  },
+  {
+    name: 'split acceptor guard ignores stale submissions',
+    file: 'lib/task-split-allocation.ts',
+    from: "s.project_id = ? AND s.status = 'pending' AND (${versionMatchesSql})",
+    to: "s.project_id = ? AND s.status = 'pending'",
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'once the pending submission is stale',
   },
   {
     name: 'split child reviewer used for default submit',
