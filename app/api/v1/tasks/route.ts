@@ -1,3 +1,4 @@
+import { listStageReviews } from '@/lib/stage-reviews';
 import { parseSplitPlan } from '@/lib/task-split-schema';
 import {
   authenticateAgent,
@@ -181,20 +182,22 @@ async function detailedTask(
   identity: AgentIdentity,
   options: ThreadOptions,
 ) {
-  const [claim, updates, conversation, githubIssue] = await Promise.all([
-    getTaskClaim(task.id),
-    listAgentUpdates(task.id),
-    agentTaskThread({
-      projectId: identity.projectId,
-      taskId: task.id,
-      readerId: identity.tokenId,
-      after: options.after,
-      unreadLimit: options.unreadLimit,
-      threadCursor: options.threadCursor,
-      threadLimit: options.threadLimit,
-    }),
-    agentGitHubIssueRouting(identity.projectId, task.id),
-  ]);
+  const [claim, updates, conversation, githubIssue, stageReviews] =
+    await Promise.all([
+      getTaskClaim(task.id),
+      listAgentUpdates(task.id),
+      agentTaskThread({
+        projectId: identity.projectId,
+        taskId: task.id,
+        readerId: identity.tokenId,
+        after: options.after,
+        unreadLimit: options.unreadLimit,
+        threadCursor: options.threadCursor,
+        threadLimit: options.threadLimit,
+      }),
+      agentGitHubIssueRouting(identity.projectId, task.id),
+      listStageReviews(identity.projectId, task.id),
+    ]);
   // Only what was delivered counts as read; the rest stays unread.
   if (options.markRead && conversation.unreadEnd)
     await markTaskRead(
@@ -205,6 +208,7 @@ async function detailedTask(
     );
   return {
     ...publicTask(task),
+    stageReviews,
     claim,
     updates,
     githubIssue,

@@ -308,6 +308,12 @@ it('CLI creates/replays/lists stage requests through the real HTTP boundary and 
   }
   const listed = await runCli(['task', 'review', 'KANBY-7', '--json']);
   expect(JSON.parse(listed.stdout)).toHaveLength(1);
+  const context = await runCli(['task', 'context', 'KANBY-7', '--json']);
+  expect(JSON.parse(context.stdout).task.stageReviews).toEqual([
+    expect.objectContaining({ id, state: 'pending' }),
+  ]);
+  const plain = await runCli(['task', 'context', 'KANBY-7']);
+  expect(plain.stdout).toContain('Stage reviews:');
   const next = await runCli(['next']);
   expect(next.stdout).toContain('阶段验收 C dev');
   writeFileSync(

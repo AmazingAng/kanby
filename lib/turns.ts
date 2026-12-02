@@ -95,6 +95,10 @@ function activityActor(actor: CollabActor) {
 // --- Thread visibility -------------------------------------------------------
 
 const CONVERSATION_KINDS = [
+  'stage.create',
+  'stage.resubmit',
+  'stage.approve',
+  'stage.request_changes',
   'comment.created',
   'turn.changed',
   'turn.rejected',

@@ -653,6 +653,9 @@ async function main() {
         task.submission
           ? `\nDelivery: ${task.submission.state}\n${task.submission.evidence.map((entry) => `- ${entry}`).join('\n')}`
           : '',
+        task.stageReviews?.length
+          ? `\nStage reviews:\n${task.stageReviews.map((r) => `- ${r.title}: ${r.state} (v${r.revision})`).join('\n')}`
+          : '',
         task.acceptanceCriteria?.length
           ? `\nAcceptance criteria:\n${checklistLines(task.acceptanceCriteria)}`
           : '',
