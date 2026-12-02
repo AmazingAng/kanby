@@ -95,7 +95,7 @@ kanby task submit <ref> --evidence "All agreed tests passed" --json
 
 Repeat validation and `check` for each criterion, then re-read the list before
 submitting. Stable checklist IDs avoid selecting a different item after
-concurrent reordering. The task remains in `building` until the human reviewer
+concurrent reordering. The task remains in `building` until the authorized reviewer or their agent
 approves it. Use `kanby task evidence add <ref> <link-or-description>` to
 contribute evidence. The project member reviewing the delivery can request
 changes in the Web app. `task complete` is retired; use `task submit`.
@@ -213,3 +213,28 @@ server deployment and migration; installing a new CLI alone does not add the API
 Checks retain their verifier/workflow but start unchecked in the new scope. PRs remain linked to the parent and can also support multiple children. Existing pending parent submissions become stale and require resubmission. Moving pending acceptance requirements needs a human reviewer or owner. Parent approval waits for all active children. Default `task submit` uses the child's configured reviewer; explicit `--to owner` overrides it.
 
 Title-only `kanby task split <ref> "Batch C" "Batch D"` remains supported.
+
+### Stage acceptance
+
+CLI 0.9.0 supports independent stage reviews on one card. Use
+`kanby task review KANBY-143 --json` to read requests, or
+`kanby task review KANBY-143 --plan stage.json --json` to submit a scoped plan.
+The plan contains a stable UUID `id`, `action: "create"`, title, scope/environment/version,
+reviewerId, existing acceptanceIds and pullRequests, and an evidence array.
+`required` defaults to true. Development status, claim and turn stay unchanged.
+CLI 0.10.0 supports explicit approval in every project mode, including supervised. The Agent sponsor must be the designated reviewer or a project owner; audit records the Agent and exact credential. Automatic acceptance still follows project settings. For resubmission use `action: "resubmit"`, the
+request id/revision and updated evidence. See the repository skill's CLI reference
+for the complete plan and explicit whole-submission conversion.
+
+### Approve a reviewed delivery (0.10.0)
+
+```sh
+kanby task approve KANBY-143 --note "Verified the current release" --evidence "test report"
+kanby task approve KANBY-143 --review <stage-id> --note "Verified batch C on dev at SHA ..."
+```
+
+Whole approval requires a current pending submission, complete delivery requirements and reviewer/project-owner authority through the Agent sponsor. People can direct their Agent to approve through CLI without changing project autonomy.
+Stage approval only accepts that scope and keeps the card in development. Both record the
+stable Agent identity, exact credential and sponsor. Use `--revision` and, for whole approval,
+`--submission` to pin previously reviewed versions. Without pins, CLI reads once before
+sending the decision; it never refreshes and retries a rejected version automatically.

@@ -4,6 +4,67 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'split rechecks restored submissions even without moving criteria',
+    file: 'lib/task-split-allocation.ts',
+    from: '!pending ? `AND NOT EXISTS (SELECT 1 FROM task_submissions s',
+    to: '!pending && children.some((c) => c.acceptanceIds.length) ? `AND NOT EXISTS (SELECT 1 FROM task_submissions s',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'rechecks restored submission validity',
+  },
+
+  {
+    name: 'Agent approval rechecks token revocation at commit',
+    file: 'lib/review-actor.ts',
+    from: 'a.revoked_at IS NULL',
+    to: '1 = 1',
+    test: 'tests/agent-approval.test.ts',
+    testName: 'does not substitute another active credential',
+  },
+  {
+    name: 'Agent approval retains write scope at commit',
+    file: 'lib/review-actor.ts',
+    from: "instr(',' || a.scopes || ',', ',task:write,') > 0",
+    to: '1 = 1',
+    test: 'tests/agent-approval.test.ts',
+    testName: 'rechecks the approving token atomically: scopes=',
+  },
+  {
+    name: 'Agent approval audit records the member principal',
+    file: 'lib/task-submissions.ts',
+    from: 'reviewerUserId: review.reviewerUserId,',
+    to: "reviewerUserId: 'wrong-principal',",
+    test: 'tests/agent-approval.test.ts',
+    testName: 'allows the assigned member agent',
+  },
+
+  {
+    name: 'whole-task approval stores the reviewer evidence',
+    file: 'lib/task-submissions.ts',
+    from: '{ approvalEvidence: approval.evidence }',
+    to: '{ approvalEvidence: [] }',
+    test: 'tests/task-submissions.test.ts',
+    testName:
+      'records reviewer notes and evidence on the exact approved submission',
+  },
+  {
+    name: 'approval details require an identified submission',
+    file: 'lib/task-commands.ts',
+    from: 'if (input.approval && !input.expectedSubmissionId)',
+    to: 'if (false)',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'rejects invalid approval evidence and requires a submission ID',
+  },
+
+  {
+    name: 'session signing uses one clock instant',
+    file: 'lib/auth.ts',
+    from: 'iat: issuedAtSeconds,\n        exp: issuedAtSeconds + SESSION_LIFETIME_SECONDS,',
+    to: 'iat: Math.floor(Date.now() / 1000),\n        exp: Math.floor(Date.now() / 1000) + SESSION_LIFETIME_SECONDS,',
+    test: 'tests/auth-security.test.ts',
+    testName: 'authenticates a session signed across a clock-second boundary',
+  },
+
+  {
     name: 'initial assignment preserves cleared turns',
     file: 'lib/task-initial-turn.ts',
     from: "e.kind IN ('turn.changed', 'turn.rejected')",
@@ -96,10 +157,42 @@ const mutations = [
   {
     name: 'split child reviewer used for default submit',
     file: 'app/api/v1/tasks/route.ts',
-    from: 'task.reviewerId ?? task.owner.id',
-    to: 'task.owner.id',
+    from: 'task.reviewerId,\n                  task.owner.id,',
+    to: 'task.owner.id,',
     test: 'tests/task-split-allocation.test.ts',
     testName: 'uses the configured reviewer',
+  },
+  {
+    name: 'default submit skips a departed reviewer',
+    file: 'app/api/v1/tasks/route.ts',
+    from: 'if (await getProjectRole(projectId, id)) return id;',
+    to: 'return id;',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'submits to the owner when the stored reviewer has left',
+  },
+  {
+    name: 'GitHub completion guard accepts the split reviewer',
+    file: 'lib/task-submissions.ts',
+    from: "? `AND ${defaultAcceptorSql('tasks')} = ?",
+    to: '? `AND tasks.owner_id = ?',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'submits a merged split child to its own reviewer',
+  },
+  {
+    name: 'any split of a pending card needs its acceptor',
+    file: 'lib/task-split-allocation.ts',
+    from: '    pending &&\n    (actor?.source',
+    to: '    pending &&\n    false &&\n    (actor?.source',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'lets only the acceptor or a project owner split a pending card',
+  },
+  {
+    name: 'split default reviewer must still be a member',
+    file: 'lib/db.ts',
+    from: 'if (id && (await getProjectRole(projectId, id))) {',
+    to: 'if (id) {',
+    test: 'tests/task-split-allocation.test.ts',
+    testName: 'falls back to a current member',
   },
 
   {
@@ -130,8 +223,8 @@ const mutations = [
   {
     name: 'Agent cannot rewrite the human verifier contract',
     file: 'lib/db.ts',
-    from: "(current.verifier === 'human' || current.verifier === 'ci')",
-    to: "(current.verifier === 'ci')",
+    from: "(current.verifier === 'human' ||\n        current.verifier === 'ci' ||",
+    to: "(current.verifier === 'ci' ||",
     test: 'tests/task-submissions.test.ts',
     testName: 'protects human criterion contracts',
   },
@@ -348,8 +441,8 @@ const mutations = [
   {
     name: 'submission approval is restricted to the reviewer or owner',
     file: 'lib/task-submissions.ts',
-    from: "(member.role !== 'owner' && actor.actorId !== submission.acceptor_user_id)",
-    to: 'false',
+    from: "(member.role === 'owner' || reviewerUserId === submission.acceptor_user_id)",
+    to: 'true',
     test: 'tests/task-submissions.test.ts',
     testName: 'keeps direct human completion available',
   },
@@ -1101,8 +1194,8 @@ const mutations = [
   {
     name: 'GitHub PR marker exact trailer',
     file: 'lib/github-automation.ts',
-    from: '\\s*Kanby-Task:\\s*',
-    to: '\\s*Kanby_Task:\\s*',
+    from: '\\s*Kanby-Task:[ \\t]*',
+    to: '\\s*Kanby_Task:[ \\t]*',
     test: 'tests/github-automation.test.ts',
   },
   {
@@ -1251,8 +1344,8 @@ const mutations = [
   {
     name: 'member Agent Token active limit boundary',
     file: 'lib/agent.ts',
-    from: '       ) < ?`,',
-    to: '       ) <= ?`,',
+    from: ') < ? AND NOT EXISTS (',
+    to: ') <= ? AND NOT EXISTS (',
     test: 'tests/agent-token-self-service.test.ts',
   },
   {
@@ -1410,11 +1503,12 @@ const mutations = [
     test: 'tests/turn-collaboration.test.ts',
   },
   {
-    name: 'archive writes require a human rather than an Agent Token',
+    name: 'Agent archive honors project autonomy',
     file: 'app/api/v1/tasks/route.ts',
-    from: "if (action === 'archive')",
-    to: "if (action === 'unused-archive-action')",
-    test: 'tests/agent-archive.test.ts',
+    from: '!agentsMayDecide(await getProjectAutonomy(auth.projectId))',
+    to: 'agentsMayDecide(await getProjectAutonomy(auth.projectId))',
+    test: 'tests/agent-autonomy.test.ts',
+    testName: 'lets agents archive unneeded cards',
   },
   {
     name: 'archive reason is required on an unfinished task',
@@ -1433,12 +1527,12 @@ const mutations = [
     testName: 'when the same revision races',
   },
   {
-    name: 'human archive releases the active claim',
-    file: 'lib/db.ts',
-    from: "'DELETE FROM task_agent_claims WHERE task_id = ? AND project_id = ? AND changes() > 0'",
-    to: "'DELETE FROM task_agent_claims WHERE task_id = ? AND project_id = ? AND 0'",
-    test: 'tests/task-lifecycle.test.ts',
-    testName: 'when the same revision races',
+    name: 'finished task cleanup releases active claims',
+    file: 'drizzle/0039_finished_task_cleanup.sql',
+    from: 'DELETE FROM task_agent_claims WHERE task_id = NEW.id AND project_id = NEW.project_id;',
+    to: 'DELETE FROM task_agent_claims WHERE task_id = NEW.id AND project_id = NEW.project_id AND 0;',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'clears claims, open mentions and the turn',
   },
   {
     name: 'Agent checklist claim enforcement',

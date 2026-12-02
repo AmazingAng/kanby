@@ -44,6 +44,8 @@ export const projects = sqliteTable(
     ownerId: text('owner_id'),
     // Highest KANBY-n ever issued; never decreases, so numbers are not reused.
     lastTaskNumber: integer('last_task_number').notNull().default(0),
+    // supervised | peer | autonomous: what agents may decide without a human.
+    autonomy: text('autonomy').notNull().default('peer'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -349,6 +351,9 @@ export const taskSubmissions = sqliteTable(
     submitterUserId: text('submitter_user_id').notNull(),
     submitterTokenId: text('submitter_token_id'),
     acceptorUserId: text('acceptor_user_id').notNull(),
+    // Set when the delivery was submitted to an agent; acceptorUserId is then
+    // that agent's sponsor.
+    acceptorAgentId: text('acceptor_agent_id'),
     status: text('status').notNull(),
     snapshot: text('snapshot'),
     evidence: text('evidence').notNull().default('[]'),
@@ -582,6 +587,36 @@ export const githubConnectionStates = sqliteTable(
   ],
 );
 
+// An agent is a first-class actor in a project. Its id is what every
+// turn_token_id, target_token_id, submitter_token_id and claim token_id
+// column stores; tokens are only its credentials.
+export const agents = sqliteTable(
+  'agents',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id').notNull(),
+    sponsorUserId: text('sponsor_user_id').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    status: text('status').notNull().default('active'),
+    createdAt: integer('created_at').notNull(),
+    lastSeenAt: integer('last_seen_at'),
+    retiredAt: integer('retired_at'),
+  },
+  (table) => [
+    index('idx_agents_project').on(table.projectId, table.status),
+    index('idx_agents_sponsor').on(
+      table.projectId,
+      table.sponsorUserId,
+      table.status,
+    ),
+    check(
+      'agent_status',
+      sql`${table.status} IN ('active', 'paused', 'retired')`,
+    ),
+  ],
+);
+
 export const agentTokens = sqliteTable(
   'agent_tokens',
   {
@@ -596,9 +631,12 @@ export const agentTokens = sqliteTable(
     lastUsedAt: integer('last_used_at'),
     revokedAt: integer('revoked_at'),
     createdAt: integer('created_at').notNull(),
+    // The agent this token authenticates as. Legacy tokens are their own agent.
+    agentId: text('agent_id'),
   },
   (table) => [
     uniqueIndex('idx_agent_tokens_hash').on(table.tokenHash),
+    index('idx_agent_tokens_agent').on(table.agentId, table.revokedAt),
     index('idx_agent_tokens_project_created').on(
       table.projectId,
       table.createdAt,
@@ -1368,3 +1406,43 @@ export const meowAccounts = sqliteTable('meow_accounts', {
   lastError: text('last_error'),
   updatedAt: integer('updated_at').notNull(),
 });
+
+export const taskStageReviews = sqliteTable(
+  'task_stage_reviews',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    submitterKind: text('submitter_kind').notNull(),
+    submitterId: text('submitter_id').notNull(),
+    submitterUserId: text('submitter_user_id').notNull(),
+    reviewerId: text('reviewer_id').notNull(),
+    plan: text('plan').notNull(),
+    initialPlan: text('initial_plan').notNull(),
+    snapshot: text('snapshot').notNull(),
+    status: text('status').notNull(),
+    revision: integer('revision').notNull().default(1),
+    submittedAt: integer('submitted_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    note: text('note'),
+  },
+  (table) => [
+    index('idx_stage_review_inbox').on(
+      table.projectId,
+      table.reviewerId,
+      table.status,
+      table.submittedAt,
+    ),
+    index('idx_stage_review_task').on(table.taskId),
+    check('stage_kind', sql`${table.submitterKind} IN ('human','agent')`),
+    check(
+      'stage_status',
+      sql`${table.status} IN ('pending','accepted','returned')`,
+    ),
+    check('stage_plan', sql`json_valid(${table.plan})`),
+  ],
+);

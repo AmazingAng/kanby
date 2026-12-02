@@ -20,8 +20,10 @@ import { mergeLiveFields, rebaseDraft, syncOpenCard } from '@/lib/task-sync';
 import { updateLinkedTasksFromGitHub } from '@/lib/github-db';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
+import { revokeAgentToken } from '@/lib/agent';
 import { listTurnQueue } from '@/lib/turns';
 import {
+  applyMigrationFile,
   applyMigrations,
   createMigratedDatabase,
   TestD1Database,
@@ -122,6 +124,219 @@ describe('agent submission and human acceptance', () => {
       updatedAt: task().updated_at,
     });
   }
+
+  it('lets the member resubmit with another token once the submitting token is revoked', async () => {
+    const otherId = '5a0e3c11-5d5b-4b38-9d8e-1c2f3a4b5c6d';
+    const other = seedAgentToken(db, otherId, 'f'.repeat(48), 'Backup');
+    const otherSubmit = () =>
+      agentPatch(
+        agentRequest(
+          other,
+          { action: 'submit', id, to: '@bob', evidence: ['backup proof'] },
+          `other-submit-${++sequence}`,
+        ),
+      );
+    expect(
+      (await agent('submit', { to: '@bob', evidence: ['proof'] })).status,
+    ).toBe(200);
+    expect((await otherSubmit()).status).toBe(409);
+    await revokeAgentToken(
+      projectId,
+      '212a52eb-f680-4372-b9a8-7a0f4e81a4be',
+      'user-1',
+      true,
+    );
+    expect((await otherSubmit()).status).toBe(200);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT submitter_token_id FROM task_submissions WHERE task_id = ? AND status = 'pending'",
+        )
+        .get(id),
+    ).toEqual({ submitter_token_id: otherId });
+  });
+
+  it('lets the agent route a pending submission to a new acceptor after the old one leaves', async () => {
+    expect(
+      (await agent('submit', { to: '@bob', evidence: ['proof'] })).status,
+    ).toBe(200);
+    expect(
+      (await agent('submit', { to: '@carol', evidence: ['proof'] })).status,
+    ).toBe(409);
+    db.sqlite
+      .prepare(
+        "DELETE FROM project_members WHERE project_id = ? AND user_id = 'reviewer'",
+      )
+      .run(projectId);
+    expect(
+      (await agent('submit', { to: '@carol', evidence: ['proof'] })).status,
+    ).toBe(200);
+    expect(task()).toMatchObject({
+      turn_user_id: 'peer',
+      turn_reason: 'awaiting_acceptance',
+    });
+  });
+
+  it('replays a successful submit even after another agent claims the card', async () => {
+    const body = { action: 'submit', id, to: '@bob', evidence: ['proof'] };
+    expect((await agent('claim')).status).toBe(200);
+    const first = await agentPatch(agentRequest(token, body, 'submit-replay'));
+    expect(first.status).toBe(200);
+    const other = seedAgentToken(
+      db,
+      '7c2a5e33-7f7d-4d5a-9fa0-3e4b5c6d7e8f',
+      'h'.repeat(48),
+      'Other',
+    );
+    expect(
+      (
+        await agentPatch(
+          agentRequest(other, { action: 'claim', id }, 'other-claim'),
+        )
+      ).status,
+    ).toBe(200);
+    const retry = await agentPatch(agentRequest(token, body, 'submit-replay'));
+    expect(retry.status).toBe(200);
+  });
+
+  it("frees a revoked token's claim for the project's other agents", async () => {
+    expect((await agent('claim')).status).toBe(200);
+    const other = seedAgentToken(
+      db,
+      '6b1f4d22-6e6c-4c49-8e9f-2d3a4b5c6d7e',
+      'g'.repeat(48),
+      'Other',
+    );
+    const otherUpdate = () =>
+      agentPatch(
+        agentRequest(
+          other,
+          { action: 'update', id, title: 'Renamed by the other agent' },
+          `other-update-${++sequence}`,
+        ),
+      );
+    expect((await otherUpdate()).status).toBe(409);
+    await revokeAgentToken(
+      projectId,
+      '212a52eb-f680-4372-b9a8-7a0f4e81a4be',
+      'user-1',
+      true,
+    );
+    expect((await otherUpdate()).status).toBe(200);
+  });
+
+  it('records reviewer notes and evidence on the exact approved submission', async () => {
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    const submit = db.sqlite
+      .prepare(
+        'SELECT id, snapshot, evidence FROM task_submissions WHERE task_id = ?',
+      )
+      .get(id) as { id: string; snapshot: string; evidence: string };
+    const approvalEvidence = [
+      'https://example.test/review/run-42',
+      'Production health checks passed',
+    ];
+    const request = {
+      action: 'approve',
+      updatedAt: task().updated_at,
+      submissionId: submit.id,
+      approval: {
+        note: ' Reviewed the production rollout. ',
+        evidence: approvalEvidence,
+      },
+    };
+    expect((await human('peer', request)).status).toBe(403);
+    expect(
+      (
+        await human('reviewer', {
+          ...request,
+          submissionId: 'other-submission',
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'submission.accepted'",
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+
+    const response = await human('reviewer', request);
+    expect(response.status).toBe(200);
+    expect(task().status).toBe('shipped');
+    const activity = db.sqlite
+      .prepare(`SELECT actor_id, body, metadata
+      FROM task_events WHERE kind = 'submission.accepted'`)
+      .get() as {
+      actor_id: string;
+      body: string;
+      metadata: string;
+    };
+    expect(activity).toMatchObject({
+      actor_id: 'reviewer',
+      body: 'Reviewed the production rollout.',
+    });
+    expect(JSON.parse(activity.metadata)).toMatchObject({
+      submissionId: submit.id,
+      approvalEvidence,
+    });
+    expect(
+      db.sqlite
+        .prepare(
+          'SELECT id, snapshot, evidence FROM task_submissions WHERE task_id = ?',
+        )
+        .get(id),
+    ).toEqual(submit);
+    expect((await human('reviewer', request)).status).toBe(409);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'submission.accepted'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+  });
+
+  it('rejects invalid approval evidence and requires a submission ID when recording details', async () => {
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    const submit = db.sqlite
+      .prepare('SELECT id FROM task_submissions WHERE task_id = ?')
+      .get(id) as { id: string };
+    const request = { action: 'approve', updatedAt: task().updated_at };
+    for (const approval of [
+      { evidence: ['x'.repeat(501)] },
+      { evidence: ['   '] },
+      { note: 'x'.repeat(2001) },
+    ]) {
+      expect(
+        (
+          await human('reviewer', {
+            ...request,
+            submissionId: submit.id,
+            approval,
+          })
+        ).status,
+      ).toBe(400);
+    }
+    expect(
+      (await human('reviewer', { ...request, approval: { note: 'Reviewed' } }))
+        .status,
+    ).toBe(400);
+    expect(task().status).toBe('building');
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'submission.accepted'",
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+    expect((await approve()).status).toBe(200);
+  });
 
   it('does not apply a stale neighboring status while moving a different card', async () => {
     expect(
@@ -782,7 +997,7 @@ describe('agent submission and human acceptance', () => {
     expect(task().status).toBe('shipped');
   });
 
-  it('blocks all Agent entry points to shipped', async () => {
+  it('blocks Agent status shortcuts to shipped without an explicit approval', async () => {
     const old = await agent('complete');
     expect(old.status).toBe(410);
     expect(await old.json()).toMatchObject({
@@ -1413,6 +1628,8 @@ describe('agent submission and human acceptance', () => {
     expect(JSON.parse(migrated.snapshot)).toEqual(original);
     db.exec(readFileSync('drizzle/0034_github_pr_delivery_roles.sql', 'utf8'));
     db.exec(readFileSync('drizzle/0035_subtask_reviewer.sql', 'utf8'));
+    applyMigrationFile(db, '0040_agents.sql');
+    applyMigrationFile(db, '0041_project_autonomy.sql');
     expect((await getTask(projectId, id))?.submission).toMatchObject({
       id: 'old-snapshot',
       state: 'stale',
@@ -1487,6 +1704,10 @@ describe('agent submission and human acceptance', () => {
       '0035_subtask_reviewer.sql',
       '0036_review_integrity.sql',
       '0037_review_hardening.sql',
+      '0038_stage_reviews.sql',
+      '0039_finished_task_cleanup.sql',
+      '0040_agents.sql',
+      '0041_project_autonomy.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

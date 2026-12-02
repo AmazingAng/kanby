@@ -181,6 +181,9 @@ describe('turn parsing helpers', () => {
     expect(activityVisibility('comment.created')).toBe('conversation');
     expect(activityVisibility('agent.heartbeat')).toBe('record');
     expect(activityVisibility('github.ci.success')).toBe('record');
+    expect(activityVisibility('submission.changes_requested')).toBe(
+      'conversation',
+    );
   });
 
   it('accepts only official bot webhooks and never reveals them', () => {
@@ -701,6 +704,49 @@ describe('handoff', () => {
     ).toEqual({ turn_note: null });
   });
 
+  it('assigns a first turn from the web and leaves the card untouched after an invalid recipient', async () => {
+    seedChannel(database, 'bob-bot', 'user-2', 'wecom', wecomUrl);
+    const handoff = async (userId: string) =>
+      turnPOST(
+        await webRequest('alice', '/api/task-turn', 'POST', {
+          projectId: 'project-1',
+          taskId: 'task-00000001',
+          to: { kind: 'member', userId },
+          reason: 'developing',
+          note: 'Please review',
+        }),
+      );
+
+    const invalid = await handoff('missing-member');
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({
+      error: 'Target is not a project member or agent',
+    });
+    expect(
+      database.sqlite.prepare('SELECT turn_user_id FROM tasks').get(),
+    ).toEqual({ turn_user_id: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const saved = await handoff('user-2');
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({
+      turn: {
+        kind: 'member',
+        user: { id: 'user-2' },
+        reason: 'developing',
+        note: 'Please review',
+      },
+    });
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'turn.changed'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('validates targets and reasons, and can clear a turn', async () => {
     const bad = await patch(aliceToken, {
       id: 'task-00000001',
@@ -803,6 +849,152 @@ describe('comments, mentions and unread content', () => {
         )
         .get(),
     ).toEqual({ n: 0 });
+  });
+
+  it('lets a member @mention their own agent and queues it for that agent', async () => {
+    const comment = await commentPOST(
+      await webRequest('alice', '/api/task-events', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        body: '@alice/codex 修一下失败的测试，@alice 自己备忘',
+      }),
+    );
+    expect(comment.status).toBe(201);
+    expect(
+      database.sqlite
+        .prepare(
+          'SELECT target_user_id, target_kind, target_token_id FROM task_mentions',
+        )
+        .all(),
+    ).toEqual([
+      {
+        target_user_id: 'user-1',
+        target_kind: 'agent',
+        target_token_id: aliceTokenId,
+      },
+    ]);
+    const next = await nextGET(agentGet(aliceToken, '/api/v1/next'));
+    const data = (
+      (await next.json()) as { data: { mentions: Array<{ taskId: string }> } }
+    ).data;
+    expect(data.mentions).toHaveLength(1);
+  });
+
+  it('clears claims, open mentions and the turn once a card ships or is archived', async () => {
+    seedTask(database, { id: 'task-00000002', title: 'Archive me' });
+    for (const taskId of ['task-00000001', 'task-00000002']) {
+      await patch(aliceToken, { id: taskId, action: 'claim' });
+      await patch(bobToken, {
+        id: taskId,
+        action: 'handoff',
+        to: '@alice',
+        reason: 'awaiting_decision',
+      });
+      await patch(bobToken, {
+        id: taskId,
+        action: 'comment',
+        body: '@alice 需要你确认',
+      });
+    }
+    expect(
+      database.sqlite
+        .prepare(
+          `SELECT (SELECT COUNT(*) FROM task_agent_claims) AS claims,
+            (SELECT COUNT(*) FROM task_mentions WHERE resolved_at IS NULL) AS mentions,
+            (SELECT COUNT(*) FROM tasks WHERE turn_kind IS NOT NULL) AS turns`,
+        )
+        .get(),
+    ).toEqual({ claims: 2, mentions: 2, turns: 2 });
+    database.sqlite
+      .prepare(
+        "UPDATE tasks SET status = 'shipped', updated_at = updated_at + 1 WHERE id = 'task-00000001'",
+      )
+      .run();
+    database.sqlite
+      .prepare(
+        "UPDATE tasks SET archived_at = 5, updated_at = updated_at + 1 WHERE id = 'task-00000002'",
+      )
+      .run();
+    expect(
+      database.sqlite
+        .prepare('SELECT COUNT(*) AS n FROM task_agent_claims')
+        .get(),
+    ).toEqual({ n: 0 });
+    expect(
+      database.sqlite
+        .prepare(
+          'SELECT COUNT(*) AS n FROM task_mentions WHERE resolved_at IS NULL',
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+    expect(
+      database.sqlite
+        .prepare('SELECT COUNT(*) AS n FROM tasks WHERE turn_kind IS NOT NULL')
+        .get(),
+    ).toEqual({ n: 0 });
+  });
+
+  it('rejects a misspelled agent name instead of widening to every agent', async () => {
+    const handoff = await patch(bobToken, {
+      id: 'task-00000001',
+      action: 'handoff',
+      to: '@alice/codx',
+      reason: 'developing',
+    });
+    expect(handoff.status).toBe(400);
+    await patch(bobToken, {
+      id: 'task-00000001',
+      action: 'comment',
+      body: '@alice/codx 看一下',
+    });
+    expect(
+      database.sqlite.prepare('SELECT COUNT(*) AS n FROM task_mentions').get(),
+    ).toEqual({ n: 0 });
+  });
+
+  it('keeps member and agent mentions separate when either replies', async () => {
+    const openMentions = () =>
+      database.sqlite
+        .prepare(
+          'SELECT target_kind FROM task_mentions WHERE target_user_id = ? AND resolved_at IS NULL ORDER BY target_kind',
+        )
+        .all('user-1');
+    await commentPOST(
+      await webRequest('bob', '/api/task-events', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        body: '@alice 导出格式怎么定？@alice/codex 先修迁移',
+      }),
+    );
+    expect(openMentions()).toEqual([
+      { target_kind: 'agent' },
+      { target_kind: 'member' },
+    ]);
+
+    // The agent's routine comment answers only the request to the agent.
+    await patch(aliceToken, {
+      id: 'task-00000001',
+      action: 'comment',
+      body: '迁移已修复',
+    });
+    expect(openMentions()).toEqual([{ target_kind: 'member' }]);
+
+    await commentPOST(
+      await webRequest('bob', '/api/task-events', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        body: '@alice/codex 再补个测试',
+      }),
+    );
+    // Alice's own reply answers only the request to her.
+    await commentPOST(
+      await webRequest('alice', '/api/task-events', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        body: '用 CSV',
+      }),
+    );
+    expect(openMentions()).toEqual([{ target_kind: 'agent' }]);
   });
 
   it('returns comments written since the agent last read the card', async () => {

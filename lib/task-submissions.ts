@@ -1,3 +1,8 @@
+import { approvalPrincipal, approvalActorGuard } from '@/lib/review-actor';
+import { agentsMayDecide, getProjectAutonomy } from '@/lib/project-autonomy';
+import { agentActiveSql } from '@/lib/agent-availability';
+import { stageCompleteSql } from '@/lib/stage-review-snapshot';
+import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import { database } from '@/lib/db';
 import type { ColumnId, TaskActivityActor } from '@/lib/db';
 import { recoverySnapshot } from '@/lib/recovery';
@@ -29,6 +34,7 @@ type SubmissionRow = {
   project_id: string;
   task_id: string;
   acceptor_user_id: string;
+  acceptor_agent_id: string | null;
   submitter_user_id: string;
   submitter_token_id: string | null;
   status: 'pending' | 'accepted' | 'returned';
@@ -60,11 +66,18 @@ type DeliveryInputs = {
 export type TaskSubmission = {
   id: string;
   acceptorId: string;
+  /** The agent asked to accept, when the delivery went to an agent. */
+  acceptorAgentId?: string | null;
+  submitterAgentId?: string | null;
   state: 'pending' | 'stale';
   historical: boolean;
   evidence: string[];
   submittedAt: number;
 };
+
+/** Reviewer if still a project member, otherwise the owner. */
+export const defaultAcceptorSql = (alias: string) =>
+  `COALESCE((SELECT pm.user_id FROM project_members pm WHERE pm.project_id = ${alias}.project_id AND pm.user_id = ${alias}.reviewer_id), ${alias}.owner_id)`;
 
 export const pendingSubmissionSql = `EXISTS (
   SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id AND s.status = 'pending'
@@ -83,7 +96,7 @@ export const versionMatchesSql = `s.snapshot IS NULL OR (
   )
 )`;
 
-const childrenCompleteSql = `NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = tasks.id AND child.project_id = tasks.project_id AND child.archived_at IS NULL AND child.status <> 'shipped')`;
+const childrenCompleteSql = `${stageCompleteSql} AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = tasks.id AND child.project_id = tasks.project_id AND child.archived_at IS NULL AND child.status <> 'shipped')`;
 
 const checklistCompleteSql = `NOT EXISTS (
   SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
@@ -164,7 +177,7 @@ function getSubmission(db: D1Database, projectId: string, taskId: string) {
   return db
     .prepare(`SELECT s.*, COALESCE(a.name, u.name, 'Agent') AS submitter_name, (${versionMatchesSql}) AS version_matches
     FROM task_submissions s LEFT JOIN users u ON u.id = s.submitter_user_id
-    LEFT JOIN agent_tokens a ON a.id = s.submitter_token_id
+    LEFT JOIN agents a ON a.id = s.submitter_token_id
     WHERE s.project_id = ? AND s.task_id = ?`)
     .bind(projectId, taskId)
     .first<SubmissionRow>();
@@ -181,7 +194,8 @@ function getReviewTask(db: D1Database, projectId: string, taskId: string) {
 }
 
 export const submissionColumn = `CASE WHEN t.turn_reason = 'awaiting_acceptance' THEN (
-  SELECT json_object('id', s.id, 'acceptorId', s.acceptor_user_id,
+  SELECT json_object('id', s.id, 'acceptorId', s.acceptor_user_id, 'acceptorAgentId', s.acceptor_agent_id,
+    'submitterAgentId', s.submitter_token_id,
     'state', CASE WHEN (${versionMatchesSql}) THEN 'pending' ELSE 'stale' END,
     'historical', json(CASE WHEN s.snapshot IS NULL THEN 'true' ELSE 'false' END),
     'evidence', json((SELECT json_group_array(value) FROM (
@@ -267,6 +281,8 @@ type SubmissionInput = {
   projectId: string;
   taskId: string;
   acceptorId: string;
+  /** Set to submit to an agent; acceptorId must then be its sponsor. */
+  acceptorAgentId?: string | null;
   note: string | null;
   evidence: string[];
   release: boolean;
@@ -329,15 +345,50 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
   const { actor, submitter, github } = source;
   const db = database();
   const { projectId, taskId } = input;
-  const [task, previous, reviewer] = await Promise.all([
+  const acceptorAgentId = input.acceptorAgentId ?? null;
+  const [task, previous, reviewer, autonomy] = await Promise.all([
     getReviewTask(db, projectId, taskId),
     getSubmission(db, projectId, taskId),
-    db
-      .prepare(`SELECT u.name FROM project_members pm JOIN users u ON u.id = pm.user_id
+    acceptorAgentId
+      ? db
+          .prepare(`SELECT u.name || ' 的 ' || a.name AS name FROM agents a JOIN users u ON u.id = a.sponsor_user_id
+          WHERE a.id = ? AND a.sponsor_user_id = ? AND ${agentActiveSql('a.id', '?')}`)
+          .bind(acceptorAgentId, input.acceptorId, projectId, Date.now())
+          .first<{ name: string }>()
+      : db
+          .prepare(`SELECT u.name FROM project_members pm JOIN users u ON u.id = pm.user_id
       WHERE pm.project_id = ? AND pm.user_id = ?`)
-      .bind(projectId, input.acceptorId)
-      .first<{ name: string }>(),
+          .bind(projectId, input.acceptorId)
+          .first<{ name: string }>(),
+    getProjectAutonomy(projectId, db),
   ]);
+  // A pending submission normally belongs to its submitter token and
+  // acceptor. When either is gone (token revoked or expired, acceptor removed
+  // from the project) nobody could ever resubmit, so let the submitter's
+  // member take it over with another token or route it to a new acceptor.
+  const pendingOwnership =
+    previous?.status === 'pending'
+      ? await db
+          .prepare(
+            `SELECT
+              ${agentActiveSql('?', '?')} AS token_active,
+              CASE WHEN ? IS NULL
+                THEN EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)
+                ELSE ${agentActiveSql('?', '?')} END AS acceptor_member`,
+          )
+          .bind(
+            previous.submitter_token_id,
+            projectId,
+            Date.now(),
+            previous.acceptor_agent_id,
+            projectId,
+            previous.acceptor_user_id,
+            previous.acceptor_agent_id,
+            projectId,
+            Date.now(),
+          )
+          .first<{ token_active: number; acceptor_member: number }>()
+      : null;
   if (!task) throw notFound();
   if (github && previous?.status === 'pending') return { released: false };
   if (task.status === 'shipped')
@@ -352,9 +403,27 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       'invalid_acceptor',
       '请指定项目里的验收人',
     );
+  if (acceptorAgentId) {
+    if (!agentsMayDecide(autonomy))
+      throw new TaskSubmissionError(
+        403,
+        'requires_human_acceptor',
+        '项目要求由人验收，请提交给成员',
+      );
+    if (acceptorAgentId === submitter.tokenId)
+      throw new TaskSubmissionError(
+        400,
+        'invalid_acceptor',
+        '不能验收自己的交付，请提交给另一个 Agent 或成员',
+      );
+  }
+  const sameAcceptor = (row: SubmissionRow) =>
+    row.acceptor_user_id === input.acceptorId &&
+    (row.acceptor_agent_id ?? null) === acceptorAgentId;
   if (
     previous?.status === 'pending' &&
-    previous.acceptor_user_id !== input.acceptorId
+    !sameAcceptor(previous) &&
+    pendingOwnership?.acceptor_member
   )
     throw submissionPendingError();
   const snapshot = JSON.parse(task.snapshot) as DeliveryInputs;
@@ -400,7 +469,8 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
   if (previous?.status === 'pending' && previous.snapshot === task.snapshot) {
     if (
       previous.evidence_hash === evidenceHash &&
-      previous.submitter_token_id === submitter.tokenId
+      previous.submitter_token_id === submitter.tokenId &&
+      sameAcceptor(previous)
     )
       return { released: false };
   }
@@ -408,14 +478,15 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     previous?.status === 'pending' &&
     (previous.submitter_user_id !== submitter.userId ||
       (previous.submitter_token_id &&
-        previous.submitter_token_id !== submitter.tokenId))
+        previous.submitter_token_id !== submitter.tokenId &&
+        pendingOwnership?.token_active))
   )
     throw submissionPendingError();
 
   const submissionId = crypto.randomUUID();
   const now = Math.max(Date.now(), Number(task.updated_at) + 1);
   const githubGuard = github
-    ? `AND tasks.owner_id = ?
+    ? `AND ${defaultAcceptorSql('tasks')} = ?
     AND (turn_reason IS NULL OR turn_reason <> 'awaiting_acceptance')
     AND COALESCE(turn_since, 0) <= ?
     AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.project_id = tasks.project_id AND e.dedupe_key = ?)
@@ -447,7 +518,8 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       position = CASE WHEN status = 'building' THEN position ELSE (
         SELECT COALESCE(MAX(b.position), -1) + 1 FROM tasks b WHERE b.project_id = tasks.project_id
           AND b.status = 'building' AND b.archived_at IS NULL) END,
-      turn_kind = 'member', turn_user_id = ?, turn_token_id = NULL, turn_reason = 'awaiting_acceptance',
+      turn_kind = CASE WHEN ? IS NULL THEN 'member' ELSE 'agent' END, turn_user_id = ?, turn_token_id = ?,
+      turn_reason = 'awaiting_acceptance',
       turn_note = ?, turn_since = CASE WHEN ${pendingSubmissionSql} THEN COALESCE(turn_since, ?) ELSE ? END,
       updated_at = ?
     WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ? AND status <> 'shipped'
@@ -460,7 +532,9 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)
       ${githubGuard}`)
     .bind(
+      acceptorAgentId,
       input.acceptorId,
+      acceptorAgentId,
       input.note,
       now,
       now,
@@ -519,6 +593,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
         metadata: {
           submissionId,
           acceptorId: input.acceptorId,
+          ...(acceptorAgentId ? { acceptorAgentId } : {}),
           pullRequests: snapshot.pullRequests,
           evidence,
           evidenceHash,
@@ -540,10 +615,11 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     ),
     db
       .prepare(`INSERT INTO task_submissions
-      (task_id, project_id, id, submitter_user_id, submitter_token_id, acceptor_user_id, status, snapshot, evidence, evidence_hash, submitted_at)
-      SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ? WHERE ${eventExistsSql}
+      (task_id, project_id, id, submitter_user_id, submitter_token_id, acceptor_user_id, acceptor_agent_id, status, snapshot, evidence, evidence_hash, submitted_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ? WHERE ${eventExistsSql}
       ON CONFLICT(task_id) DO UPDATE SET id = excluded.id, submitter_user_id = excluded.submitter_user_id,
         submitter_token_id = excluded.submitter_token_id, acceptor_user_id = excluded.acceptor_user_id,
+        acceptor_agent_id = excluded.acceptor_agent_id,
         status = excluded.status, snapshot = excluded.snapshot, evidence = excluded.evidence,
         evidence_hash = excluded.evidence_hash, submitted_at = excluded.submitted_at`)
       .bind(
@@ -553,6 +629,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
         submitter.userId,
         submitter.tokenId,
         input.acceptorId,
+        acceptorAgentId,
         task.snapshot,
         JSON.stringify(evidence),
         evidenceHash,
@@ -570,7 +647,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       : [
           db
             .prepare(`UPDATE task_mentions SET resolved_at = ? WHERE project_id = ? AND task_id = ? AND target_user_id = ?
-      AND (target_token_id IS NULL OR target_token_id = ?) AND resolved_at IS NULL AND ${eventExistsSql}`)
+      AND target_kind = 'agent' AND (target_token_id IS NULL OR target_token_id = ?) AND resolved_at IS NULL AND ${eventExistsSql}`)
             .bind(
               now,
               projectId,
@@ -580,20 +657,25 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
               submissionId,
             ),
         ]),
-    enqueue(
-      db,
-      submissionId,
-      reviewNotification(
-        task,
-        projectId,
-        actor.actorName,
-        { userId: input.acceptorId, name: reviewer.name },
-        'turn.changed',
-        '待验收',
-        input.note,
-        submitter.userId,
-      ),
-    ),
+    // An agent acceptor finds the delivery in its /next queue.
+    ...(acceptorAgentId
+      ? []
+      : [
+          enqueue(
+            db,
+            submissionId,
+            reviewNotification(
+              task,
+              projectId,
+              actor.actorName,
+              { userId: input.acceptorId, name: reviewer.name },
+              'turn.changed',
+              '待验收',
+              input.note,
+              submitter.userId,
+            ),
+          ),
+        ]),
   ]);
   if (!result?.meta.changes) {
     if (github) {
@@ -610,7 +692,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       current?.status === 'pending' &&
       current.snapshot === task.snapshot &&
       current.evidence_hash === evidenceHash &&
-      current.acceptor_user_id === input.acceptorId &&
+      sameAcceptor(current) &&
       current.submitter_token_id === submitter.tokenId
     )
       return { released: false };
@@ -661,6 +743,7 @@ type Review = {
   task: ReviewTask;
   actor: TaskActivityActor;
   takeover: boolean;
+  reviewerUserId: string;
 };
 
 export async function prepareTaskReview(
@@ -685,6 +768,20 @@ export async function prepareTaskReview(
       409,
       'subtasks_incomplete',
       '请先完成全部子任务，再验收整张功能卡',
+    );
+  if (
+    decision === 'approve' &&
+    (await db
+      .prepare(
+        `SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND NOT (${stageCompleteSql})`,
+      )
+      .bind(taskId, projectId)
+      .first())
+  )
+    throw new TaskSubmissionError(
+      409,
+      'stage_reviews_incomplete',
+      '请先通过全部必需阶段的当前版本，再完成整卡',
     );
   const submission = await getSubmission(db, projectId, taskId);
   if (expectedSubmissionId && submission?.id !== expectedSubmissionId)
@@ -723,19 +820,25 @@ export async function prepareTaskReview(
       );
     return null;
   }
-  const member =
-    actor &&
-    actor.source !== 'agent' &&
-    (await db
-      .prepare(
-        'SELECT role FROM project_members WHERE project_id = ? AND user_id = ?',
+  const reviewerUserId = actor
+    ? await approvalPrincipal(
+        db,
+        projectId,
+        actor.actorId,
+        actor.source === 'agent',
+        actor.credentialId,
       )
-      .bind(projectId, actor.actorId)
-      .first<{ role: string }>());
+    : null;
   if (
     !actor ||
-    !member ||
-    (member.role !== 'owner' && actor.actorId !== submission.acceptor_user_id)
+    !reviewerUserId ||
+    !(await mayDecideSubmission(
+      db,
+      projectId,
+      actor,
+      submission,
+      reviewerUserId,
+    ))
   )
     throw new TaskSubmissionError(
       403,
@@ -769,25 +872,82 @@ export async function prepareTaskReview(
     submission,
     actor,
     task,
-    takeover: actor.actorId !== submission.acceptor_user_id,
+    reviewerUserId,
+    takeover:
+      actor.source !== 'system' &&
+      reviewerUserId !== submission.acceptor_user_id &&
+      actor.actorId !== submission.acceptor_agent_id,
   };
 }
 
+/**
+ * Who may decide a pending delivery: its designated acceptor (member or
+ * agent), or a project owner. Explicit Agent decisions use their sponsor's
+ * member authority in every project mode, while retaining Agent audit identity.
+ * Automatic system acceptance remains limited to autonomous projects.
+ */
+async function mayDecideSubmission(
+  db: D1Database,
+  projectId: string,
+  actor: TaskActivityActor,
+  submission: SubmissionRow,
+  reviewerUserId: string,
+) {
+  if (actor.source === 'system')
+    return (await getProjectAutonomy(projectId, db)) === 'autonomous';
+  const member = await db
+    .prepare(
+      'SELECT role FROM project_members WHERE project_id = ? AND user_id = ?',
+    )
+    .bind(projectId, reviewerUserId)
+    .first<{ role: string }>();
+  return Boolean(
+    member &&
+    (member.role === 'owner' || reviewerUserId === submission.acceptor_user_id),
+  );
+}
+
+/** Binds reviewerValues(actor, submissionId). */
 function reviewerSql(fresh: boolean) {
   return `EXISTS (SELECT 1 FROM task_submissions s
-    JOIN project_members pm ON pm.project_id = s.project_id AND pm.user_id = ?
+    LEFT JOIN project_members pm ON pm.project_id = s.project_id AND pm.user_id = ?
     WHERE s.task_id = tasks.id AND s.id = ? AND s.status = 'pending'
-      AND (s.acceptor_user_id = pm.user_id OR pm.role = 'owner')
+      AND ((? = 'system' AND EXISTS (SELECT 1 FROM projects p WHERE p.id = s.project_id AND p.autonomy = 'autonomous'))
+        OR (? IN ('user','agent') AND pm.user_id IS NOT NULL AND (s.acceptor_user_id = pm.user_id OR pm.role = 'owner')))
       ${fresh ? `AND (${versionMatchesSql}) AND (${checklistCompleteSql})` : ''})`;
+}
+
+function reviewerValues(
+  actor: TaskActivityActor,
+  submissionId: string,
+  reviewerUserId: string,
+) {
+  const source = actor.source ?? 'user';
+  return [reviewerUserId, submissionId, source, source];
 }
 
 export function statusReviewGuard(status: ColumnId, review: Review | null) {
   if (status === 'building') return { sql: '1', values: [] };
-  if (status === 'shipped' && review)
+  if (status === 'shipped' && review) {
+    const guard = approvalActorGuard(
+      review.submission.project_id,
+      review.actor.actorId,
+      review.reviewerUserId,
+      review.actor.source === 'agent',
+      review.actor.credentialId,
+    );
     return {
-      sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql}`,
-      values: [review.actor.actorId, review.submission.id],
+      sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql} AND (${guard.sql})`,
+      values: [
+        ...reviewerValues(
+          review.actor,
+          review.submission.id,
+          review.reviewerUserId,
+        ),
+        ...guard.values,
+      ],
     };
+  }
   return {
     sql: `(status = ? OR (NOT ${status === 'shipped' ? `${anySubmissionSql} AND NOT ${uncheckedTypedCriterionSql} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql}` : pendingSubmissionSql}))`,
     values: [status],
@@ -804,8 +964,8 @@ async function getReturnRecipient(db: D1Database, review: Review) {
     JOIN projects p ON p.id = t.project_id
     JOIN project_members pm ON pm.project_id = t.project_id
     JOIN users u ON u.id = pm.user_id
-    LEFT JOIN agent_tokens a ON a.id = ? AND u.id = ? AND a.user_id = u.id
-      AND a.project_id = t.project_id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)
+    LEFT JOIN agents a ON a.id = ? AND u.id = ? AND a.sponsor_user_id = u.id
+      AND ${agentActiveSql('a.id', 't.project_id')}
     WHERE t.id = ? AND t.project_id = ? AND u.id IN (?, t.owner_id, p.owner_id, ?)
     ORDER BY u.id = ? DESC, u.id = t.owner_id DESC, u.id = p.owner_id DESC LIMIT 1`)
     .bind(
@@ -825,11 +985,15 @@ export function finalizeTaskReview(
   db: D1Database,
   review: Review,
   now: number,
-  returned?: { reason: string; recipient: ReturnRecipient },
+  options?: {
+    returned?: { reason: string; recipient: ReturnRecipient };
+    approval?: TaskApprovalDetails;
+  },
 ) {
   const { task, submission, actor, takeover } = review;
   const projectId = submission.project_id;
   const eventId = crypto.randomUUID();
+  const { returned, approval } = options ?? {};
   const reason = returned?.reason;
   return [
     prepareTaskActivityStatement(
@@ -842,11 +1006,18 @@ export function finalizeTaskReview(
         ...actor,
         kind: returned ? 'submission.changes_requested' : 'submission.accepted',
         summary: `${actor.actorName} ${takeover ? '接管验收并' : ''}${returned ? '退回了交付' : '通过了验收'}`,
-        body: reason ?? null,
+        body: returned ? reason : approval?.note || null,
         metadata: {
           submissionId: submission.id,
           takeover,
+          reviewerUserId: review.reviewerUserId,
+          ...(actor.source === 'agent'
+            ? { credentialId: actor.credentialId }
+            : {}),
           ...(returned ? { returnedToUserId: returned.recipient.userId } : {}),
+          ...(!returned && approval?.evidence?.length
+            ? { approvalEvidence: approval.evidence }
+            : {}),
         },
         createdAt: now,
       },
@@ -862,13 +1033,9 @@ export function finalizeTaskReview(
         eventId,
       ),
     db
-      .prepare(`UPDATE tasks SET turn_kind = CASE WHEN ? = 1 AND EXISTS (
-        SELECT 1 FROM agent_tokens a WHERE a.id = ? AND a.project_id = tasks.project_id AND a.revoked_at IS NULL
-          AND (a.expires_at IS NULL OR a.expires_at > ?)) THEN 'agent'
+      .prepare(`UPDATE tasks SET turn_kind = CASE WHEN ? = 1 AND ${agentActiveSql('?', 'tasks.project_id')} THEN 'agent'
         WHEN ? = 1 THEN 'member' END,
-      turn_user_id = ?, turn_token_id = CASE WHEN ? = 1 AND EXISTS (
-        SELECT 1 FROM agent_tokens a WHERE a.id = ? AND a.project_id = tasks.project_id AND a.revoked_at IS NULL
-          AND (a.expires_at IS NULL OR a.expires_at > ?)) THEN ? END,
+      turn_user_id = ?, turn_token_id = CASE WHEN ? = 1 AND ${agentActiveSql('?', 'tasks.project_id')} THEN ? END,
       turn_reason = ?, turn_note = ?, turn_since = ?
       WHERE id = ? AND ${eventExistsSql}`)
       .bind(
@@ -930,21 +1097,28 @@ export async function requestTaskChanges(
   const recipient = await getReturnRecipient(db, review);
   if (!recipient) throw conflict();
   const now = Math.max(Date.now(), review.task.updated_at + 1);
+  const guard = approvalActorGuard(
+    projectId,
+    actor.actorId,
+    review.reviewerUserId,
+    actor.source === 'agent',
+    actor.credentialId,
+  );
   const [result] = await db.batch([
     db
       .prepare(`UPDATE tasks SET updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL
-      AND updated_at = ? AND status = 'building' AND ${reviewerSql(false)}
+      AND updated_at = ? AND status = 'building' AND ${reviewerSql(false)} AND (${guard.sql})
       AND EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?)`)
       .bind(
         now,
         taskId,
         projectId,
         expectedUpdatedAt,
-        actor.actorId,
-        review.submission.id,
+        ...reviewerValues(actor, review.submission.id, review.reviewerUserId),
+        ...guard.values,
         recipient.userId,
       ),
-    ...finalizeTaskReview(db, review, now, { reason, recipient }),
+    ...finalizeTaskReview(db, review, now, { returned: { reason, recipient } }),
   ]);
   if (!result?.meta.changes) throw conflict();
   await dispatchTaskEventNotifications();
@@ -959,7 +1133,7 @@ async function queueStaleSubmissions(now: number) {
     JOIN tasks t ON t.id = s.task_id
     JOIN projects p ON p.id = s.project_id
     JOIN users u ON u.id = s.submitter_user_id
-    LEFT JOIN agent_tokens a ON a.id = s.submitter_token_id
+    LEFT JOIN agents a ON a.id = s.submitter_token_id
     WHERE s.status = 'pending' AND t.archived_at IS NULL AND NOT (${versionMatchesSql})
       AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.id = 'stale:' || s.id)
     ORDER BY s.submitted_at LIMIT 30`)
@@ -1070,4 +1244,86 @@ export async function dispatchTaskEventNotifications() {
     }
   }
   await work;
+}
+
+/**
+ * Takes back a pending delivery so its agent can keep working: the card
+ * stays in building and the turn returns to the submitting agent.
+ */
+export async function withdrawSubmission(input: {
+  projectId: string;
+  taskId: string;
+  actor: CollabActor;
+  reason: string | null;
+}) {
+  const { projectId, taskId, actor } = input;
+  const db = database();
+  const [submission, task] = await Promise.all([
+    getSubmission(db, projectId, taskId),
+    getReviewTask(db, projectId, taskId),
+  ]);
+  if (!task) throw notFound();
+  if (submission?.status !== 'pending')
+    throw new TaskSubmissionError(
+      409,
+      'no_pending_submission',
+      '卡片没有待验收的提交',
+    );
+  if (
+    actor.source !== 'agent' ||
+    submission.submitter_token_id !== actor.tokenId
+  )
+    throw new TaskSubmissionError(
+      403,
+      'requires_submitter',
+      '只有提交这份交付的 Agent 可以撤回',
+    );
+  const now = Math.max(Date.now(), Number(task.updated_at) + 1);
+  const eventId = crypto.randomUUID();
+  const [result] = await db.batch([
+    db
+      .prepare(`UPDATE tasks SET turn_kind = 'agent', turn_user_id = ?, turn_token_id = ?,
+        turn_reason = 'developing', turn_note = ?, turn_since = ?, updated_at = ?
+      WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ?
+        AND EXISTS (SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id
+          AND s.id = ? AND s.status = 'pending')`)
+      .bind(
+        actor.userId,
+        actor.tokenId,
+        input.reason,
+        now,
+        now,
+        taskId,
+        projectId,
+        task.updated_at,
+        submission.id,
+      ),
+    prepareTaskActivityStatement(
+      db,
+      {
+        id: eventId,
+        projectId,
+        taskId,
+        source: 'agent',
+        ...submissionActor(actor),
+        kind: 'submission.withdrawn',
+        summary: `${submissionActor(actor).actorName} 撤回了交付`,
+        body: input.reason,
+        metadata: { submissionId: submission.id },
+        createdAt: now,
+      },
+      { onlyIfPreviousStatementChanged: true },
+    ),
+    db
+      .prepare(
+        `UPDATE task_submissions SET status = 'returned' WHERE task_id = ? AND id = ? AND ${eventExistsSql}`,
+      )
+      .bind(taskId, submission.id, eventId),
+    db
+      .prepare(
+        `UPDATE projects SET updated_at = ? WHERE id = ? AND ${eventExistsSql}`,
+      )
+      .bind(now, projectId, eventId),
+  ]);
+  if (!result?.meta.changes) throw conflict();
 }

@@ -1,3 +1,5 @@
+import { agentActiveSql } from '@/lib/agent-availability';
+import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import type { CollabActor } from '@/lib/turns';
 import { parseSplitPlan, type SplitChildInput } from '@/lib/task-split-schema';
 import { prepareSplitAllocation } from '@/lib/task-split-allocation';
@@ -43,11 +45,13 @@ export type TaskTag = '产品' | '设计' | '代码' | '增长';
 export type ProjectRole = 'owner' | 'member';
 
 export type TaskActivityActor = {
+  credentialId?: string;
   actorId: string;
   actorName: string;
   actorLogin: string;
   actorAvatarUrl: string | null;
-  source?: 'user' | 'agent';
+  /** system: Kanby itself, e.g. accepting a verified delivery on its own. */
+  source?: 'user' | 'agent' | 'system';
 };
 
 export type TaskRecord = {
@@ -131,6 +135,7 @@ export type ProjectRecord = {
   taskCount: number;
   shippedCount: number;
   updatedAt: number;
+  autonomy: 'supervised' | 'peer' | 'autonomous';
 };
 
 export type ProjectMemberRecord = {
@@ -186,6 +191,7 @@ type TaskAcceptanceCriterionRow = {
   id: string;
   task_id: string;
   body: string;
+  created_by?: string | null;
   completed: number;
   verifier: CriterionVerifier | null;
   workflow: string | null;
@@ -548,7 +554,7 @@ export async function listProjects(userId: string): Promise<ProjectRecord[]> {
   await ensureSchema();
   const result = await database()
     .prepare(
-      `SELECT p.id, p.name, p.slug, pm.role, p.updated_at,
+      `SELECT p.id, p.name, p.slug, pm.role, p.updated_at, p.autonomy,
        (SELECT COUNT(*) FROM project_members all_members WHERE all_members.project_id = p.id) AS member_count,
        (SELECT COUNT(*) FROM tasks project_tasks WHERE project_tasks.project_id = p.id AND project_tasks.archived_at IS NULL) AS task_count,
        (SELECT COUNT(*) FROM tasks shipped_tasks WHERE shipped_tasks.project_id = p.id AND shipped_tasks.archived_at IS NULL AND shipped_tasks.status = 'shipped') AS shipped_count
@@ -563,11 +569,13 @@ export async function listProjects(userId: string): Promise<ProjectRecord[]> {
       slug: string;
       role: ProjectRole;
       updated_at: number;
+      autonomy: ProjectRecord['autonomy'];
       member_count: number;
       task_count: number;
       shipped_count: number;
     }>();
   return result.results.map((project) => ({
+    autonomy: project.autonomy,
     id: project.id,
     name: project.name,
     slug: project.slug,
@@ -609,6 +617,8 @@ export async function createProject(
     taskCount: 0,
     shippedCount: 0,
     updatedAt: now,
+    // New projects let agents review each other (column default).
+    autonomy: 'peer',
   };
 }
 
@@ -787,10 +797,16 @@ export async function removeProjectMember(
         // Every claim under any of the member's tokens, including tokens
         // they revoked earlier.
         `DELETE FROM task_agent_claims WHERE project_id = ? AND token_id IN (
-           SELECT id FROM agent_tokens WHERE project_id = ? AND user_id = ?
+           SELECT id FROM agents WHERE project_id = ? AND sponsor_user_id = ?
          ) AND ${removed}`,
       )
       .bind(projectId, projectId, memberId, projectId, memberId),
+    db
+      .prepare(
+        `UPDATE agents SET status = 'retired', retired_at = ?
+         WHERE project_id = ? AND sponsor_user_id = ? AND status <> 'retired' AND ${removed}`,
+      )
+      .bind(now, projectId, memberId, projectId, memberId),
     db
       .prepare(
         `UPDATE agent_tokens SET revoked_at = ?
@@ -955,8 +971,8 @@ async function getTaskByKey(
         `SELECT c.agent_name, c.lease_expires_at, c.updated_at,
          e.body AS latest_progress, e.created_at AS latest_progress_at, u.name AS owner_name
        FROM task_agent_claims c
-       LEFT JOIN agent_tokens at ON at.id = c.token_id
-       LEFT JOIN users u ON u.id = at.user_id
+       LEFT JOIN agents at ON at.id = c.token_id
+       LEFT JOIN users u ON u.id = at.sponsor_user_id
        LEFT JOIN task_events e ON e.id = (
          SELECT recent.id FROM task_events recent
          WHERE recent.project_id = c.project_id AND recent.task_id = c.task_id
@@ -1292,6 +1308,22 @@ async function pendingCriterionReview(
     .first<{ acceptor_user_id: string }>();
 }
 
+// Agents may maintain the acceptance items agents wrote, but not weaken or
+// remove the ones a member wrote: created_by is a user id for members and a
+// token id for agents.
+async function criterionWrittenByMember(
+  db: D1Database,
+  createdBy: string | null | undefined,
+) {
+  if (!createdBy) return false;
+  return Boolean(
+    await db
+      .prepare('SELECT 1 FROM users WHERE id = ?')
+      .bind(createdBy)
+      .first(),
+  );
+}
+
 function criterionMaintainerRequired() {
   return new CriterionVerificationError(
     403,
@@ -1451,7 +1483,7 @@ export async function updateAcceptanceCriterion(
   const db = database();
   const current = await db
     .prepare(
-      'SELECT body, completed, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
+      'SELECT body, completed, verifier, workflow, evidence, verified_by, created_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
     )
     .bind(input.id, taskId, projectId)
     .first<
@@ -1463,6 +1495,7 @@ export async function updateAcceptanceCriterion(
         | 'workflow'
         | 'evidence'
         | 'verified_by'
+        | 'created_by'
       >
     >();
   if (!current) return null;
@@ -1485,7 +1518,9 @@ export async function updateAcceptanceCriterion(
   if (contractChanged) {
     if (
       actor.source === 'agent' &&
-      (current.verifier === 'human' || current.verifier === 'ci')
+      (current.verifier === 'human' ||
+        current.verifier === 'ci' ||
+        (await criterionWrittenByMember(db, current.created_by)))
     )
       throw criterionMaintainerRequired();
     if (verifier === 'ci' || current.verifier === 'ci')
@@ -1652,14 +1687,20 @@ export async function deleteAcceptanceCriterion(
   const db = database();
   const current = await db
     .prepare(
-      'SELECT body, verifier FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
+      'SELECT body, verifier, created_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
     )
     .bind(input.id, taskId, projectId)
-    .first<Pick<TaskAcceptanceCriterionRow, 'body' | 'verifier'>>();
+    .first<
+      Pick<TaskAcceptanceCriterionRow, 'body' | 'verifier' | 'created_by'>
+    >();
   if (!current) return null;
   if (await pendingCriterionReview(db, projectId, taskId))
     throw criterionContractLocked();
-  if (current.verifier === 'human' && actor.source === 'agent')
+  if (
+    actor.source === 'agent' &&
+    (current.verifier === 'human' ||
+      (await criterionWrittenByMember(db, current.created_by)))
+  )
     throw criterionMaintainerRequired();
   if (current.verifier === 'ci')
     await requireCriterionWorkflowOwner(projectId, actor);
@@ -1790,13 +1831,21 @@ export async function splitTask(
   if (Number(parent.updated_at) !== input.expectedUpdatedAt)
     throw new TaskRevisionConflictError(Number(parent.updated_at));
 
+  let defaultReviewer: string | undefined;
+  for (const id of [
+    parent.acceptor_id,
+    parent.reviewer_id,
+    parent.owner_id,
+    user.id,
+  ]) {
+    if (id && (await getProjectRole(projectId, id))) {
+      defaultReviewer = id;
+      break;
+    }
+  }
   const children = parsedChildren.map((child) => ({
     ...child,
-    reviewerId:
-      child.reviewerId ??
-      parent.acceptor_id ??
-      parent.reviewer_id ??
-      parent.owner_id,
+    reviewerId: child.reviewerId ?? defaultReviewer ?? parent.owner_id,
   }));
   const allocation = await prepareSplitAllocation(
     db,
@@ -2001,6 +2050,7 @@ export async function updateTask(
     agentTokenId?: string;
     requireSubmission?: boolean;
     expectedSubmissionId?: string;
+    approval?: TaskApprovalDetails;
     requireCompleteChecklist?: boolean;
     assignmentActor?: CollabActor;
     activity?: {
@@ -2035,14 +2085,20 @@ export async function updateTask(
     TaskSubmissionError,
   } = await import('@/lib/task-submissions');
   if (
-    input.agentTokenId &&
+    (input.agentTokenId || input.activity?.actor.source === 'agent') &&
     input.status !== existing.status &&
-    (existing.status === 'shipped' || input.status === 'shipped')
+    (existing.status === 'shipped' || input.status === 'shipped') &&
+    !(
+      input.status === 'shipped' &&
+      input.requireSubmission &&
+      input.expectedSubmissionId &&
+      input.activity?.actor.source === 'agent'
+    )
   )
     throw new TaskSubmissionError(
       403,
       'requires_human_acceptance',
-      '只有人可以通过验收或重开已完成的卡片',
+      '请通过明确的验收命令完成卡片；重开已完成卡片仍需人工操作',
     );
   if (input.status === 'ideas' && existing.status === 'building') {
     const pending = await db
@@ -2169,7 +2225,9 @@ export async function updateTask(
     );
   const statements: D1PreparedStatement[] = [
     updateStatement,
-    ...(review ? finalizeTaskReview(db, review, now) : []),
+    ...(review
+      ? finalizeTaskReview(db, review, now, { approval: input.approval })
+      : []),
     db
       .prepare(
         `DELETE FROM task_assignees WHERE task_id = ? AND project_id = ?
@@ -2492,14 +2550,27 @@ export async function setTaskArchived(
   actor?: TaskActivityActor,
   requestedReason?: ArchiveReason,
 ): Promise<TaskRecord | null> {
-  if (actor?.source === 'agent')
-    throw new TaskArchiveError(
-      403,
-      'requires_human_archive',
-      '请由项目成员在网页确认归档',
-    );
   await ensureSchema();
   const db = database();
+  const byAgent = actor?.source === 'agent';
+  if (byAgent) {
+    // Agents may drop work they decide is not needed, where the project lets
+    // agents decide; restoring and archiving accepted work stay human.
+    const { agentsMayDecide, getProjectAutonomy } =
+      await import('@/lib/project-autonomy');
+    if (!archived || !agentsMayDecide(await getProjectAutonomy(projectId, db)))
+      throw new TaskArchiveError(
+        403,
+        'requires_human_archive',
+        '请由项目成员在网页确认归档',
+      );
+    if (requestedReason !== 'cancelled' && requestedReason !== 'duplicate')
+      throw new TaskArchiveError(
+        400,
+        'archive_reason_required',
+        'Agent 归档时请选择 cancelled 或 duplicate',
+      );
+  }
   const previous = await db
     .prepare(
       'SELECT status, updated_at, archived_at, archive_reason FROM tasks WHERE id = ? AND project_id = ?',
@@ -2534,6 +2605,12 @@ export async function setTaskArchived(
       'archive_requires_acceptance',
       '请先通过验收，或选择其他归档原因',
     );
+  if (byAgent && previous.status === 'shipped')
+    throw new TaskArchiveError(
+      403,
+      'requires_human_archive',
+      '已上线的卡片请由项目成员归档',
+    );
 
   const now = Math.max(Date.now(), expectedUpdatedAt + 1);
   const actorId = actor?.actorId ?? null;
@@ -2541,9 +2618,11 @@ export async function setTaskArchived(
     .prepare(
       `UPDATE tasks SET archived_at = ?, archive_reason = ?, updated_at = ?
      WHERE id = ? AND project_id = ? AND updated_at = ? AND status = ? AND archived_at IS ?
-       AND (? IS NULL OR EXISTS (
-         SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?
-       ))`,
+       AND (? IS NULL
+         OR (? = 1 AND ${agentActiveSql('?', 'tasks.project_id')} AND NOT ${pendingSubmissionSql})
+         OR (? = 0 AND EXISTS (
+           SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?
+         )))`,
     )
     .bind(
       archived ? now : null,
@@ -2555,6 +2634,10 @@ export async function setTaskArchived(
       previous.status,
       previous.archived_at,
       actorId,
+      byAgent ? 1 : 0,
+      actorId,
+      Date.now(),
+      byAgent ? 1 : 0,
       actorId,
     );
 
@@ -2569,7 +2652,7 @@ export async function setTaskArchived(
           ...actor,
           projectId,
           taskId,
-          source: 'user',
+          source: byAgent ? 'agent' : 'user',
           kind: archived ? 'task.archived' : 'task.restored',
           summary: `${actor.actorName}${archived ? '归档' : '恢复'}了任务`,
           metadata: { reason },

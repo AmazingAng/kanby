@@ -3,6 +3,8 @@ import { POST } from '@/app/api/tasks/split/route';
 import { PATCH } from '@/app/api/v1/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import { getTaskById, updateTask, type TaskRecord } from '@/lib/db';
+import { applyGitHubCompletion } from '@/lib/github-completion';
+import { updateLinkedTasksFromGitHub } from '@/lib/github-db';
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import {
   configureEnvironment,
@@ -167,13 +169,9 @@ it('does not let an agent redistribute a pending human acceptance contract', asy
     n: 1,
   });
 });
-it('lets an agent move requirements once the pending submission is stale', async () => {
-  db.exec(`UPDATE tasks SET turn_reason = 'awaiting_acceptance' WHERE id = 'task-00000001';
-    INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
-    VALUES ('task-00000001', 'project-1', 'review-1', 'user-1', 'reviewer', 'pending', '{"pullRequests":[],"attachments":[],"evidence":[]}', '[]', 1);`);
-  expect(
-    (await getTaskById('project-1', 'task-00000001'))?.submission,
-  ).toMatchObject({ state: 'stale' });
+it('does not let an agent split a pending card even without moving requirements', async () => {
+  db.exec(`INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
+    VALUES ('task-00000001', 'project-1', 'review-1', 'user-1', 'user-1', 'pending', NULL, '[]', 1);`);
   const token = seedAgentToken(
     db,
     '11111111-1111-4111-8111-111111111111',
@@ -186,18 +184,16 @@ it('lets an agent move requirements once the pending submission is stale', async
       {
         id: 'task-00000001',
         action: 'split',
-        children: [child],
+        children: [{ ...child, acceptanceIds: [] }],
         updatedAt: revision,
       },
-      'split-stale',
+      'split-pending-titles',
     ),
   );
-  expect(response.status).toBeLessThan(300);
-  expect(
-    db.sqlite
-      .prepare("SELECT task_id FROM task_acceptance_items WHERE id = 'check-c'")
-      .get(),
-  ).not.toEqual({ task_id: 'task-00000001' });
+  expect(response.status).toBe(403);
+  expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tasks').get()).toEqual({
+    n: 1,
+  });
 });
 it('blocks whole-card completion until active children are accepted', async () => {
   const response = await POST(request([child]));
@@ -554,3 +550,178 @@ it('keeps an already accepted historical parent editable without reopening it', 
     note: 'Clarify the accepted release',
   });
 });
+
+it('submits a merged split child to its own reviewer, not its owner', async () => {
+  const response = await POST(request([child]));
+  expect(response.status).toBe(201);
+  const { tasks } = (await response.json()) as { tasks: TaskRecord[] };
+  const childId = tasks[0]!.id;
+  db.sqlite
+    .prepare(
+      "INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,url,title,state,updated_at) VALUES (?,'project-1','repo','pull_request',1,'https://github.com/a/b/pull/1','PR','open',1)",
+    )
+    .run(childId);
+  db.exec(
+    "INSERT INTO github_project_repositories (project_id, repository_id, created_at) VALUES ('project-1', 'repo', 1)",
+  );
+  await updateLinkedTasksFromGitHub({
+    repositoryId: 'repo',
+    kind: 'pull_request',
+    number: 1,
+    title: 'PR',
+    state: 'merged',
+    url: 'https://github.com/a/b/pull/1',
+    headSha: 'a'.repeat(40),
+  });
+  await applyGitHubCompletion({
+    projectIds: ['project-1'],
+    repositoryId: 'repo',
+    kind: 'pull_request',
+    number: 1,
+    url: 'https://github.com/a/b/pull/1',
+    actorLogin: 'alice',
+    actorAvatarUrl: null,
+  });
+  expect(
+    db.sqlite
+      .prepare(
+        "SELECT acceptor_user_id FROM task_submissions WHERE task_id = ? AND status = 'pending'",
+      )
+      .get(childId),
+  ).toEqual({ acceptor_user_id: 'reviewer' });
+});
+it('lets only the acceptor or a project owner split a pending card, even by title', async () => {
+  db.exec(`UPDATE tasks SET turn_reason = 'awaiting_acceptance' WHERE id = 'task-00000001';
+    INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
+    VALUES ('task-00000001', 'project-1', 'review-1', 'user-1', 'user-1', 'pending', NULL, '[]', 1);`);
+  session = await createSessionToken(
+    { id: 'reviewer', login: 'reviewer', name: 'Reviewer', avatarUrl: null },
+    sessionSecret,
+  );
+  const response = await POST(request([{ title: 'Only a title' }]));
+  expect(response.status).toBe(403);
+  expect(
+    db.sqlite
+      .prepare("SELECT snapshot FROM task_submissions WHERE id = 'review-1'")
+      .get(),
+  ).toEqual({ snapshot: null });
+});
+it('falls back to a current member when the inherited reviewer has left', async () => {
+  db.exec(`INSERT INTO users (id, login, name, avatar_url, created_at, updated_at) VALUES ('gone', 'gone', 'Gone', NULL, 1, 1);
+    UPDATE tasks SET owner_id = 'gone', reviewer_id = 'gone' WHERE id = 'task-00000001';`);
+  const response = await POST(
+    request([], { children: undefined, titles: ['A', 'B'] }),
+  );
+  expect(response.status).toBe(201);
+  const { tasks } = (await response.json()) as { tasks: TaskRecord[] };
+  expect(tasks.map((t) => t.reviewerId)).toEqual(['user-1', 'user-1']);
+});
+it('submits to the owner when the stored reviewer has left the project', async () => {
+  db.exec(`INSERT INTO users (id, login, name, avatar_url, created_at, updated_at) VALUES ('gone', 'gone', 'Gone', NULL, 1, 1);
+    UPDATE tasks SET reviewer_id = 'gone' WHERE id = 'task-00000001';`);
+  const token = seedAgentToken(
+    db,
+    '11111111-1111-4111-8111-111111111111',
+    's'.repeat(48),
+    'Agent',
+  );
+  const response = await PATCH(
+    agentRequest(
+      token,
+      { id: 'task-00000001', action: 'submit', evidence: ['done'] },
+      'submit-departed',
+    ),
+  );
+  expect(response.status).toBe(200);
+  expect(
+    db.sqlite
+      .prepare(
+        "SELECT acceptor_user_id FROM task_submissions WHERE task_id = 'task-00000001' AND status = 'pending'",
+      )
+      .get(),
+  ).toEqual({ acceptor_user_id: 'user-1' });
+});
+
+it('lets an agent move requirements once the pending submission is stale', async () => {
+  db.exec(`UPDATE tasks SET turn_reason = 'awaiting_acceptance' WHERE id = 'task-00000001';
+    INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
+    VALUES ('task-00000001', 'project-1', 'review-1', 'user-1', 'reviewer', 'pending', '{"pullRequests":[],"attachments":[],"evidence":[]}', '[]', 1);`);
+  expect(
+    (await getTaskById('project-1', 'task-00000001'))?.submission,
+  ).toMatchObject({ state: 'stale' });
+  const token = seedAgentToken(
+    db,
+    '11111111-1111-4111-8111-111111111111',
+    's'.repeat(48),
+    'Agent',
+  );
+  const response = await PATCH(
+    agentRequest(
+      token,
+      {
+        id: 'task-00000001',
+        action: 'split',
+        children: [child],
+        updatedAt: revision,
+      },
+      'split-stale',
+    ),
+  );
+  expect(response.status).toBeLessThan(300);
+  expect(
+    db.sqlite
+      .prepare("SELECT task_id FROM task_acceptance_items WHERE id = 'check-c'")
+      .get(),
+  ).not.toEqual({ task_id: 'task-00000001' });
+});
+
+it.each([true, false])(
+  'rechecks restored submission validity before split writes (move checks: %s)',
+  async (moveChecks) => {
+    db.exec(`UPDATE tasks SET turn_reason = 'awaiting_acceptance' WHERE id = 'task-00000001';
+    INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
+    SELECT task_id, 'project-1', 'review-1', 'user-1', 'reviewer', 'pending', snapshot, '[]', 1 FROM task_delivery_inputs WHERE task_id = 'task-00000001';
+    INSERT INTO task_attachments VALUES ('new-proof', 'project-1', 'task-00000001', 'key', 'proof.txt', 'text/plain', 1, 'user-1', 1);`);
+    expect(
+      (await getTaskById('project-1', 'task-00000001'))?.submission?.state,
+    ).toBe('stale');
+    const token = seedAgentToken(
+      db,
+      '11111111-1111-4111-8111-111111111111',
+      's'.repeat(48),
+      'Agent',
+    );
+    const original = db.batch.bind(db);
+    db.batch = async (statements) => {
+      if (statements.some((s) => s.query.includes('INSERT INTO tasks'))) {
+        db.exec("DELETE FROM task_attachments WHERE id = 'new-proof'");
+      }
+      return original(statements);
+    };
+    const response = await PATCH(
+      agentRequest(
+        token,
+        {
+          id: 'task-00000001',
+          action: 'split',
+          updatedAt: revision,
+          children: [
+            { ...child, acceptanceIds: moveChecks ? child.acceptanceIds : [] },
+          ],
+        },
+        'restored-before-split',
+      ),
+    );
+    expect(response.status).toBe(409);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tasks').get()).toEqual({
+      n: 1,
+    });
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT task_id FROM task_acceptance_items WHERE id = 'check-c'",
+        )
+        .get(),
+    ).toEqual({ task_id: 'task-00000001' });
+  },
+);

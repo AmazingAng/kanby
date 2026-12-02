@@ -1,3 +1,6 @@
+import { TaskArchiveError } from '@/lib/task-archive';
+import { agentsMayDecide, getProjectAutonomy } from '@/lib/project-autonomy';
+import { listStageReviews } from '@/lib/stage-reviews';
 import { parseSplitPlan } from '@/lib/task-split-schema';
 import {
   authenticateAgent,
@@ -18,6 +21,7 @@ import {
 import {
   AcceptanceCriteriaLimitError,
   AcceptanceCriterionRevisionConflictError,
+  getProjectRole,
   getTaskById,
   InvalidTaskAssigneeError,
   listTasks,
@@ -44,7 +48,10 @@ import {
   checklistActions as checklistWireActions,
   taskTags,
 } from '@/packages/cli/bin/task-protocol.js';
-import { parseCreateAssignment } from '@/lib/task-command-schema';
+import {
+  parseCreateAssignment,
+  taskCommandSchema,
+} from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
 import { parseTaskDueDate } from '@/lib/task-due';
 import {
@@ -123,6 +130,16 @@ async function authenticated(
   );
 }
 
+/** First candidate who is still a project member; the owner otherwise. */
+async function defaultAcceptor(
+  projectId: string,
+  candidates: (string | null | undefined)[],
+) {
+  const ids = candidates.filter((id): id is string => Boolean(id));
+  for (const id of ids) if (await getProjectRole(projectId, id)) return id;
+  return ids.at(-1)!;
+}
+
 async function taskByReference(projectId: string, reference: string) {
   const id = await resolveAgentTask(projectId, reference);
   return id ? getTaskById(projectId, id) : null;
@@ -181,20 +198,22 @@ async function detailedTask(
   identity: AgentIdentity,
   options: ThreadOptions,
 ) {
-  const [claim, updates, conversation, githubIssue] = await Promise.all([
-    getTaskClaim(task.id),
-    listAgentUpdates(task.id),
-    agentTaskThread({
-      projectId: identity.projectId,
-      taskId: task.id,
-      readerId: identity.tokenId,
-      after: options.after,
-      unreadLimit: options.unreadLimit,
-      threadCursor: options.threadCursor,
-      threadLimit: options.threadLimit,
-    }),
-    agentGitHubIssueRouting(identity.projectId, task.id),
-  ]);
+  const [claim, updates, conversation, githubIssue, stageReviews] =
+    await Promise.all([
+      getTaskClaim(task.id),
+      listAgentUpdates(task.id),
+      agentTaskThread({
+        projectId: identity.projectId,
+        taskId: task.id,
+        readerId: identity.tokenId,
+        after: options.after,
+        unreadLimit: options.unreadLimit,
+        threadCursor: options.threadCursor,
+        threadLimit: options.threadLimit,
+      }),
+      agentGitHubIssueRouting(identity.projectId, task.id),
+      listStageReviews(identity.projectId, task.id),
+    ]);
   // Only what was delivered counts as read; the rest stays unread.
   if (options.markRead && conversation.unreadEnd)
     await markTaskRead(
@@ -205,6 +224,7 @@ async function detailedTask(
     );
   return {
     ...publicTask(task),
+    stageReviews,
     claim,
     updates,
     githubIssue,
@@ -320,7 +340,7 @@ export async function POST(request: Request) {
   if (status === 'shipped')
     return fail(
       'requires_human_acceptance',
-      'Use kanby task submit for human acceptance',
+      'Use kanby task submit for review and explicit approval',
       403,
     );
   if (!title || title.length > 160)
@@ -394,7 +414,10 @@ export async function PATCH(request: Request) {
   const body = parsed.body;
   const action = typeof body.action === 'string' ? body.action : 'update';
   const reference = typeof body.id === 'string' ? body.id.trim() : '';
-  if (action === 'archive')
+  if (
+    action === 'archive' &&
+    !agentsMayDecide(await getProjectAutonomy(auth.projectId))
+  )
     return fail(
       'requires_human_archive',
       'Run kanby task archive <ref> to prepare a human confirmation link',
@@ -403,13 +426,13 @@ export async function PATCH(request: Request) {
   if (action === 'complete')
     return fail(
       'complete_removed',
-      'Run kanby task submit <ref> --evidence <evidence> to request human acceptance',
+      'Run kanby task submit <ref> --evidence <evidence> to request acceptance',
       410,
     );
   if (action === 'update' && body.status === 'shipped')
     return fail(
       'requires_human_acceptance',
-      'Use kanby task submit for human acceptance',
+      'Use kanby task submit for review and explicit approval',
       403,
     );
   if (!reference)
@@ -421,26 +444,14 @@ export async function PATCH(request: Request) {
       'Task reference was not found or is ambiguous',
       404,
     );
-  if (
-    // Claims guard code work and card structure only. Progress, comments,
-    // handoffs and attachments stay open so reviewers can always speak.
-    (['update', 'link', 'split'].includes(action) ||
-      action === 'submit' ||
-      (action === 'handoff' && body.reason === 'awaiting_acceptance')) &&
-    !(await canMutateTask(auth, task.id))
-  ) {
-    return fail(
-      'claimed_by_another_agent',
-      'Task is actively claimed by another Agent Token',
-      409,
-    );
-  }
   const idempotency = await idempotent(
     auth,
     request,
     `task:${action}`,
     requestBody,
   );
+  // Replay first: a retried submit that already succeeded (and released the
+  // claim) must return its original result, not a later claim conflict.
   const replayed = replay(idempotency);
   if (replayed) return replayed;
   const reject = async (code: string, message: string, status: number) => {
@@ -448,10 +459,49 @@ export async function PATCH(request: Request) {
       await abortIdempotentRequest(idempotency.reservation);
     return fail(code, message, status);
   };
+  if (
+    // Claims guard code work and card structure only. Progress, comments,
+    // handoffs and attachments stay open so reviewers can always speak.
+    (['update', 'link', 'split'].includes(action) ||
+      action === 'submit' ||
+      (action === 'handoff' && body.reason === 'awaiting_acceptance')) &&
+    !(await canMutateTask(auth, task.id))
+  )
+    return reject(
+      'claimed_by_another_agent',
+      'Task is actively claimed by another Agent Token',
+      409,
+    );
 
   let response: unknown;
   try {
-    if (action === 'claim') {
+    if (action === 'approve') {
+      const command = taskCommandSchema.safeParse({
+        type: 'approve',
+        taskId: task.id,
+        expectedUpdatedAt: body.updatedAt,
+        expectedSubmissionId: body.submissionId,
+        approval: body.approval,
+        mode: 'submission',
+      });
+      if (
+        !command.success ||
+        command.data.type !== 'approve' ||
+        !command.data.approval?.note?.trim()
+      )
+        return reject(
+          'invalid_approval',
+          'Approval requires a valid task revision, submission ID and approval details',
+          400,
+        );
+      const updated = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        command.data,
+      );
+      if (!updated) return reject('not_found', 'Task not found', 404);
+      response = { ok: true, data: publicTask(updated) };
+    } else if (action === 'claim') {
       const result = await claimTask(
         auth,
         task.id,
@@ -570,20 +620,35 @@ export async function PATCH(request: Request) {
       action === 'submit' ||
       (action === 'handoff' && body.reason === 'awaiting_acceptance')
     ) {
-      const target =
+      const pendingAcceptor = task.submission;
+      const target: TurnTarget | null | 'invalid' =
         body.to === undefined
-          ? {
-              kind: 'member',
-              userId:
-                task.submission?.acceptorId ?? task.reviewerId ?? task.owner.id,
-            }
+          ? pendingAcceptor?.acceptorAgentId
+            ? {
+                kind: 'agent',
+                userId: pendingAcceptor.acceptorId,
+                tokenId: pendingAcceptor.acceptorAgentId,
+              }
+            : {
+                kind: 'member',
+                userId: await defaultAcceptor(auth.projectId, [
+                  pendingAcceptor?.acceptorId,
+                  task.reviewerId,
+                  task.owner.id,
+                ]),
+                tokenId: null,
+              }
           : action === 'submit' && body.to === 'owner'
-            ? { kind: 'member', userId: task.owner.id }
+            ? { kind: 'member', userId: task.owner.id, tokenId: null }
             : await handoffTarget(auth, body.to);
-      if (!target || target === 'invalid' || target.kind !== 'member')
+      if (
+        !target ||
+        target === 'invalid' ||
+        (target.kind === 'agent' && !target.tokenId)
+      )
         return reject(
           'invalid_acceptor',
-          'Use --to owner or @login to choose a human reviewer',
+          'Use --to owner, @login, or @login/<agent name> to choose one reviewer',
           400,
         );
       const note = typeof body.note === 'string' ? body.note.trim() : '';
@@ -607,6 +672,7 @@ export async function PATCH(request: Request) {
           type: 'submit',
           taskId: task.id,
           acceptorId: target.userId,
+          acceptorAgentId: target.kind === 'agent' ? target.tokenId : null,
           note: note || null,
           evidence,
           release: body.release !== false,
@@ -621,6 +687,7 @@ export async function PATCH(request: Request) {
           turn: updated.turn,
           rejected: false,
           released: result.released,
+          autoAccepted: result.autoAccepted,
           ...(action === 'handoff' ? { deprecated: 'use submit' } : {}),
         },
       };
@@ -941,16 +1008,113 @@ export async function PATCH(request: Request) {
       if (!updated)
         return reject('invalid_owner', 'Task or assignee was not found', 404);
       response = { ok: true, data: publicTask(updated) };
+    } else if (action === 'accept' || action === 'return') {
+      // Deciding a delivery submitted to this agent (peer and autonomous
+      // projects). The submission id pins the version that was reviewed.
+      const note = typeof body.note === 'string' ? body.note.trim() : '';
+      const evidence = parseDeliveryEvidence(
+        body.evidence === undefined ? [] : body.evidence,
+      );
+      const submissionId =
+        typeof body.submissionId === 'string'
+          ? body.submissionId
+          : task.submission?.id;
+      if (
+        !evidence ||
+        note.length > MAX_TURN_NOTE_LENGTH ||
+        (action === 'return' && !note) ||
+        !submissionId
+      )
+        return reject(
+          'invalid_review',
+          action === 'return'
+            ? 'Returning a delivery needs a note saying what to change'
+            : 'The card has no pending submission to accept',
+          400,
+        );
+      const updated =
+        action === 'accept'
+          ? await runTaskCommand(
+              auth.projectId,
+              { kind: 'agent', identity: auth },
+              {
+                type: 'approve',
+                taskId: task.id,
+                expectedUpdatedAt: task.updatedAt,
+                expectedSubmissionId: submissionId,
+                approval: {
+                  ...(note ? { note } : {}),
+                  ...(evidence.length ? { evidence } : {}),
+                },
+                mode: 'submission',
+              },
+            )
+          : await runTaskCommand(
+              auth.projectId,
+              { kind: 'agent', identity: auth },
+              {
+                type: 'request_changes',
+                taskId: task.id,
+                expectedUpdatedAt: task.updatedAt,
+                expectedSubmissionId: submissionId,
+                reason: note,
+              },
+            );
+      if (!updated)
+        return reject('task_conflict', 'Task changed, read it again', 409);
+      response = { ok: true, data: publicTask(updated) };
+    } else if (action === 'withdraw') {
+      const note = typeof body.note === 'string' ? body.note.trim() : '';
+      if (note.length > MAX_TURN_NOTE_LENGTH)
+        return reject('invalid_withdraw', 'note is too long', 400);
+      const updated = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        { type: 'withdraw', taskId: task.id, reason: note || null },
+      );
+      if (!updated) return reject('not_found', 'Task no longer exists', 404);
+      response = { ok: true, data: publicTask(updated) };
+    } else if (action === 'archive') {
+      const reason = body.reason;
+      if (reason !== 'cancelled' && reason !== 'duplicate')
+        return reject(
+          'archive_reason_required',
+          'reason must be cancelled or duplicate',
+          400,
+        );
+      const archived = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        {
+          type: 'archive',
+          taskId: task.id,
+          expectedUpdatedAt: task.updatedAt,
+          reason,
+        },
+      );
+      if (!archived) return reject('not_found', 'Task no longer exists', 404);
+      if (typeof body.note === 'string' && body.note.trim())
+        await runTaskCommand(
+          auth.projectId,
+          { kind: 'agent', identity: auth },
+          {
+            type: 'comment',
+            taskId: task.id,
+            body: body.note.trim().slice(0, MAX_TURN_NOTE_LENGTH),
+          },
+        );
+      response = { ok: true, data: publicTask(archived) };
     } else {
       return reject(
         'invalid_action',
-        'Action must be update, split, claim, heartbeat, progress, comment, handoff, submit, evidence.add, release, link, issue.route, or checklist.*',
+        'Action must be approve, update, split, claim, heartbeat, progress, comment, handoff, submit, withdraw, accept, return, archive, evidence.add, release, link, issue.route, or checklist.*',
         400,
       );
     }
   } catch (error) {
     if (
       error instanceof TaskSubmissionError ||
+      error instanceof TaskArchiveError ||
       error instanceof CriterionVerificationError ||
       error instanceof GitHubTaskLinkError
     )

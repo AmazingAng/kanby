@@ -329,6 +329,49 @@ describe('initial task assignment', () => {
     ).toEqual({ n: 0 });
   });
 
+  it('does not retry an assignment notification after the card is complete even with a retained legacy turn', async () => {
+    sent.mockResolvedValueOnce('temporary error');
+    const response = await webCreate(
+      web('POST', {
+        title: 'Legacy completion',
+        status: 'ideas',
+        ownerIds: [primary],
+      }),
+    );
+    expect(response.status).toBe(201);
+    expect(sent).toHaveBeenCalledTimes(1);
+    // Older completions could retain their assignment. Independently enforce
+    // completion suppression, even when turn-based suppression cannot help.
+    const turn = db.sqlite
+      .prepare(
+        'SELECT turn_kind,turn_user_id,turn_reason,turn_since FROM tasks',
+      )
+      .get() as {
+      turn_kind: string;
+      turn_user_id: string;
+      turn_reason: string;
+      turn_since: number;
+    };
+    db.exec(
+      "UPDATE tasks SET status='shipped'; UPDATE task_event_outbox SET next_attempt_at=0",
+    );
+    db.sqlite
+      .prepare(
+        'UPDATE tasks SET turn_kind=?,turn_user_id=?,turn_reason=?,turn_since=?',
+      )
+      .run(
+        turn.turn_kind,
+        turn.turn_user_id,
+        turn.turn_reason,
+        turn.turn_since,
+      );
+    await runTaskSubmissionNotifications();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(
+      db.sqlite.prepare('SELECT COUNT(*) AS n FROM task_event_outbox').get(),
+    ).toEqual({ n: 0 });
+  });
+
   it('atomically records just the winning assignment under concurrent edits', async () => {
     const task = await createUnassigned();
     const change = (ownerId: string) =>
