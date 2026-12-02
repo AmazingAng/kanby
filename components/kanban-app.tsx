@@ -1255,6 +1255,8 @@ export function KanbanApp({
   const pendingDeepLink = useRef(initialTaskLink.reference);
   const [composer, setComposer] = useState<ColumnId | null>(null);
   const [newTitle, setNewTitle] = useState('');
+  const [newOwnerId, setNewOwnerId] = useState('');
+  const [newTurnUserId, setNewTurnUserId] = useState('');
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null);
   const [reviewReason, setReviewReason] = useState('');
   const [reviewReturning, setReviewReturning] = useState(false);
@@ -1904,26 +1906,46 @@ export function KanbanApp({
     }
   }
 
+  function changeTaskComposer(column: ColumnId | null) {
+    setNewOwnerId('');
+    setNewTurnUserId('');
+    setComposer(column);
+  }
+
   async function addTask(event: React.SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!newTitle.trim() || !composer) return;
     const title = newTitle.trim();
     const status = composer;
     setNewTitle('');
-    setComposer(null);
+    changeTaskComposer(null);
     if (!isDemo && auth?.user && activeProjectId) {
       mutationInFlight.current = true;
       try {
         const response = await fetch('/api/tasks', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId: activeProjectId, title, status }),
+          body: JSON.stringify({
+            projectId: activeProjectId,
+            title,
+            status,
+            ownerId: newOwnerId || undefined,
+            turnUserId:
+              status !== 'shipped' ? newTurnUserId || undefined : undefined,
+          }),
         });
-        if (!response.ok) throw new Error('create');
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => null)) as {
+            error?: string;
+          } | null;
+          throw new Error(payload?.error || '任务创建失败，请重试。');
+        }
         const payload = (await response.json()) as { task: Task };
         setTasks((current) => [...current, payload.task]);
-      } catch {
-        setSyncError('任务创建失败，请重试。');
+      } catch (error) {
+        setSyncError(
+          error instanceof Error ? error.message : '任务创建失败，请重试。',
+        );
       } finally {
         mutationInFlight.current = false;
       }
@@ -1937,7 +1959,9 @@ export function KanbanApp({
         title,
         note: '刚刚创建，补充一点上下文吧',
         tag: '产品',
-        owner: demoUsers.you,
+        owner:
+          assignableMembers.find((member) => member.id === newOwnerId) ??
+          demoUsers.you,
         status,
         position,
         updatedAt: Date.now(),
@@ -3472,7 +3496,7 @@ export function KanbanApp({
               className="h-10 rounded-xl bg-ink px-3 text-background hover:bg-ink/80 sm:px-4"
               onClick={() =>
                 activeProject || isDemo
-                  ? setComposer('ideas')
+                  ? changeTaskComposer('ideas')
                   : setProjectComposerOpen(true)
               }
               aria-label={activeProject || isDemo ? '新任务' : '新建项目'}
@@ -3801,7 +3825,7 @@ export function KanbanApp({
                           orderedColumnTasks(visibleTasks, column.id),
                           column.id,
                         )}
-                        onAdd={setComposer}
+                        onAdd={changeTaskComposer}
                         onOpenTask={openTask}
                         onArchiveTask={beginArchive}
                         archiveDisabled={taskLifecycleSaving}
@@ -5535,7 +5559,7 @@ export function KanbanApp({
                 variant="ghost"
                 size="icon"
                 className="rounded-full"
-                onClick={() => setComposer(null)}
+                onClick={() => changeTaskComposer(null)}
                 aria-label="关闭"
               >
                 <X />
@@ -5548,10 +5572,50 @@ export function KanbanApp({
               placeholder="例如：发布首个可用版本"
               className="h-12 rounded-xl border-ink/15 px-4 text-base focus-visible:border-ink/30 focus-visible:ring-0"
             />
-            <div className="mt-4 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs text-ink-faint">
-                <Owner user={auth.user ?? demoUsers.you} /> 默认分配给你
+            <div className="mt-4 grid gap-3 min-[380px]:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="new-task-owner">负责人</Label>
+                <select
+                  id="new-task-owner"
+                  value={newOwnerId}
+                  onChange={(event) => setNewOwnerId(event.target.value)}
+                  className="h-10 min-w-0 rounded-xl border border-ink/15 bg-card px-2.5 text-sm"
+                >
+                  <option value="">我（默认）</option>
+                  {assignableMembers
+                    .filter(
+                      (member) =>
+                        member.id !== (auth?.user?.id ?? demoUsers.you.id),
+                    )
+                    .map((member) => (
+                      <option key={member.id} value={member.id}>
+                        {member.name}
+                      </option>
+                    ))}
+                </select>
               </div>
+              {composer !== 'shipped' && !isDemo && (
+                <div className="grid gap-1.5">
+                  <Label htmlFor="new-task-first-turn">首轮交给</Label>
+                  <select
+                    id="new-task-first-turn"
+                    value={newTurnUserId}
+                    onChange={(event) => setNewTurnUserId(event.target.value)}
+                    className="h-10 min-w-0 rounded-xl border border-ink/15 bg-card px-2.5 text-sm"
+                  >
+                    <option value="">
+                      {newOwnerId ? '跟随负责人' : '暂不安排'}
+                    </option>
+                    {assignableMembers.map((member) => (
+                      <option key={member.id} value={member.id}>
+                        {member.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+            <div className="mt-4 flex justify-end">
               <Button
                 type="submit"
                 disabled={!newTitle.trim()}

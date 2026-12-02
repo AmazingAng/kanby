@@ -44,6 +44,27 @@ const target = z.object({
   tokenId: identifier.nullable(),
 });
 
+const memberId = z.string().trim().min(1).max(80);
+const ownerIds = z
+  .array(memberId)
+  .min(1)
+  .max(3)
+  .refine((ids) => new Set(ids).size === ids.length);
+
+export function parseCreateAssignment(body: Record<string, unknown>) {
+  return z
+    .object({
+      ownerIds: ownerIds.optional(),
+      ownerId: memberId.optional(),
+      turnUserId: memberId.optional(),
+    })
+    .transform(({ ownerIds, ownerId, turnUserId }) => ({
+      ownerIds: ownerIds ?? (ownerId ? [ownerId] : undefined),
+      turnUserId,
+    }))
+    .safeParse(body);
+}
+
 export const taskCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('split'),
@@ -57,6 +78,8 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     status,
     due,
     note: z.string().max(2000).optional(),
+    ownerIds: ownerIds.optional(),
+    turnUserId: memberId.optional(),
   }),
   z.object({
     type: z.literal('update'),

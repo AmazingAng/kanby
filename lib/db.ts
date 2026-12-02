@@ -1,3 +1,4 @@
+import type { CollabActor } from '@/lib/turns';
 import { parseSplitPlan, type SplitChildInput } from '@/lib/task-split-schema';
 import { prepareSplitAllocation } from '@/lib/task-split-allocation';
 import { TaskSubmissionError } from '@/lib/task-submissions';
@@ -1000,15 +1001,78 @@ async function getTaskByKey(
 export const NEXT_TASK_NUMBER_SQL =
   '(SELECT last_task_number + 1 FROM projects WHERE id = ?)';
 
+export class InvalidTaskAssigneeError extends Error {
+  constructor() {
+    super('请选择当前项目成员');
+    this.name = 'InvalidTaskAssigneeError';
+  }
+}
+
+async function taskAssigneeProfiles(
+  db: D1Database,
+  projectId: string,
+  userIds: string[],
+) {
+  const rows = await db
+    .prepare(`SELECT u.id, u.login, u.name, u.avatar_url
+    FROM project_members pm JOIN users u ON u.id = pm.user_id
+    WHERE pm.project_id = ? AND pm.user_id IN (SELECT value FROM json_each(?))`)
+    .bind(projectId, JSON.stringify(userIds))
+    .all<{
+      id: string;
+      login: string;
+      name: string;
+      avatar_url: string | null;
+    }>();
+  return new Map(
+    rows.results.map(({ avatar_url, ...user }) => [
+      user.id,
+      { ...user, avatarUrl: avatar_url },
+    ]),
+  );
+}
+
 export async function createTask(
   user: AuthUser,
   projectId: string,
-  input: { title: string; status: ColumnId; due?: string; note?: string },
+  input: {
+    title: string;
+    status: ColumnId;
+    due?: string;
+    note?: string;
+    ownerIds?: string[];
+    turnUserId?: string;
+  },
   activityActor?: TaskActivityActor,
+  assignmentActor?: CollabActor,
 ): Promise<TaskRecord> {
   await ensureSchema();
   const db = database();
   const now = Date.now();
+  const ownerIds = input.ownerIds ?? [user.id];
+  const firstTurnId = input.turnUserId ?? input.ownerIds?.[0];
+  const taskMemberIds = [
+    ...new Set([...ownerIds, ...(firstTurnId ? [firstTurnId] : [])]),
+  ];
+  const memberIds = [...new Set([user.id, ...taskMemberIds])];
+  const members = taskMemberIds.some((id) => id !== user.id)
+    ? await taskAssigneeProfiles(db, projectId, taskMemberIds)
+    : new Map([[user.id, user]]);
+  const owners = ownerIds.flatMap((id) => {
+    const member = members.get(id);
+    return member ? [member] : [];
+  });
+  const owner = owners[0];
+  if (
+    !owner ||
+    owners.length !== ownerIds.length ||
+    (firstTurnId && !members.has(firstTurnId))
+  )
+    throw new InvalidTaskAssigneeError();
+  const recipient =
+    firstTurnId && input.status !== 'shipped'
+      ? members.get(firstTurnId)
+      : undefined;
   const positionRow = await db
     .prepare(
       'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM tasks WHERE project_id = ? AND status = ? AND archived_at IS NULL',
@@ -1021,8 +1085,8 @@ export async function createTask(
     note: input.note || '刚刚创建，补充一点上下文吧',
     tag: '产品',
     due: input.due || undefined,
-    owner: user,
-    owners: [user],
+    owner,
+    owners,
     status: input.status,
     position: Number(positionRow?.position ?? 0),
     updatedAt: now,
@@ -1034,7 +1098,9 @@ export async function createTask(
       .prepare(
         `INSERT INTO tasks
         (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by)
-       VALUES (?, ?, ${NEXT_TASK_NUMBER_SQL}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       SELECT ?, ?, ${NEXT_TASK_NUMBER_SQL}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM project_members
+         WHERE project_id = ? AND user_id IN (SELECT value FROM json_each(?))) = ?`,
       )
       .bind(
         task.id,
@@ -1043,48 +1109,80 @@ export async function createTask(
         task.title,
         task.note,
         task.tag,
-        user.id,
-        user.login,
-        user.name,
-        user.avatarUrl,
+        owner.id,
+        owner.login,
+        owner.name,
+        owner.avatarUrl,
         task.due ?? null,
         task.status,
         task.position,
         now,
         now,
         user.id,
+        projectId,
+        JSON.stringify(memberIds),
+        memberIds.length,
       ),
+    ...ownerIds.map((id, index) =>
+      db
+        .prepare(`INSERT INTO task_assignees (project_id, task_id, user_id, position, created_at)
+        SELECT project_id, tasks.id, ?, ?, ? FROM tasks WHERE tasks.id = ? AND project_id = ?`)
+        .bind(id, index, now, task.id, projectId),
+    ),
     db
-      .prepare(
-        `INSERT INTO task_assignees (project_id, task_id, user_id, position, created_at)
-         VALUES (?, ?, ?, 0, ?)`,
-      )
-      .bind(projectId, task.id, user.id, now),
-    db
-      .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
-      .bind(now, projectId),
+      .prepare(`UPDATE projects SET updated_at = ? WHERE id = ?
+      AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND project_id = ?)`)
+      .bind(now, projectId, task.id, projectId),
   ];
   if (activityActor) {
     const { prepareTaskActivityStatement } =
       await import('@/lib/task-activity');
     statements.push(
-      prepareTaskActivityStatement(db, {
-        projectId,
-        taskId: task.id,
-        source: 'user',
-        kind: 'task.created',
-        ...activityActor,
-        summary: `${activityActor.actorName} 创建了任务`,
-        metadata: { status: input.status },
-        createdAt: now,
-      }),
+      prepareTaskActivityStatement(
+        db,
+        {
+          projectId,
+          taskId: task.id,
+          source: 'user',
+          kind: 'task.created',
+          ...activityActor,
+          summary: `${activityActor.actorName} 创建了任务`,
+          metadata: { status: input.status },
+          createdAt: now,
+        },
+        { onlyIfTaskUpdatedAt: now },
+      ),
     );
   }
+  const turnIndex = statements.length;
+  const initialTurn =
+    recipient && assignmentActor
+      ? (await import('@/lib/task-initial-turn')).prepareTaskInitialTurn(db, {
+          projectId,
+          taskId: task.id,
+          title: task.title,
+          recipient,
+          actor: assignmentActor,
+          assigneeRevision: null,
+          now,
+        })
+      : null;
+  if (initialTurn) statements.push(...initialTurn.statements);
   statements.push(
     db.prepare('SELECT task_number FROM tasks WHERE id = ?').bind(task.id),
   );
   const results = await db.batch<{ task_number: number }>(statements);
-  return { ...task, number: results.at(-1)?.results[0]?.task_number };
+  if (!results[0]?.meta.changes) throw new InvalidTaskAssigneeError();
+  const turn =
+    initialTurn && results[turnIndex]?.meta.changes
+      ? initialTurn.turn
+      : undefined;
+  if (turn && initialTurn?.notify) {
+    const { dispatchTaskEventNotifications } =
+      await import('@/lib/task-submissions');
+    await dispatchTaskEventNotifications();
+  }
+  return { ...task, number: results.at(-1)?.results[0]?.task_number, turn };
 }
 
 export class TaskRevisionConflictError extends Error {
@@ -1904,6 +2002,7 @@ export async function updateTask(
     requireSubmission?: boolean;
     expectedSubmissionId?: string;
     requireCompleteChecklist?: boolean;
+    assignmentActor?: CollabActor;
     activity?: {
       actor: TaskActivityActor;
       editSessionId?: string;
@@ -1995,21 +2094,10 @@ export async function updateTask(
   )
     return null;
   const memberPlaceholders = requestedOwnerIds.map(() => '?').join(', ');
-  const ownerResult = await db
-    .prepare(
-      `SELECT u.id, u.login, u.name, u.avatar_url
-     FROM project_members pm JOIN users u ON u.id = pm.user_id
-     WHERE pm.project_id = ? AND pm.user_id IN (${memberPlaceholders})`,
-    )
-    .bind(projectId, ...requestedOwnerIds)
-    .all<{
-      id: string;
-      login: string;
-      name: string;
-      avatar_url: string | null;
-    }>();
-  const ownerById = new Map(
-    ownerResult.results.map((owner) => [owner.id, owner]),
+  const ownerById = await taskAssigneeProfiles(
+    db,
+    projectId,
+    requestedOwnerIds,
   );
   const owners = requestedOwnerIds.flatMap((ownerId) => {
     const owner = ownerById.get(ownerId);
@@ -2059,7 +2147,7 @@ export async function updateTask(
       owner.id,
       owner.login,
       owner.name,
-      owner.avatar_url,
+      owner.avatarUrl,
       input.due || null,
       input.status,
       position,
@@ -2155,6 +2243,22 @@ export async function updateTask(
       );
     }
   }
+  const turnIndex = statements.length;
+  const initialTurn =
+    input.assignmentActor &&
+    existing.owner_id !== owner.id &&
+    input.status !== 'shipped'
+      ? (await import('@/lib/task-initial-turn')).prepareTaskInitialTurn(db, {
+          projectId,
+          taskId: input.id,
+          title: input.title,
+          recipient: owner,
+          actor: input.assignmentActor,
+          assigneeRevision,
+          now,
+        })
+      : null;
+  if (initialTurn) statements.push(...initialTurn.statements);
   // Keep the returned task revision and its editable fields on the same write.
   statements.push(
     db
@@ -2183,19 +2287,14 @@ export async function updateTask(
     }
     throw new TaskRevisionConflictError(Number(current.updated_at));
   }
+  if (initialTurn?.notify && results[turnIndex]?.meta.changes) {
+    const { dispatchTaskEventNotifications } =
+      await import('@/lib/task-submissions');
+    await dispatchTaskEventNotifications();
+  }
   const updated = results.at(-1)?.results[0];
   if (!updated) return null;
-  return hydrateTask(
-    db,
-    projectId,
-    updated,
-    owners.map((assignee) => ({
-      id: assignee.id,
-      login: assignee.login,
-      name: assignee.name,
-      avatarUrl: assignee.avatar_url,
-    })),
-  );
+  return hydrateTask(db, projectId, updated, owners);
 }
 
 // Share the relationship loading and mapping used after a task update.

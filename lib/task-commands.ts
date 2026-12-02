@@ -162,6 +162,7 @@ export async function runTaskCommand(
         projectId,
         input,
         agent ? undefined : activityActor,
+        collabActor,
       );
       if (agent)
         await recordAgentUpdate(
@@ -182,6 +183,7 @@ export async function runTaskCommand(
         status,
         ownerId: input.ownerIds[0],
         agentTokenId: agent?.tokenId,
+        assignmentActor: collabActor,
         activity: agent
           ? undefined
           : { actor: activityActor, editSessionId: input.editSessionId },

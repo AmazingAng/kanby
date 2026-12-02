@@ -291,6 +291,28 @@ describe('Agent deadline creation and CLI completion workflow', () => {
     ).toMatchObject({ status: 'building', due: '2026-09-30' });
   });
 
+  it('passes the owner and first-turn override from the CLI to the live create route', async () => {
+    database.exec(`INSERT INTO users (id, login, name, created_at, updated_at)
+      VALUES ('user-2', 'bob', 'Bob', 1, 1), ('user-3', 'carol', 'Carol', 1, 1);
+      INSERT INTO project_members (project_id, user_id, role, created_at)
+      VALUES ('project-1', 'user-2', 'member', 1), ('project-1', 'user-3', 'member', 1)`);
+    const result = await cli(await serve(), [
+      'task',
+      'create',
+      'CLI first turn',
+      '--ownerId',
+      'user-2',
+      '--turnUserId',
+      'user-3',
+    ]);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      title: 'CLI first turn',
+      owner: { id: 'user-2' },
+      turn: { user: { id: 'user-3' } },
+    });
+  });
+
   it('consumes an empty deadline option placed before the creation title', async () => {
     const result = await cli(await serve(), [
       'task',

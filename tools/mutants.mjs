@@ -4,6 +4,48 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'initial assignment preserves cleared turns',
+    file: 'lib/task-initial-turn.ts',
+    from: "e.kind IN ('turn.changed', 'turn.rejected')",
+    to: "e.kind IN ('turn.rejected')",
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'preserves an explicit clear',
+  },
+  {
+    name: 'initial assignment suppresses self-notification',
+    file: 'lib/task-initial-turn.ts',
+    from: 'const notify = recipient.id !== actor.userId;',
+    to: 'const notify = true;',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'initializes a self-assigned card silently',
+  },
+  {
+    name: 'initial assignment honors first-turn override',
+    file: 'lib/db.ts',
+    from: 'input.turnUserId ?? input.ownerIds?.[0]',
+    to: 'input.ownerIds?.[0] ?? input.turnUserId',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'honors an explicit first-turn member',
+  },
+  {
+    name: 'initial assignment uses the committed card link',
+    file: 'lib/task-initial-turn.ts',
+    from: 'resolveTaskLink: true',
+    to: 'resolveTaskLink: false',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'sends the correct card link',
+  },
+  {
+    name: 'initial assignment stops notification retries on completion',
+    file: 'lib/task-event-outbox.ts',
+    from: "t.status <> 'shipped' AND t.turn_user_id",
+    to: 't.turn_user_id',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName:
+      'does not retry an assignment notification after the card is complete',
+  },
+
+  {
     name: 'Handoff notes have a bounded size',
     file: 'lib/task-turn.ts',
     from: 'const MAX_TURN_NOTE_LENGTH = 2000;',
@@ -112,8 +154,8 @@ const mutations = [
   {
     name: 'task save response cannot borrow a later revision',
     file: 'lib/db.ts',
-    from: 'if (!updated) return null;\n  return hydrateTask(\n    db,\n    projectId,\n    updated,',
-    to: 'if (!updated) return null;\n  updated.updated_at = (await db.prepare("SELECT updated_at FROM tasks WHERE id = ?").bind(input.id).first<{ updated_at: number }>())?.updated_at ?? updated.updated_at;\n  return hydrateTask(\n    db,\n    projectId,\n    updated,',
+    from: 'if (!updated) return null;\n  return hydrateTask(db, projectId, updated, owners);',
+    to: 'if (!updated) return null;\n  updated.updated_at = (await db.prepare("SELECT updated_at FROM tasks WHERE id = ?").bind(input.id).first<{ updated_at: number }>())?.updated_at ?? updated.updated_at;\n  return hydrateTask(db, projectId, updated, owners);',
     test: 'tests/task-submissions.test.ts',
     testName: 'returns the saved task version and rejects overwriting',
   },
@@ -184,8 +226,8 @@ const mutations = [
   {
     name: 'outbox ignores superseded handoffs',
     file: 'lib/task-event-outbox.ts',
-    from: "t.archived_at IS NULL AND t.turn_user_id = pm.user_id AND t.turn_since = e.created_at\n          AND t.turn_reason = COALESCE(json_extract(e.metadata, '$.to.reason'), json_extract(e.metadata, '$.reason'))",
-    to: 't.archived_at IS NULL',
+    from: "t.turn_user_id = pm.user_id AND t.turn_since = e.created_at\n          AND t.turn_reason = COALESCE(json_extract(e.metadata, '$.to.reason'), json_extract(e.metadata, '$.reason'))",
+    to: '1',
     test: 'tests/turn-collaboration.test.ts',
     testName: 'discards a retry after the turn',
   },
@@ -793,8 +835,8 @@ const mutations = [
   {
     name: 'create deadline database persistence',
     file: 'lib/db.ts',
-    from: 'user.avatarUrl,\n        task.due ?? null,',
-    to: 'user.avatarUrl,\n        null,',
+    from: 'owner.avatarUrl,\n        task.due ?? null,',
+    to: 'owner.avatarUrl,\n        null,',
     test: 'tests/agent-deadline-workflow.test.ts',
   },
   {

@@ -46,6 +46,13 @@ If `kanby` is not installed and a Kanby checkout is available, run `node package
 
 Task refs are the short prefixes returned by list/create. Mutations accept `--idempotency-key <stable-key>`.
 
+Use `kanby task create "Title" --ownerId <member-id>` to give a new card
+to a project member and put it in their Turn queue. Use `--turnUserId
+<member-id>` when someone else should handle the first turn. With default
+ownership the card can stay in the backlog until assigned. Updating the
+primary owner of a card before it has a turn starts that first turn. Use
+`task handoff` for later changes to whose turn it is.
+
 Deadlines are date-only values in `YYYY-MM-DD` format. Set one only when the user or authoritative task context supplies an unambiguous date; never invent or infer it. `task create --due` sends the deadline in the creation request (CLI 0.3.0+ and a server with deadline creation support). Confirm the returned `due`; an older server may ignore a field it does not know. When it is absent, update the returned task reference with `task update --due` instead of creating another card. Clear an existing deadline with `--due ""` only when explicitly requested.
 
 Link each PR separately. PRs default to required. Manual submission and approval accept open or merged required PRs, and capture their head commits for review. GitHub-triggered submission still waits for all required PRs to merge. For a new reference-only PR, add `--role reference` to `task link`. Project members can change an existing PR’s role in the web card.
