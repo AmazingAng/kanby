@@ -90,8 +90,22 @@ describe('agent autonomy levels', () => {
       turn_reason: 'awaiting_acceptance',
     });
 
-    // The submitter cannot decide its own delivery.
-    expect((await act(builder, 'accept')).body.error?.code).toBe(
+    // An unrelated member's Agent cannot approve this delivery. The reviewer's
+    // own Agent or a project-owner Agent may explicitly approve via CLI.
+    database.exec(
+      "INSERT INTO users(id,login,name,created_at,updated_at) VALUES ('peer','peer','Peer',1,1); INSERT INTO project_members VALUES ('project-1','peer','member',1)",
+    );
+    const outsiderId = '33333333-3333-4333-8333-333333333333';
+    const outsider = seedAgentToken(
+      database,
+      outsiderId,
+      'o'.repeat(48),
+      'outsider',
+    );
+    database.sqlite
+      .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
+      .run('peer', outsiderId);
+    expect((await act(outsider, 'accept')).body.error?.code).toBe(
       'requires_designated_acceptor',
     );
     const returned = await act(reviewer, 'return', {
@@ -116,7 +130,7 @@ describe('agent autonomy levels', () => {
     expect(event).toEqual({ source: 'agent', actor_id: reviewerId });
   });
 
-  it('keeps agent acceptors out of supervised projects and self-review out everywhere', async () => {
+  it('keeps automatic Agent routing subject to supervised and distinct-reviewer policies', async () => {
     await verified();
     expect(
       (await act(builder, 'submit', { to: '@alice/reviewer' })).body.error

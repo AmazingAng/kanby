@@ -9,7 +9,7 @@ const mutations = [
     from: 'a.revoked_at IS NULL',
     to: '1 = 1',
     test: 'tests/agent-approval.test.ts',
-    testName: 'rechecks the approving token atomically: revoked_at=1',
+    testName: 'does not substitute another active credential',
   },
   {
     name: 'Agent approval retains write scope at commit',
@@ -392,7 +392,7 @@ const mutations = [
   {
     name: 'submission approval is restricted to the reviewer or owner',
     file: 'lib/task-submissions.ts',
-    from: "(member.role === 'owner' || actor.actorId === submission.acceptor_user_id)",
+    from: "(member.role === 'owner' || reviewerUserId === submission.acceptor_user_id)",
     to: 'true',
     test: 'tests/task-submissions.test.ts',
     testName: 'keeps direct human completion available',
@@ -1454,11 +1454,12 @@ const mutations = [
     test: 'tests/turn-collaboration.test.ts',
   },
   {
-    name: 'archive writes require a human rather than an Agent Token',
+    name: 'Agent archive honors project autonomy',
     file: 'app/api/v1/tasks/route.ts',
-    from: "if (action === 'archive')",
-    to: "if (action === 'unused-archive-action')",
-    test: 'tests/agent-archive.test.ts',
+    from: '!agentsMayDecide(await getProjectAutonomy(auth.projectId))',
+    to: 'agentsMayDecide(await getProjectAutonomy(auth.projectId))',
+    test: 'tests/agent-autonomy.test.ts',
+    testName: 'lets agents archive unneeded cards',
   },
   {
     name: 'archive reason is required on an unfinished task',

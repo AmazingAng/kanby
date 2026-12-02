@@ -1,7 +1,6 @@
 /** Agents retain their durable identity; permissions use the current sponsor. */
 const activeTokenSql = `a.revoked_at IS NULL
   AND ag.status = 'active'
-  AND EXISTS (SELECT 1 FROM projects p WHERE p.id = ag.project_id AND p.autonomy IN ('peer','autonomous'))
   AND (a.expires_at IS NULL OR a.expires_at > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
   AND instr(',' || a.scopes || ',', ',task:write,') > 0`;
 

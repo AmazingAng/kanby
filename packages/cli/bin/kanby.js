@@ -1211,7 +1211,7 @@ async function main() {
   }
   if (command === 'complete') {
     throw new Error(
-      'complete_removed: run kanby task submit <ref> --evidence <evidence> to request human acceptance',
+      'complete_removed: run kanby task submit <ref> --evidence <evidence> to request review and explicit approval',
     );
   }
   if (command === 'archive') {

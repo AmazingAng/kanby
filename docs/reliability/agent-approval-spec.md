@@ -29,3 +29,11 @@ Remote main advanced again to d8d6bfc, adding supervised/peer/autonomous policy,
 Both the API's explicit `approve` action and the CLI require notes and pin revisions; upstream `accept`/`return` compatibility remains intact. Exact credential/sponsor checks also protect the now-existing Agent return path. Autonomy is rechecked in write SQL so a concurrent policy downgrade rejects a decision. New peer tests assign a distinct reviewer Agent; upstream self-review denial and automatic acceptance tests remain unchanged. Combined deployment requires upstream migration 0041 as well.
 
 Refresh mutation anchors for the upstream trailer, reviewer and agent quota refactors. Claim cleanup now belongs to migration 0039's trigger; its mutation control targets that trigger and the existing completion/archival test, instead of the redundant domain-layer delete. Assertions and thresholds are retained.
+
+User confirmed the offered project-policy choice: “遵循项目设置；Agent 互审或自主交付项目可用（推荐）”. This confirms the autonomy integration choice, not an independent review of the full executable specification.
+
+## Final user correction: CLI is an authorized review interface in every mode
+
+The user then corrected the policy: “都可以 cli 执行，agent是一等公民。一版这种也是人工让cli去批准的”. This supersedes the preceding project-mode restriction on **explicit** CLI approval. Whole and stage approval are allowed in supervised, peer and autonomous projects when the active Agent's sponsor is the designated reviewer or project owner. This includes an authorized member explicitly directing the same Agent that submitted work. Audit still identifies the Agent and credential, not a fictional human session. No unattended acceptance is inferred from a queue item.
+
+Automatic system acceptance and upstream automatic review-routing settings remain unchanged. Existing explicit whole `accept`/`return` API paths use the same member-authority rules as CLI approval, with the same exact credential checks. Other archive/withdraw/reopening/stage-return/waiver rules are out of this change's scope. Replace the temporary tests asserting supervised rejection with cross-mode CLI/API approval and retain unrelated-member, revision, evidence, credential and membership rejection tests. Add a real CLI scenario in supervised mode; owner takeover and same-Agent execution are explicit tested behavior.

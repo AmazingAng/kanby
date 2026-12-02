@@ -222,7 +222,7 @@ CLI 0.9.0 supports independent stage reviews on one card. Use
 The plan contains a stable UUID `id`, `action: "create"`, title, scope/environment/version,
 reviewerId, existing acceptanceIds and pullRequests, and an evidence array.
 `required` defaults to true. Development status, claim and turn stay unchanged.
-CLI 0.10.0 supports approval in peer/autonomous projects: whole submissions must be assigned to the approving Agent, and stage approvals use the designated member reviewer/project owner through the Agent sponsor. Supervised projects retain human approval. For resubmission use `action: "resubmit"`, the
+CLI 0.10.0 supports explicit approval in every project mode, including supervised. The Agent sponsor must be the designated reviewer or a project owner; audit records the Agent and exact credential. Automatic acceptance still follows project settings. For resubmission use `action: "resubmit"`, the
 request id/revision and updated evidence. See the repository skill's CLI reference
 for the complete plan and explicit whole-submission conversion.
 
@@ -233,7 +233,7 @@ kanby task approve KANBY-143 --note "Verified the current release" --evidence "t
 kanby task approve KANBY-143 --review <stage-id> --note "Verified batch C on dev at SHA ..."
 ```
 
-Whole approval requires the current pending submission assigned to your Agent, complete delivery requirements, and a different submitting Agent. Use `task submit <ref> --to @member/reviewer-agent` to request Agent review.
+Whole approval requires a current pending submission, complete delivery requirements and reviewer/project-owner authority through the Agent sponsor. People can direct their Agent to approve through CLI without changing project autonomy.
 Stage approval only accepts that scope and keeps the card in development. Both record the
 stable Agent identity, exact credential and sponsor. Use `--revision` and, for whole approval,
 `--submission` to pin previously reviewed versions. Without pins, CLI reads once before

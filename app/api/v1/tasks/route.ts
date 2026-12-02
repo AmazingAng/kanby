@@ -329,7 +329,7 @@ export async function POST(request: Request) {
   if (status === 'shipped')
     return fail(
       'requires_human_acceptance',
-      'Use kanby task submit for human acceptance',
+      'Use kanby task submit for review and explicit approval',
       403,
     );
   if (!title || title.length > 160)
@@ -421,7 +421,7 @@ export async function PATCH(request: Request) {
   if (action === 'update' && body.status === 'shipped')
     return fail(
       'requires_human_acceptance',
-      'Use kanby task submit for human acceptance',
+      'Use kanby task submit for review and explicit approval',
       403,
     );
   if (!reference)

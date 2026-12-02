@@ -338,7 +338,7 @@ it('CLI creates/replays/lists stage requests through the real HTTP boundary and 
 });
 
 it('CLI approves a whole submission with revision, note and evidence as the actual agent', async () => {
-  setAutonomy(database, 'peer');
+  setAutonomy(database, 'supervised');
   const reviewerId = '44444444-4444-4444-8444-444444444444';
   const reviewerToken = seedAgentToken(
     database,
@@ -351,7 +351,7 @@ it('CLI approves a whole submission with revision, note and evidence as the actu
     'submit',
     'KANBY-7',
     '--to',
-    '@alice/reviewer',
+    'owner',
     '--evidence',
     'delivery proof',
     '--json',
@@ -405,7 +405,7 @@ it('CLI approves a whole submission with revision, note and evidence as the actu
   ]);
 });
 it('CLI approves a selected stage or an explicit approval plan without completing the whole card', async () => {
-  setAutonomy(database, 'peer');
+  setAutonomy(database, 'supervised');
   const builderToken = token;
   const reviewerToken = seedAgentToken(
     database,

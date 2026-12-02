@@ -827,8 +827,13 @@ export async function prepareTaskReview(
   if (
     !actor ||
     !reviewerUserId ||
-    !(await mayDecideSubmission(db, projectId, actor, submission)) ||
-    (actor.source === 'agent' && reviewerUserId !== submission.acceptor_user_id)
+    !(await mayDecideSubmission(
+      db,
+      projectId,
+      actor,
+      submission,
+      reviewerUserId,
+    ))
   )
     throw new TaskSubmissionError(
       403,
@@ -865,40 +870,35 @@ export async function prepareTaskReview(
     reviewerUserId,
     takeover:
       actor.source !== 'system' &&
-      actor.actorId !==
-        (submission.acceptor_agent_id ?? submission.acceptor_user_id),
+      reviewerUserId !== submission.acceptor_user_id &&
+      actor.actorId !== submission.acceptor_agent_id,
   };
 }
 
 /**
  * Who may decide a pending delivery: its designated acceptor (member or
- * agent), the sponsor of an agent acceptor, or a project owner. An agent
- * decides only where the project lets agents accept, and never its own
- * delivery; Kanby itself decides only in an autonomous project.
+ * agent), or a project owner. Explicit Agent decisions use their sponsor's
+ * member authority in every project mode, while retaining Agent audit identity.
+ * Automatic system acceptance remains limited to autonomous projects.
  */
 async function mayDecideSubmission(
   db: D1Database,
   projectId: string,
   actor: TaskActivityActor,
   submission: SubmissionRow,
+  reviewerUserId: string,
 ) {
   if (actor.source === 'system')
     return (await getProjectAutonomy(projectId, db)) === 'autonomous';
-  if (actor.source === 'agent')
-    return (
-      submission.acceptor_agent_id === actor.actorId &&
-      submission.submitter_token_id !== actor.actorId &&
-      agentsMayDecide(await getProjectAutonomy(projectId, db))
-    );
   const member = await db
     .prepare(
       'SELECT role FROM project_members WHERE project_id = ? AND user_id = ?',
     )
-    .bind(projectId, actor.actorId)
+    .bind(projectId, reviewerUserId)
     .first<{ role: string }>();
   return Boolean(
     member &&
-    (member.role === 'owner' || actor.actorId === submission.acceptor_user_id),
+    (member.role === 'owner' || reviewerUserId === submission.acceptor_user_id),
   );
 }
 
@@ -908,22 +908,17 @@ function reviewerSql(fresh: boolean) {
     LEFT JOIN project_members pm ON pm.project_id = s.project_id AND pm.user_id = ?
     WHERE s.task_id = tasks.id AND s.id = ? AND s.status = 'pending'
       AND ((? = 'system' AND EXISTS (SELECT 1 FROM projects p WHERE p.id = s.project_id AND p.autonomy = 'autonomous'))
-        OR (? = 'agent' AND s.acceptor_agent_id = ? AND s.submitter_token_id IS NOT s.acceptor_agent_id AND EXISTS (SELECT 1 FROM projects p WHERE p.id = s.project_id AND p.autonomy IN ('peer','autonomous')) AND ${agentActiveSql('s.acceptor_agent_id', 's.project_id')})
-        OR (? = 'user' AND pm.user_id IS NOT NULL AND (s.acceptor_user_id = pm.user_id OR pm.role = 'owner')))
+        OR (? IN ('user','agent') AND pm.user_id IS NOT NULL AND (s.acceptor_user_id = pm.user_id OR pm.role = 'owner')))
       ${fresh ? `AND (${versionMatchesSql}) AND (${checklistCompleteSql})` : ''})`;
 }
 
-function reviewerValues(actor: TaskActivityActor, submissionId: string) {
+function reviewerValues(
+  actor: TaskActivityActor,
+  submissionId: string,
+  reviewerUserId: string,
+) {
   const source = actor.source ?? 'user';
-  return [
-    actor.actorId,
-    submissionId,
-    source,
-    source,
-    actor.actorId,
-    Date.now(),
-    source,
-  ];
+  return [reviewerUserId, submissionId, source, source];
 }
 
 export function statusReviewGuard(status: ColumnId, review: Review | null) {
@@ -939,7 +934,11 @@ export function statusReviewGuard(status: ColumnId, review: Review | null) {
     return {
       sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql} AND (${guard.sql})`,
       values: [
-        ...reviewerValues(review.actor, review.submission.id),
+        ...reviewerValues(
+          review.actor,
+          review.submission.id,
+          review.reviewerUserId,
+        ),
         ...guard.values,
       ],
     };
@@ -1110,7 +1109,7 @@ export async function requestTaskChanges(
         taskId,
         projectId,
         expectedUpdatedAt,
-        ...reviewerValues(actor, review.submission.id),
+        ...reviewerValues(actor, review.submission.id, review.reviewerUserId),
         ...guard.values,
         recipient.userId,
       ),

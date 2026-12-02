@@ -112,7 +112,7 @@ export async function runTaskCommand(
       throw new TaskSubmissionError(
         403,
         'requires_human_acceptance',
-        'Use kanby task submit for human acceptance',
+        'Use kanby task submit for review and explicit approval',
       );
     if (
       (input.type === 'split' ||
