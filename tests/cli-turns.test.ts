@@ -20,6 +20,7 @@ import {
   configureEnvironment,
   seedAgentToken,
   seedProject,
+  setAutonomy,
 } from './support/fixtures';
 
 const cli = join(process.cwd(), 'packages/cli/bin/kanby.js');
@@ -337,17 +338,26 @@ it('CLI creates/replays/lists stage requests through the real HTTP boundary and 
 });
 
 it('CLI approves a whole submission with revision, note and evidence as the actual agent', async () => {
+  setAutonomy(database, 'peer');
+  const reviewerId = '44444444-4444-4444-8444-444444444444';
+  const reviewerToken = seedAgentToken(
+    database,
+    reviewerId,
+    'r'.repeat(48),
+    'reviewer',
+  );
   const submitted = await runCli([
     'task',
     'submit',
     'KANBY-7',
     '--to',
-    'owner',
+    '@alice/reviewer',
     '--evidence',
     'delivery proof',
     '--json',
   ]);
   expect(submitted.status).toBe(0);
+  token = reviewerToken;
   const context = JSON.parse(
     (await runCli(['task', 'context', 'KANBY-7', '--json'])).stdout,
   );
@@ -387,7 +397,7 @@ it('CLI approves a whole submission with revision, note and evidence as the actu
     .get() as { metadata: string };
   expect(event).toMatchObject({
     source: 'agent',
-    actor_id: tokenId,
+    actor_id: reviewerId,
     body: 'Verified exact delivery',
   });
   expect(JSON.parse(event.metadata).approvalEvidence).toEqual([
@@ -395,11 +405,20 @@ it('CLI approves a whole submission with revision, note and evidence as the actu
   ]);
 });
 it('CLI approves a selected stage or an explicit approval plan without completing the whole card', async () => {
+  setAutonomy(database, 'peer');
+  const builderToken = token;
+  const reviewerToken = seedAgentToken(
+    database,
+    '44444444-4444-4444-8444-444444444444',
+    'r'.repeat(48),
+    'reviewer',
+  );
   const planPath = join(configRoot, 'stage-approve.json');
   for (const [index, id] of [
     '11111111-1111-4111-8111-111111111111',
     '22222222-2222-4222-8222-222222222222',
   ].entries()) {
+    token = builderToken;
     writeFileSync(
       planPath,
       JSON.stringify({
@@ -414,6 +433,7 @@ it('CLI approves a selected stage or an explicit approval plan without completin
     expect(
       (await runCli(['task', 'review', 'KANBY-7', '--plan', planPath])).status,
     ).toBe(0);
+    token = reviewerToken;
     if (index === 0) {
       expect(
         (

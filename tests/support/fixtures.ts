@@ -38,6 +38,26 @@ export function seedProject(database: TestD1Database) {
       'INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, ?, ?)',
     )
     .run('project-1', 'user-1', 'owner', now);
+  // Fixtures model a project that predates autonomy levels, as every
+  // project in production did: only humans accept and archive.
+  if (
+    (
+      database.sqlite
+        .prepare("SELECT name FROM pragma_table_info('projects')")
+        .all() as Array<{ name: string }>
+    ).some((column) => column.name === 'autonomy')
+  )
+    setAutonomy(database, 'supervised');
+}
+
+export function setAutonomy(
+  database: TestD1Database,
+  autonomy: 'supervised' | 'peer' | 'autonomous',
+  projectId = 'project-1',
+) {
+  database.sqlite
+    .prepare('UPDATE projects SET autonomy = ? WHERE id = ?')
+    .run(autonomy, projectId);
 }
 
 export function seedAgentToken(

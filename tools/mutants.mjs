@@ -140,7 +140,7 @@ const mutations = [
   {
     name: 'split child reviewer used for default submit',
     file: 'app/api/v1/tasks/route.ts',
-    from: 'task.reviewerId ?? task.owner.id',
+    from: 'task.reviewerId ??\n                  task.owner.id',
     to: 'task.owner.id',
     test: 'tests/task-split-allocation.test.ts',
     testName: 'uses the configured reviewer',
@@ -392,8 +392,8 @@ const mutations = [
   {
     name: 'submission approval is restricted to the reviewer or owner',
     file: 'lib/task-submissions.ts',
-    from: "(member.role !== 'owner' && reviewerUserId !== submission.acceptor_user_id)",
-    to: 'false',
+    from: "(member.role === 'owner' || actor.actorId === submission.acceptor_user_id)",
+    to: 'true',
     test: 'tests/task-submissions.test.ts',
     testName: 'keeps direct human completion available',
   },

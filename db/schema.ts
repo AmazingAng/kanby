@@ -44,6 +44,8 @@ export const projects = sqliteTable(
     ownerId: text('owner_id'),
     // Highest KANBY-n ever issued; never decreases, so numbers are not reused.
     lastTaskNumber: integer('last_task_number').notNull().default(0),
+    // supervised | peer | autonomous: what agents may decide without a human.
+    autonomy: text('autonomy').notNull().default('peer'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -349,6 +351,9 @@ export const taskSubmissions = sqliteTable(
     submitterUserId: text('submitter_user_id').notNull(),
     submitterTokenId: text('submitter_token_id'),
     acceptorUserId: text('acceptor_user_id').notNull(),
+    // Set when the delivery was submitted to an agent; acceptorUserId is then
+    // that agent's sponsor.
+    acceptorAgentId: text('acceptor_agent_id'),
     status: text('status').notNull(),
     snapshot: text('snapshot'),
     evidence: text('evidence').notNull().default('[]'),

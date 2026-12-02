@@ -46,7 +46,34 @@ type ProjectSummary = {
   taskCount: number;
   shippedCount: number;
   updatedAt: number;
+  autonomy: Autonomy;
 };
+
+type Autonomy = 'supervised' | 'peer' | 'autonomous';
+
+const AUTONOMY_OPTIONS: Array<{
+  value: Autonomy;
+  label: string;
+  detail: string;
+}> = [
+  {
+    value: 'supervised',
+    label: '人工把关',
+    detail: '每份交付都由成员验收，归档由成员完成。',
+  },
+  {
+    value: 'peer',
+    label: 'Agent 互审',
+    detail:
+      'Agent 可以把交付提交给另一个 Agent 验收，也可以取消或合并重复的卡片。成员随时可以接管。',
+  },
+  {
+    value: 'autonomous',
+    label: '自主交付',
+    detail:
+      '在互审的基础上，验收项全部由 Agent 或 CI 带证据通过、必需 PR 已合并、且没有人工验收项时，提交即自动上线。',
+  },
+];
 
 type ProjectMember = AppUser & { role: 'owner' | 'member'; pending?: boolean };
 
@@ -339,6 +366,25 @@ export function SettingsApp() {
       setProjects(payload.projects);
     } catch {
       setError('项目名称保存失败。');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function changeAutonomy(autonomy: Autonomy) {
+    if (!selectedProject || selectedProject.role !== 'owner') return;
+    setSaving(true);
+    try {
+      const response = await fetch('/api/projects', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: selectedProject.id, autonomy }),
+      });
+      if (!response.ok) throw new Error('autonomy');
+      const payload = (await response.json()) as { projects: ProjectSummary[] };
+      setProjects(payload.projects);
+    } catch {
+      setError('自治程度保存失败。');
     } finally {
       setSaving(false);
     }
@@ -1450,6 +1496,40 @@ export function SettingsApp() {
                     </div>
                     <Bot className="size-5 text-ink-faint" />
                   </div>
+                  <fieldset className="mt-5" disabled={saving}>
+                    <legend className="text-sm font-semibold">自治程度</legend>
+                    <p className="mt-1 text-xs text-ink-faint">
+                      决定哪些事 Agent
+                      可以自己完成。人工验收项在任何程度下都需要成员勾选。
+                      {selectedProject.role !== 'owner' &&
+                        ' 只有项目负责人可以修改。'}
+                    </p>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                      {AUTONOMY_OPTIONS.map((option) => (
+                        <label
+                          key={option.value}
+                          className={`flex cursor-pointer flex-col gap-1 rounded-2xl border px-3 py-2.5 text-sm has-[:disabled]:cursor-default ${selectedProject.autonomy === option.value ? 'border-ink bg-ink/[0.03]' : 'border-ink/10'}`}
+                        >
+                          <span className="flex items-center gap-2 font-semibold">
+                            <input
+                              type="radio"
+                              name="autonomy"
+                              value={option.value}
+                              checked={
+                                selectedProject.autonomy === option.value
+                              }
+                              disabled={selectedProject.role !== 'owner'}
+                              onChange={() => void changeAutonomy(option.value)}
+                            />
+                            {option.label}
+                          </span>
+                          <span className="text-xs leading-5 text-ink-subtle">
+                            {option.detail}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
                   <form
                     onSubmit={createAgentAccess}
                     className="mt-5 grid gap-2 sm:grid-cols-[1fr_1.4fr_140px_auto]"

@@ -34,6 +34,7 @@ afterEach(() => db.close());
 function upgrade() {
   db.exec(readFileSync('drizzle/0032_task_event_outbox.sql', 'utf8'));
   applyMigrationFile(db, '0040_agents.sql');
+  applyMigrationFile(db, '0041_project_autonomy.sql');
 }
 
 it('repairs missing Agent history in bounded batches, keeping existing and coalesced activity', async () => {

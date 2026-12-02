@@ -1,3 +1,4 @@
+import { isAutonomy, setProjectAutonomy } from '@/lib/project-autonomy';
 import {
   getAuthConfig,
   getSessionUser,
@@ -72,10 +73,17 @@ export async function PATCH(request: Request) {
   const body = parsed.body;
   const projectId = typeof body.projectId === 'string' ? body.projectId : '';
   const name = typeof body.name === 'string' ? body.name.trim() : '';
-  if (!projectId || !name || name.length > 80)
+  const autonomy = body.autonomy;
+  if (
+    !projectId ||
+    (body.name !== undefined && (!name || name.length > 80)) ||
+    (autonomy !== undefined && !isAutonomy(autonomy)) ||
+    (body.name === undefined && autonomy === undefined)
+  )
     return Response.json({ error: 'Invalid project' }, { status: 400 });
   if ((await getProjectRole(projectId, user.id)) !== 'owner')
     return Response.json({ error: 'Owner required' }, { status: 403 });
-  await renameProject(projectId, name);
+  if (name) await renameProject(projectId, name);
+  if (isAutonomy(autonomy)) await setProjectAutonomy(projectId, autonomy);
   return Response.json({ projects: await listProjects(user.id) });
 }

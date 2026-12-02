@@ -363,6 +363,7 @@ it('retains multiple review entries alongside the developer turn in inbox groupi
   expect(grouped.find((g) => g.id === 'agent')?.items).toHaveLength(1);
 });
 it('authenticates API and allows the reviewer agent to approve at the server', async () => {
+  db.exec("UPDATE projects SET autonomy='peer'");
   const token = seedAgentToken(
     db,
     '22222222-2222-4222-8222-222222222222',
@@ -376,10 +377,7 @@ it('authenticates API and allows the reviewer agent to approve at the server', a
       )
     ).status,
   ).toBe(401);
-  const create = await agentPost(
-    agentRequest(token, { action: 'create', ...base }),
-  );
-  expect(create.status).toBe(200);
+  await runStageReview('project-1', actor, { action: 'create', ...base });
   const response = await agentPost(agentRequest(token, decision('approve')));
   expect(response.status).toBe(200);
   const session = await createSessionToken(

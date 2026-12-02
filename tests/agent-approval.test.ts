@@ -3,10 +3,12 @@ import { PATCH } from '@/app/api/v1/tasks/route';
 import { POST as stagePost } from '@/app/api/v1/reviews/route';
 import { getTaskById } from '@/lib/db';
 import { approvalActorGuard } from '@/lib/review-actor';
+import { runStageReview } from '@/lib/stage-reviews';
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import {
   configureEnvironment,
   seedProject,
+  setAutonomy,
   seedTask,
   seedAgentToken,
   agentRequest,
@@ -22,17 +24,13 @@ beforeEach(() => {
   db = createMigratedDatabase();
   configureEnvironment(db);
   seedProject(db);
+  setAutonomy(db, 'peer');
   seedTask(db);
   db.exec(
     "INSERT INTO users(id,login,name,created_at,updated_at) VALUES ('reviewer','reviewer','Reviewer',1,1),('peer','peer','Peer',1,1); INSERT INTO project_members VALUES ('project-1','reviewer','member',1),('project-1','peer','member',1)",
   );
   ownerToken = seedAgentToken(db, ownerKey, 'a'.repeat(48), 'Builder');
-  reviewerToken = seedAgentToken(
-    db,
-    reviewerKey,
-    'b'.repeat(48),
-    'Reviewer agent',
-  );
+  reviewerToken = seedAgentToken(db, reviewerKey, 'b'.repeat(48), 'review-bot');
   db.sqlite
     .prepare('UPDATE agent_tokens SET user_id=? WHERE id=?')
     .run('reviewer', reviewerKey);
@@ -48,7 +46,7 @@ async function submit() {
       {
         id: taskId,
         action: 'submit',
-        to: '@reviewer',
+        to: '@reviewer/review-bot',
         evidence: ['delivery proof'],
       },
       crypto.randomUUID(),
@@ -146,19 +144,10 @@ it('allows the reviewer member agent to approve a stage while keeping developmen
   ).toEqual({ source: 'agent', actor_id: reviewerKey });
 });
 
-it('allows owner-agent takeover, including explicit approval of its own submitted work', async () => {
+it('does not let the submitting agent or an unrelated owner agent replace the assigned reviewer', async () => {
   await submit();
-  expect((await approve(ownerToken)).status).toBe(200);
-  const row = db.sqlite
-    .prepare(
-      "SELECT metadata,actor_id FROM task_events WHERE kind='submission.accepted'",
-    )
-    .get() as { metadata: string; actor_id: string };
-  expect(row.actor_id).toBe(ownerKey);
-  expect(JSON.parse(row.metadata)).toMatchObject({
-    takeover: true,
-    reviewerUserId: 'user-1',
-  });
+  expect((await approve(ownerToken)).status).toBe(403);
+  expect((await getTaskById('project-1', taskId))!.status).toBe('building');
 });
 it('denies unrelated member agents and read-only, expired or revoked keys', async () => {
   await submit();
@@ -472,4 +461,95 @@ it('requires an exact matching credential in the atomic guard, including interna
       .run();
     expect(result.meta.changes).toBe(credentialId === reviewerKey ? 1 : 0);
   }
+});
+
+it('honors supervised mode on approval and rechecks a concurrent autonomy change', async () => {
+  await submit();
+  setAutonomy(db, 'supervised');
+  expect((await approve()).status).toBe(403);
+  setAutonomy(db, 'peer');
+  const batch = db.batch.bind(db);
+  db.batch = async (statements) => {
+    if (statements.some((s) => s.query.includes('UPDATE tasks SET title')))
+      setAutonomy(db, 'supervised');
+    return batch(statements);
+  };
+  expect((await approve()).status).toBe(409);
+  expect((await getTaskById('project-1', taskId))!.status).toBe('building');
+});
+it('honors supervised mode for stage approvals without blocking human review', async () => {
+  const id = '66666666-6666-4666-8666-666666666666';
+  expect(
+    (
+      await stage(
+        {
+          action: 'create',
+          id,
+          title: 'D',
+          scope: 'dev',
+          reviewerId: 'reviewer',
+          evidence: ['proof'],
+        },
+        ownerToken,
+      )
+    ).status,
+  ).toBe(200);
+  setAutonomy(db, 'supervised');
+  expect(
+    (await stage({ action: 'approve', id, revision: 1, note: 'verified' }))
+      .status,
+  ).toBe(403);
+});
+
+it('keeps human stage approval available in supervised mode', async () => {
+  const id = '77777777-7777-4777-8777-777777777777';
+  await stage(
+    {
+      action: 'create',
+      id,
+      title: 'D',
+      scope: 'dev',
+      reviewerId: 'reviewer',
+      evidence: ['proof'],
+    },
+    ownerToken,
+  );
+  setAutonomy(db, 'supervised');
+  const result = await runStageReview(
+    'project-1',
+    {
+      kind: 'human',
+      actorId: 'reviewer',
+      userId: 'reviewer',
+      name: 'Reviewer',
+    },
+    { action: 'approve', taskId, id, revision: 1, note: 'Human verified' },
+  );
+  expect(result.state).toBe('accepted');
+});
+it('rejects a stage autonomy change during its approval transaction', async () => {
+  const id = '88888888-8888-4888-8888-888888888888';
+  await stage(
+    {
+      action: 'create',
+      id,
+      title: 'D',
+      scope: 'dev',
+      reviewerId: 'reviewer',
+      evidence: ['proof'],
+    },
+    ownerToken,
+  );
+  const batch = db.batch.bind(db);
+  db.batch = async (statements) => {
+    if (
+      statements.some((s) => s.query.includes('UPDATE task_stage_reviews AS'))
+    )
+      setAutonomy(db, 'supervised');
+    return batch(statements);
+  };
+  expect(
+    (await stage({ action: 'approve', id, revision: 1, note: 'verified' }))
+      .status,
+  ).toBe(409);
 });

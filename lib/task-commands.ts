@@ -23,7 +23,9 @@ import {
   requestTaskChanges,
   submitTaskForAcceptance,
   TaskSubmissionError,
+  withdrawSubmission,
 } from '@/lib/task-submissions';
+import { autoAcceptIfEligible } from '@/lib/task-autonomy';
 import {
   agentCollabActor,
   postTaskComment,
@@ -60,7 +62,10 @@ type CommandResults = {
   restore: Awaited<ReturnType<typeof setTaskArchived>>;
   approve: Awaited<ReturnType<typeof updateTask>>;
   request_changes: Awaited<ReturnType<typeof getTaskById>>;
-  submit: Awaited<ReturnType<typeof submitTaskForAcceptance>>;
+  submit: Awaited<ReturnType<typeof submitTaskForAcceptance>> & {
+    autoAccepted: boolean;
+  };
+  withdraw: Awaited<ReturnType<typeof getTaskById>>;
   'evidence.add': Awaited<ReturnType<typeof addTaskDeliveryEvidence>>;
   comment: Awaited<ReturnType<typeof postTaskComment>>;
   handoff: Awaited<ReturnType<typeof setTaskTurn>>;
@@ -84,15 +89,22 @@ export async function runTaskCommand(
   const agent = actor.kind === 'agent' ? actor.identity : null;
 
   if (agent) {
-    if (input.type === 'archive' || input.type === 'restore')
+    // Archiving is checked against the project's autonomy in setTaskArchived.
+    if (input.type === 'restore')
       throw new TaskSubmissionError(
         403,
         'requires_human_archive',
         'A human must manage the task archive',
       );
+    // Agents decide only deliveries submitted to them, where the project
+    // lets agents accept; prepareTaskReview enforces both.
+    if (input.type === 'approve' && input.mode !== 'submission')
+      throw new TaskSubmissionError(
+        403,
+        'requires_human_acceptance',
+        'Agents accept only through a submission',
+      );
     if (
-      (input.type === 'approve' && input.mode === 'mini_legacy') ||
-      input.type === 'request_changes' ||
       input.type === 'reorder' ||
       ((input.type === 'create' || input.type === 'update') &&
         input.status === 'shipped')
@@ -116,7 +128,7 @@ export async function runTaskCommand(
         'claimed_by_another_agent',
         'Task is actively claimed by another Agent Token',
       );
-  } else if (input.type === 'submit') {
+  } else if (input.type === 'submit' || input.type === 'withdraw') {
     throw new TaskSubmissionError(
       403,
       'requires_agent',
@@ -215,16 +227,6 @@ export async function runTaskCommand(
         requireClientRevision: true,
       });
     case 'approve': {
-      if (
-        agent &&
-        (!input.expectedSubmissionId || !input.approval?.note?.trim())
-      )
-        throw new TaskSubmissionError(
-          400,
-          'invalid_approval',
-          'Agent approval requires the reviewed submission ID and a non-empty approval note',
-        );
-
       if (input.approval && !input.expectedSubmissionId)
         throw new TaskSubmissionError(
           400,
@@ -270,12 +272,20 @@ export async function runTaskCommand(
         input.expectedSubmissionId,
       );
       return getTaskById(projectId, input.taskId);
-    case 'submit':
-      return submitTaskForAcceptance({
+    case 'submit': {
+      const result = await submitTaskForAcceptance({
         ...input,
         projectId,
         actor: collabActor,
       });
+      return {
+        ...result,
+        autoAccepted: await autoAcceptIfEligible(projectId, input.taskId),
+      };
+    }
+    case 'withdraw':
+      await withdrawSubmission({ ...input, projectId, actor: collabActor });
+      return getTaskById(projectId, input.taskId);
     case 'evidence.add':
       return addTaskDeliveryEvidence({
         ...input,
