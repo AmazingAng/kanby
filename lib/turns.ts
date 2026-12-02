@@ -264,10 +264,24 @@ export class TurnTaskNotFoundError extends Error {
   }
 }
 
+// Mentions addressed to the acting party only: a member answers mentions of
+// themself, an agent answers mentions of itself or of its member's agents in
+// general. Neither answers on the other's behalf.
+const actorMentionTargetSql = `(
+  (? = 'user' AND target_kind = 'member')
+  OR (? = 'agent' AND target_kind = 'agent' AND (target_token_id IS NULL OR target_token_id = ?))
+)`;
+function actorMentionTargetBinds(actor: {
+  source: 'user' | 'agent';
+  tokenId: string | null;
+}) {
+  return [actor.source, actor.source, actor.tokenId];
+}
+
 function resolveOpenMentionsStatement(
   projectId: string,
   taskId: string,
-  userId: string,
+  actor: CollabActor,
   at: number,
   afterTurnChange = false,
 ) {
@@ -275,9 +289,26 @@ function resolveOpenMentionsStatement(
     .prepare(
       `UPDATE task_mentions SET resolved_at = ?
        WHERE project_id = ? AND task_id = ? AND target_user_id = ? AND resolved_at IS NULL
+         AND ${actorMentionTargetSql}
          AND (? = 0 OR changes() > 0)`,
     )
-    .bind(at, projectId, taskId, userId, afterTurnChange ? 1 : 0);
+    .bind(
+      at,
+      projectId,
+      taskId,
+      actor.userId,
+      ...actorMentionTargetBinds(actor),
+      afterTurnChange ? 1 : 0,
+    );
+}
+
+// A member mentioning themself is a no-op; mentioning their own agent, or an
+// agent mentioning its member, is a real request.
+function isSelfMention(actor: CollabActor, mention: ResolvedTarget) {
+  if (mention.userId !== actor.userId) return false;
+  return actor.source === 'user'
+    ? mention.kind === 'member'
+    : mention.kind === 'agent' && mention.tokenId === actor.tokenId;
 }
 
 export async function setTaskTurn(input: {
@@ -408,7 +439,7 @@ export async function setTaskTurn(input: {
     resolveOpenMentionsStatement(
       input.projectId,
       input.taskId,
-      input.actor.userId,
+      input.actor,
       now,
       true,
     ),
@@ -439,7 +470,7 @@ export async function postTaskComment(input: {
     resolveOpenMentionsStatement(
       input.projectId,
       input.taskId,
-      input.actor.userId,
+      input.actor,
       now,
     ),
     prepareTaskActivityStatement(db, {
@@ -467,10 +498,7 @@ export async function postTaskComment(input: {
     }),
   ];
   for (const mention of mentions) {
-    // A member mentioning themself is a no-op; their agent mentioning them is
-    // a real request for the owner's attention.
-    if (input.actor.source === 'user' && mention.userId === input.actor.userId)
-      continue;
+    if (isSelfMention(input.actor, mention)) continue;
     statements.push(
       db
         .prepare(
@@ -493,6 +521,8 @@ export async function postTaskComment(input: {
   const recipients = mentions
     .filter(
       (mention) =>
+        !isSelfMention(input.actor, mention) &&
+        // The member is the one who would be notified about their own agent.
         !(
           input.actor.source === 'user' && mention.userId === input.actor.userId
         ),

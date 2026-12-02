@@ -848,6 +848,80 @@ describe('comments, mentions and unread content', () => {
     ).toEqual({ n: 0 });
   });
 
+  it('lets a member @mention their own agent and queues it for that agent', async () => {
+    const comment = await commentPOST(
+      await webRequest('alice', '/api/task-events', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        body: '@alice/codex 修一下失败的测试，@alice 自己备忘',
+      }),
+    );
+    expect(comment.status).toBe(201);
+    expect(
+      database.sqlite
+        .prepare(
+          'SELECT target_user_id, target_kind, target_token_id FROM task_mentions',
+        )
+        .all(),
+    ).toEqual([
+      {
+        target_user_id: 'user-1',
+        target_kind: 'agent',
+        target_token_id: aliceTokenId,
+      },
+    ]);
+    const next = await nextGET(agentGet(aliceToken, '/api/v1/next'));
+    const data = (
+      (await next.json()) as { data: { mentions: Array<{ taskId: string }> } }
+    ).data;
+    expect(data.mentions).toHaveLength(1);
+  });
+
+  it('keeps member and agent mentions separate when either replies', async () => {
+    const openMentions = () =>
+      database.sqlite
+        .prepare(
+          'SELECT target_kind FROM task_mentions WHERE target_user_id = ? AND resolved_at IS NULL ORDER BY target_kind',
+        )
+        .all('user-1');
+    await commentPOST(
+      await webRequest('bob', '/api/task-events', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        body: '@alice 导出格式怎么定？@alice/codex 先修迁移',
+      }),
+    );
+    expect(openMentions()).toEqual([
+      { target_kind: 'agent' },
+      { target_kind: 'member' },
+    ]);
+
+    // The agent's routine comment answers only the request to the agent.
+    await patch(aliceToken, {
+      id: 'task-00000001',
+      action: 'comment',
+      body: '迁移已修复',
+    });
+    expect(openMentions()).toEqual([{ target_kind: 'member' }]);
+
+    await commentPOST(
+      await webRequest('bob', '/api/task-events', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        body: '@alice/codex 再补个测试',
+      }),
+    );
+    // Alice's own reply answers only the request to her.
+    await commentPOST(
+      await webRequest('alice', '/api/task-events', 'POST', {
+        projectId: 'project-1',
+        taskId: 'task-00000001',
+        body: '用 CSV',
+      }),
+    );
+    expect(openMentions()).toEqual([{ target_kind: 'agent' }]);
+  });
+
   it('returns comments written since the agent last read the card', async () => {
     await commentPOST(
       await webRequest('alice', '/api/task-events', 'POST', {

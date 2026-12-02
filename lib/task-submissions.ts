@@ -571,7 +571,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       : [
           db
             .prepare(`UPDATE task_mentions SET resolved_at = ? WHERE project_id = ? AND task_id = ? AND target_user_id = ?
-      AND (target_token_id IS NULL OR target_token_id = ?) AND resolved_at IS NULL AND ${eventExistsSql}`)
+      AND target_kind = 'agent' AND (target_token_id IS NULL OR target_token_id = ?) AND resolved_at IS NULL AND ${eventExistsSql}`)
             .bind(
               now,
               projectId,
