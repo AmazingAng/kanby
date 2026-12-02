@@ -339,6 +339,28 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       .bind(projectId, input.acceptorId)
       .first<{ name: string }>(),
   ]);
+  // A pending submission normally belongs to its submitter token and
+  // acceptor. When either is gone (token revoked or expired, acceptor removed
+  // from the project) nobody could ever resubmit, so let the submitter's
+  // member take it over with another token or route it to a new acceptor.
+  const pendingOwnership =
+    previous?.status === 'pending'
+      ? await db
+          .prepare(
+            `SELECT
+              EXISTS (SELECT 1 FROM agent_tokens WHERE id = ? AND project_id = ? AND revoked_at IS NULL
+                AND (expires_at IS NULL OR expires_at > ?)) AS token_active,
+              EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?) AS acceptor_member`,
+          )
+          .bind(
+            previous.submitter_token_id,
+            projectId,
+            Date.now(),
+            projectId,
+            previous.acceptor_user_id,
+          )
+          .first<{ token_active: number; acceptor_member: number }>()
+      : null;
   if (!task) throw notFound();
   if (github && previous?.status === 'pending') return { released: false };
   if (task.status === 'shipped')
@@ -355,7 +377,8 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     );
   if (
     previous?.status === 'pending' &&
-    previous.acceptor_user_id !== input.acceptorId
+    previous.acceptor_user_id !== input.acceptorId &&
+    pendingOwnership?.acceptor_member
   )
     throw submissionPendingError();
   const snapshot = JSON.parse(task.snapshot) as DeliveryInputs;
@@ -401,7 +424,8 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
   if (previous?.status === 'pending' && previous.snapshot === task.snapshot) {
     if (
       previous.evidence_hash === evidenceHash &&
-      previous.submitter_token_id === submitter.tokenId
+      previous.submitter_token_id === submitter.tokenId &&
+      previous.acceptor_user_id === input.acceptorId
     )
       return { released: false };
   }
@@ -409,7 +433,8 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     previous?.status === 'pending' &&
     (previous.submitter_user_id !== submitter.userId ||
       (previous.submitter_token_id &&
-        previous.submitter_token_id !== submitter.tokenId))
+        previous.submitter_token_id !== submitter.tokenId &&
+        pendingOwnership?.token_active))
   )
     throw submissionPendingError();
 

@@ -20,6 +20,7 @@ import { mergeLiveFields, rebaseDraft, syncOpenCard } from '@/lib/task-sync';
 import { updateLinkedTasksFromGitHub } from '@/lib/github-db';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
+import { revokeAgentToken } from '@/lib/agent';
 import { listTurnQueue } from '@/lib/turns';
 import {
   applyMigrations,
@@ -122,6 +123,84 @@ describe('agent submission and human acceptance', () => {
       updatedAt: task().updated_at,
     });
   }
+
+  it('lets the member resubmit with another token once the submitting token is revoked', async () => {
+    const otherId = '5a0e3c11-5d5b-4b38-9d8e-1c2f3a4b5c6d';
+    const other = seedAgentToken(db, otherId, 'f'.repeat(48), 'Backup');
+    const otherSubmit = () =>
+      agentPatch(
+        agentRequest(
+          other,
+          { action: 'submit', id, to: '@bob', evidence: ['backup proof'] },
+          `other-submit-${++sequence}`,
+        ),
+      );
+    expect(
+      (await agent('submit', { to: '@bob', evidence: ['proof'] })).status,
+    ).toBe(200);
+    expect((await otherSubmit()).status).toBe(409);
+    await revokeAgentToken(
+      projectId,
+      '212a52eb-f680-4372-b9a8-7a0f4e81a4be',
+      'user-1',
+      true,
+    );
+    expect((await otherSubmit()).status).toBe(200);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT submitter_token_id FROM task_submissions WHERE task_id = ? AND status = 'pending'",
+        )
+        .get(id),
+    ).toEqual({ submitter_token_id: otherId });
+  });
+
+  it('lets the agent route a pending submission to a new acceptor after the old one leaves', async () => {
+    expect(
+      (await agent('submit', { to: '@bob', evidence: ['proof'] })).status,
+    ).toBe(200);
+    expect(
+      (await agent('submit', { to: '@carol', evidence: ['proof'] })).status,
+    ).toBe(409);
+    db.sqlite
+      .prepare(
+        "DELETE FROM project_members WHERE project_id = ? AND user_id = 'reviewer'",
+      )
+      .run(projectId);
+    expect(
+      (await agent('submit', { to: '@carol', evidence: ['proof'] })).status,
+    ).toBe(200);
+    expect(task()).toMatchObject({
+      turn_user_id: 'peer',
+      turn_reason: 'awaiting_acceptance',
+    });
+  });
+
+  it("frees a revoked token's claim for the project's other agents", async () => {
+    expect((await agent('claim')).status).toBe(200);
+    const other = seedAgentToken(
+      db,
+      '6b1f4d22-6e6c-4c49-8e9f-2d3a4b5c6d7e',
+      'g'.repeat(48),
+      'Other',
+    );
+    const otherUpdate = () =>
+      agentPatch(
+        agentRequest(
+          other,
+          { action: 'update', id, title: 'Renamed by the other agent' },
+          `other-update-${++sequence}`,
+        ),
+      );
+    expect((await otherUpdate()).status).toBe(409);
+    await revokeAgentToken(
+      projectId,
+      '212a52eb-f680-4372-b9a8-7a0f4e81a4be',
+      'user-1',
+      true,
+    );
+    expect((await otherUpdate()).status).toBe(200);
+  });
 
   it('records reviewer notes and evidence on the exact approved submission', async () => {
     expect(

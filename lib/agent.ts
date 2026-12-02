@@ -217,26 +217,36 @@ export async function revokeAgentToken(
   canManageProject: boolean,
 ) {
   await ensureSchema();
-  const result = await database()
-    .prepare(
-      `UPDATE agent_tokens SET revoked_at = ?
+  const db = database();
+  const [result] = await db.batch([
+    db
+      .prepare(
+        `UPDATE agent_tokens SET revoked_at = ?
        WHERE id = ? AND project_id = ? AND revoked_at IS NULL
          AND EXISTS (
            SELECT 1 FROM project_members pm
            WHERE pm.project_id = agent_tokens.project_id AND pm.user_id = ?
          )
          AND (? = 1 OR user_id = ?)`,
-    )
-    .bind(
-      Date.now(),
-      tokenId,
-      projectId,
-      actorUserId,
-      canManageProject ? 1 : 0,
-      actorUserId,
-    )
-    .run();
-  return Number(result.meta.changes ?? 0) > 0;
+      )
+      .bind(
+        Date.now(),
+        tokenId,
+        projectId,
+        actorUserId,
+        canManageProject ? 1 : 0,
+        actorUserId,
+      ),
+    // A revoked token can no longer release its claims, so they must not
+    // keep blocking the project's other agents until the lease expires.
+    db
+      .prepare(
+        `DELETE FROM task_agent_claims WHERE project_id = ? AND token_id = ?
+         AND EXISTS (SELECT 1 FROM agent_tokens WHERE id = ? AND revoked_at IS NOT NULL)`,
+      )
+      .bind(projectId, tokenId, tokenId),
+  ]);
+  return Number(result?.meta.changes ?? 0) > 0;
 }
 
 export async function authenticateAgent(
