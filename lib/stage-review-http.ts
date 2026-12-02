@@ -50,6 +50,7 @@ export async function stageReviewHttp(request: Request, agent: boolean) {
         kind: 'agent',
         userId: identity.userId,
         actorId: identity.tokenId,
+        credentialId: identity.credentialId,
         name: identity.agentName,
       };
     } else {

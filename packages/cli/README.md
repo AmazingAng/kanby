@@ -235,6 +235,6 @@ kanby task approve KANBY-143 --review <stage-id> --note "Verified batch C on dev
 
 Whole approval requires the current pending submission and complete delivery requirements.
 Stage approval only accepts that scope and keeps the card in development. Both record the
-actual Agent Token actor and its owning member. Use `--revision` and, for whole approval,
+stable Agent identity, exact credential and sponsor. Use `--revision` and, for whole approval,
 `--submission` to pin previously reviewed versions. Without pins, CLI reads once before
 sending the decision; it never refreshes and retries a rejected version automatically.

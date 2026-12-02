@@ -174,8 +174,8 @@ const mutations = [
   {
     name: 'Agent cannot rewrite the human verifier contract',
     file: 'lib/db.ts',
-    from: "(current.verifier === 'human' || current.verifier === 'ci')",
-    to: "(current.verifier === 'ci')",
+    from: "(current.verifier === 'human' ||\n        current.verifier === 'ci' ||",
+    to: "(current.verifier === 'ci' ||",
     test: 'tests/task-submissions.test.ts',
     testName: 'protects human criterion contracts',
   },
@@ -1145,8 +1145,8 @@ const mutations = [
   {
     name: 'GitHub PR marker exact trailer',
     file: 'lib/github-automation.ts',
-    from: '\\s*Kanby-Task:\\s*',
-    to: '\\s*Kanby_Task:\\s*',
+    from: '\\s*Kanby-Task:[ \\t]*',
+    to: '\\s*Kanby_Task:[ \\t]*',
     test: 'tests/github-automation.test.ts',
   },
   {
@@ -1295,8 +1295,8 @@ const mutations = [
   {
     name: 'member Agent Token active limit boundary',
     file: 'lib/agent.ts',
-    from: '       ) < ?`,',
-    to: '       ) <= ?`,',
+    from: ') < ? AND NOT EXISTS (',
+    to: ') <= ? AND NOT EXISTS (',
     test: 'tests/agent-token-self-service.test.ts',
   },
   {
@@ -1477,12 +1477,12 @@ const mutations = [
     testName: 'when the same revision races',
   },
   {
-    name: 'human archive releases the active claim',
-    file: 'lib/db.ts',
-    from: "'DELETE FROM task_agent_claims WHERE task_id = ? AND project_id = ? AND changes() > 0'",
-    to: "'DELETE FROM task_agent_claims WHERE task_id = ? AND project_id = ? AND 0'",
-    test: 'tests/task-lifecycle.test.ts',
-    testName: 'when the same revision races',
+    name: 'finished task cleanup releases active claims',
+    file: 'drizzle/0039_finished_task_cleanup.sql',
+    from: 'DELETE FROM task_agent_claims WHERE task_id = NEW.id AND project_id = NEW.project_id;',
+    to: 'DELETE FROM task_agent_claims WHERE task_id = NEW.id AND project_id = NEW.project_id AND 0;',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'clears claims, open mentions and the turn',
   },
   {
     name: 'Agent checklist claim enforcement',

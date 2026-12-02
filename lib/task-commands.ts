@@ -137,6 +137,7 @@ export async function runTaskCommand(
     ? {
         source: 'agent' as const,
         actorId: agent.tokenId,
+        credentialId: agent.credentialId,
         actorName: agent.agentName,
         actorLogin: agent.userLogin,
         actorAvatarUrl: agent.userAvatarUrl,

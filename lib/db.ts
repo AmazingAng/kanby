@@ -44,6 +44,7 @@ export type TaskTag = '产品' | '设计' | '代码' | '增长';
 export type ProjectRole = 'owner' | 'member';
 
 export type TaskActivityActor = {
+  credentialId?: string;
   actorId: string;
   actorName: string;
   actorLogin: string;

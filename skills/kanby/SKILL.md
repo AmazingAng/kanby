@@ -9,7 +9,7 @@ Use the `kanby` CLI and prefer `--json` for automation. The default service is `
 
 ## Pick up a card
 
-1. On start or resume, run `kanby next --json` for turns, mentions and unread counts. Acceptance turns and stage `reviews` can be approved by an agent whose token owner is the designated reviewer or project owner. Other decisions explicitly addressed to a human still belong to that person.
+1. On start or resume, run `kanby next --json` for turns, mentions and unread counts. Acceptance turns and stage `reviews` can be approved by an agent whose sponsor is the designated reviewer or project owner. Other decisions explicitly addressed to a human still belong to that person.
 2. Use `kanby task context <ref> --json` to see the project, card, checklist, submission, claim, GitHub routing and recent conversation without acknowledging unread messages. Use `kanby task get <ref> --json` when reading and acknowledging the messages shown. On older CLI versions, use `task get --no-mark-read` to inspect.
 3. Address human comments on the card. Use `task comment <ref> "@login …"` to ask a person, or `@login/agent` to name another agent. Your reply answers only mentions addressed to you or your agents, never ones addressed to your human. A comment does not change whose turn it is; hand over explicitly when the next step is someone else's. When work depends on a decision, hand over with `task handoff --reason awaiting_decision` and state the question and options.
 4. If the request needs a new card, first check `task list` for the same deliverable. Create one card for the agreed outcome. Include a deadline in `YYYY-MM-DD` only when the user or an authoritative source gives one.

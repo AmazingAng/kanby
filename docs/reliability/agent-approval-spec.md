@@ -15,3 +15,9 @@ User decision: allow CLI approval; agents are first-class Kanby actors. This exp
 ## Evidence plan
 
 Real token-authenticated route tests for full/stage approval, principal/audit, scope failures, incomplete/stale delivery and races. CLI process against actual local HTTP handlers. Full gauntlet, new authorization coverage gate, negative controls, randomized suite, Node 22.23 SQLite compatibility, package and Worker build. Earlier tests asserting blanket Agent rejection will be explicitly replaced with authorization/bypass assertions to reflect the user's changed rule.
+
+## Integration update: first-class Agent identities
+
+Remote main advanced to 541dac8 while this task was in progress. Its Agent ID is now independent of a credential ID. Approval resolves the active Agent's sponsor and checks the **exact credential used by the request**, its scope/expiry/revocation, Agent active state and project membership in the write batch. Audit actor_id is the stable Agent ID; metadata also records credentialId. Rotated-key whole/stage approval, credential-revocation with another live credential, sponsor changes and Agent pause are regression cases. This task adds no migration of its own; deploying the combined main requires upstream migration 0040.
+
+The existing notification mutation gate exposed redundant suppression in its test: current completions clear turns, so removing the status filter was not detected. Add a legacy retained-turn completion case to keep that gate meaningful without changing notification behavior or weakening the original assertions.

@@ -772,6 +772,7 @@ export async function prepareTaskReview(
           projectId,
           actor.actorId,
           actor.source === 'agent',
+          actor.credentialId,
         )
       : null;
   const member =
@@ -840,6 +841,7 @@ export function statusReviewGuard(status: ColumnId, review: Review | null) {
       review.actor.actorId,
       review.reviewerUserId,
       review.actor.source === 'agent',
+      review.actor.credentialId,
     );
     return {
       sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql} AND (${guard.sql})`,
@@ -909,6 +911,9 @@ export function finalizeTaskReview(
           submissionId: submission.id,
           takeover,
           reviewerUserId: review.reviewerUserId,
+          ...(actor.source === 'agent'
+            ? { credentialId: actor.credentialId }
+            : {}),
           ...(returned ? { returnedToUserId: returned.recipient.userId } : {}),
           ...(!returned && approval?.evidence?.length
             ? { approvalEvidence: approval.evidence }

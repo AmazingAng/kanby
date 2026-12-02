@@ -16,6 +16,7 @@ import {
 } from '@/lib/stage-review-snapshot';
 
 export type StageActor = {
+  credentialId?: string;
   kind: 'human' | 'agent';
   userId: string;
   actorId: string;
@@ -117,6 +118,7 @@ export async function runStageReview(
           projectId,
           actor.actorId,
           actor.kind === 'agent',
+          actor.credentialId,
         )
       : null;
   const canApprove =
@@ -129,6 +131,7 @@ export async function runStageReview(
           actor.actorId,
           principal,
           actor.kind === 'agent',
+          actor.credentialId,
         )
       : { sql: '1', values: [] as string[] };
   let conversion: {
@@ -359,7 +362,14 @@ export async function runStageReview(
         body: 'note' in input ? input.note : plan.scope,
         metadata: {
           reviewId: input.id,
-          ...(input.action === 'approve' ? { reviewerUserId: principal } : {}),
+          ...(input.action === 'approve'
+            ? {
+                reviewerUserId: principal,
+                ...(actor.kind === 'agent'
+                  ? { credentialId: actor.credentialId }
+                  : {}),
+              }
+            : {}),
           revision: version,
           plan,
           snapshot,

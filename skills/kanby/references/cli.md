@@ -246,7 +246,7 @@ To resubmit changed/returned work, use a plan with `action: "resubmit"`, the exi
 
 ## Approve delivery from CLI (0.10.0)
 
-An active `task:write` Agent Token may approve when its owner is the designated reviewer or a project owner. This is an Agent action recorded with the token identity, not a human-session impersonation. No browser confirmation is required. A reviewer-owned token may approve work submitted by the same member; actual verification and an explicit result are still required.
+An active `task:write` Agent Token may approve when its Agent sponsor is the designated reviewer or a project owner. This is an Agent action recorded with the stable Agent identity and credential ID, not a human-session impersonation. No browser confirmation is required. A reviewer-owned token may approve work submitted by the same member; actual verification and an explicit result are still required.
 
 ```sh
 # Whole-card approval, after inspecting task context and verifying the delivery

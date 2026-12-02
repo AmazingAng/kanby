@@ -2,6 +2,7 @@ import { beforeEach, afterEach, expect, it } from 'vitest';
 import { PATCH } from '@/app/api/v1/tasks/route';
 import { POST as stagePost } from '@/app/api/v1/reviews/route';
 import { getTaskById } from '@/lib/db';
+import { approvalActorGuard } from '@/lib/review-actor';
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import {
   configureEnvironment,
@@ -34,6 +35,9 @@ beforeEach(() => {
   );
   db.sqlite
     .prepare('UPDATE agent_tokens SET user_id=? WHERE id=?')
+    .run('reviewer', reviewerKey);
+  db.sqlite
+    .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
     .run('reviewer', reviewerKey);
 });
 afterEach(() => db.close());
@@ -161,7 +165,13 @@ it('denies unrelated member agents and read-only, expired or revoked keys', asyn
   db.sqlite
     .prepare('UPDATE agent_tokens SET user_id=? WHERE id=?')
     .run('peer', reviewerKey);
+  db.sqlite
+    .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
+    .run('peer', reviewerKey);
   expect((await approve()).status).toBe(403);
+  db.sqlite
+    .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
+    .run('reviewer', reviewerKey);
   for (const field of ["scopes='task:read'", 'expires_at=1', 'revoked_at=1']) {
     db.sqlite
       .prepare(
@@ -218,7 +228,8 @@ it.each([
   'revoked_at=1',
   'expires_at=1',
   "scopes='task:read'",
-  "user_id='peer'",
+  "agent:sponsor_user_id='peer'",
+  "agent:status='paused'",
 ])('rechecks the approving token atomically: %s', async (change) => {
   await submit();
   const batch = db.batch.bind(db);
@@ -226,7 +237,9 @@ it.each([
     // Idempotency storage also uses batches; inject only at the task update.
     if (statements.some((s) => s.query.includes('UPDATE tasks SET title')))
       db.sqlite
-        .prepare(`UPDATE agent_tokens SET ${change} WHERE id=?`)
+        .prepare(
+          `UPDATE ${change.startsWith('agent:') ? 'agents' : 'agent_tokens'} SET ${change.replace(/^agent:/, '')} WHERE id=?`,
+        )
         .run(reviewerKey);
     return batch(statements);
   };
@@ -299,6 +312,9 @@ it('stage approval rejects unrelated members, stale revisions and scoped deliver
   db.sqlite
     .prepare("UPDATE agent_tokens SET user_id='peer' WHERE id=?")
     .run(reviewerKey);
+  db.sqlite
+    .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
+    .run('peer', reviewerKey);
   expect(
     (await stage({ action: 'approve', id, revision: 1, note: 'verified' }))
       .status,
@@ -306,6 +322,9 @@ it('stage approval rejects unrelated members, stale revisions and scoped deliver
   db.sqlite
     .prepare("UPDATE agent_tokens SET user_id='reviewer' WHERE id=?")
     .run(reviewerKey);
+  db.sqlite
+    .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
+    .run('reviewer', reviewerKey);
   expect(
     (await stage({ action: 'approve', id, revision: 9, note: 'verified' }))
       .status,
@@ -350,4 +369,107 @@ it('rechecks a stage approving key inside the decision transaction', async () =>
       )
       .get(),
   ).toEqual({ n: 0 });
+});
+
+async function rotateReviewer() {
+  const nextId = '44444444-4444-4444-8444-444444444444';
+  const token = seedAgentToken(
+    db,
+    nextId,
+    'd'.repeat(48),
+    'Rotated credential',
+  );
+  db.sqlite
+    .prepare('UPDATE agent_tokens SET agent_id=?,user_id=? WHERE id=?')
+    .run(reviewerKey, 'reviewer', nextId);
+  db.sqlite
+    .prepare('UPDATE agent_tokens SET revoked_at=1 WHERE id=?')
+    .run(reviewerKey);
+  return { token, nextId };
+}
+it('approves through a rotated credential and audits the stable agent plus exact credential', async () => {
+  await submit();
+  const { token, nextId } = await rotateReviewer();
+  expect((await approve(token)).status).toBe(200);
+  const event = db.sqlite
+    .prepare(
+      "SELECT actor_id,metadata FROM task_events WHERE kind='submission.accepted'",
+    )
+    .get() as { actor_id: string; metadata: string };
+  expect(event.actor_id).toBe(reviewerKey);
+  expect(JSON.parse(event.metadata)).toMatchObject({
+    reviewerUserId: 'reviewer',
+    credentialId: nextId,
+  });
+});
+it('does not substitute another active credential when the approving credential is revoked during approval', async () => {
+  await submit();
+  const { token, nextId } = await rotateReviewer();
+  db.sqlite
+    .prepare('UPDATE agent_tokens SET revoked_at=NULL WHERE id=?')
+    .run(reviewerKey);
+  const batch = db.batch.bind(db);
+  db.batch = async (statements) => {
+    if (statements.some((s) => s.query.includes('UPDATE tasks SET title')))
+      db.sqlite
+        .prepare('UPDATE agent_tokens SET revoked_at=1 WHERE id=?')
+        .run(nextId);
+    return batch(statements);
+  };
+  expect((await approve(token)).status).toBe(409);
+  expect((await getTaskById('project-1', taskId))!.status).toBe('building');
+});
+it('approves a stage through a rotated credential with stable agent audit', async () => {
+  const id = '55555555-5555-4555-8555-555555555555';
+  expect(
+    (
+      await stage(
+        {
+          action: 'create',
+          id,
+          title: 'C',
+          scope: 'dev',
+          reviewerId: 'reviewer',
+          evidence: ['proof'],
+        },
+        ownerToken,
+      )
+    ).status,
+  ).toBe(200);
+  const { token, nextId } = await rotateReviewer();
+  expect(
+    (
+      await stage(
+        { action: 'approve', id, revision: 1, note: 'verified' },
+        token,
+      )
+    ).status,
+  ).toBe(200);
+  const event = db.sqlite
+    .prepare(
+      "SELECT actor_id,metadata FROM task_events WHERE kind='stage.approve'",
+    )
+    .get() as { actor_id: string; metadata: string };
+  expect(event.actor_id).toBe(reviewerKey);
+  expect(JSON.parse(event.metadata)).toMatchObject({
+    credentialId: nextId,
+    reviewerUserId: 'reviewer',
+  });
+});
+
+it('requires an exact matching credential in the atomic guard, including internal callers', async () => {
+  for (const credentialId of [undefined, ownerKey, reviewerKey]) {
+    const guard = approvalActorGuard(
+      'project-1',
+      reviewerKey,
+      'reviewer',
+      true,
+      credentialId,
+    );
+    const result = await db
+      .prepare(`UPDATE tasks SET note='guarded' WHERE id=? AND (${guard.sql})`)
+      .bind(taskId, ...guard.values)
+      .run();
+    expect(result.meta.changes).toBe(credentialId === reviewerKey ? 1 : 0);
+  }
 });
