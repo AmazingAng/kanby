@@ -5323,7 +5323,6 @@ export function KanbanApp({
                       taskId={editedTask.id}
                       turn={editedTask.turn}
                       members={members}
-                      onError={setSyncError}
                       onChanged={(turn) => {
                         setTasks((current) =>
                           current.map((task) =>
