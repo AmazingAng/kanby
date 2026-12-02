@@ -137,6 +137,32 @@ describe('OAuth and session security boundaries', () => {
     expect(payload.user).not.toHaveProperty('githubAdminAccountIds');
   });
 
+  it('authenticates a session signed across a clock-second boundary', async () => {
+    const nextSecond = Date.parse('2026-12-02T07:45:48Z');
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValueOnce(nextSecond - 1)
+      .mockReturnValueOnce(nextSecond - 1)
+      .mockReturnValue(nextSecond);
+    try {
+      const token = await createSessionToken(
+        { id: '42', login: 'alice', name: 'Alice', avatarUrl: null },
+        strongSecret,
+      );
+      const session = await getSessionUser(
+        new Request('https://kanby.test', {
+          headers: { Cookie: `${SESSION_COOKIE}=${token}` },
+        }),
+      );
+      expect(session).toMatchObject({
+        id: '42',
+        authenticatedAt: nextSecond / 1000 - 1,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('requires recent authentication before using organization-admin claims', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-12T08:00:00Z'));

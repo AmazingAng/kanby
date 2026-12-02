@@ -228,6 +228,8 @@ export async function createSessionToken(
   user: AuthUser,
   secret: string,
 ): Promise<string> {
+  const issuedAt = Date.now();
+  const issuedAtSeconds = Math.floor(issuedAt / 1000);
   const payload = encodeBase64Url(
     encoder.encode(
       JSON.stringify({
@@ -235,9 +237,9 @@ export async function createSessionToken(
         // A random session id lets logout revoke exactly this cookie; the
         // millisecond issue time is compared with per-user revocations.
         sid: randomToken(16),
-        iam: Date.now(),
-        iat: Math.floor(Date.now() / 1000),
-        exp: Math.floor(Date.now() / 1000) + SESSION_LIFETIME_SECONDS,
+        iam: issuedAt,
+        iat: issuedAtSeconds,
+        exp: issuedAtSeconds + SESSION_LIFETIME_SECONDS,
       }),
     ),
   );
