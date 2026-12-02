@@ -105,6 +105,7 @@ const CONVERSATION_KINDS = [
   'submission.changes_requested',
   'submission.accepted',
   'submission.stale',
+  'submission.withdrawn',
   'comment.created',
   'turn.changed',
   'turn.rejected',

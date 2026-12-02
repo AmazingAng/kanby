@@ -1629,6 +1629,7 @@ describe('agent submission and human acceptance', () => {
     db.exec(readFileSync('drizzle/0034_github_pr_delivery_roles.sql', 'utf8'));
     db.exec(readFileSync('drizzle/0035_subtask_reviewer.sql', 'utf8'));
     applyMigrationFile(db, '0040_agents.sql');
+    applyMigrationFile(db, '0041_project_autonomy.sql');
     expect((await getTask(projectId, id))?.submission).toMatchObject({
       id: 'old-snapshot',
       state: 'stale',
@@ -1706,6 +1707,7 @@ describe('agent submission and human acceptance', () => {
       '0038_stage_reviews.sql',
       '0039_finished_task_cleanup.sql',
       '0040_agents.sql',
+      '0041_project_autonomy.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

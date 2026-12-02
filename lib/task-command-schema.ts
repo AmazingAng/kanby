@@ -154,11 +154,17 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('submit'),
     ...task,
     acceptorId: identifier,
+    acceptorAgentId: identifier.nullable().optional(),
     note: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
     evidence: z.array(evidence).max(maxDeliveryEvidence),
     release: z.boolean(),
   }),
   z.object({ type: z.literal('evidence.add'), ...task, evidence }),
+  z.object({
+    type: z.literal('withdraw'),
+    ...task,
+    reason: z.string().max(MAX_TURN_NOTE_LENGTH).nullable(),
+  }),
   z.object({
     type: z.literal('comment'),
     ...task,

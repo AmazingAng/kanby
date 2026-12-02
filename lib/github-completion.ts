@@ -1,3 +1,4 @@
+import { autoAcceptIfEligible } from '@/lib/task-autonomy';
 import { agentActiveSql } from '@/lib/agent-availability';
 import { database } from '@/lib/db';
 import { submitGitHubTaskForAcceptance } from '@/lib/task-submissions';
@@ -115,5 +116,6 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
         dedupeKey: `github:submit:${task.id}:${event.kind}:${event.repositoryId}:${event.number}:${cycle}`,
       },
     });
+    await autoAcceptIfEligible(task.project_id, task.id);
   }
 }

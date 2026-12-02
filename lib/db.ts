@@ -1,3 +1,4 @@
+import { agentActiveSql } from '@/lib/agent-availability';
 import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import type { CollabActor } from '@/lib/turns';
 import { parseSplitPlan, type SplitChildInput } from '@/lib/task-split-schema';
@@ -48,7 +49,8 @@ export type TaskActivityActor = {
   actorName: string;
   actorLogin: string;
   actorAvatarUrl: string | null;
-  source?: 'user' | 'agent';
+  /** system: Kanby itself, e.g. accepting a verified delivery on its own. */
+  source?: 'user' | 'agent' | 'system';
 };
 
 export type TaskRecord = {
@@ -132,6 +134,7 @@ export type ProjectRecord = {
   taskCount: number;
   shippedCount: number;
   updatedAt: number;
+  autonomy: 'supervised' | 'peer' | 'autonomous';
 };
 
 export type ProjectMemberRecord = {
@@ -550,7 +553,7 @@ export async function listProjects(userId: string): Promise<ProjectRecord[]> {
   await ensureSchema();
   const result = await database()
     .prepare(
-      `SELECT p.id, p.name, p.slug, pm.role, p.updated_at,
+      `SELECT p.id, p.name, p.slug, pm.role, p.updated_at, p.autonomy,
        (SELECT COUNT(*) FROM project_members all_members WHERE all_members.project_id = p.id) AS member_count,
        (SELECT COUNT(*) FROM tasks project_tasks WHERE project_tasks.project_id = p.id AND project_tasks.archived_at IS NULL) AS task_count,
        (SELECT COUNT(*) FROM tasks shipped_tasks WHERE shipped_tasks.project_id = p.id AND shipped_tasks.archived_at IS NULL AND shipped_tasks.status = 'shipped') AS shipped_count
@@ -565,11 +568,13 @@ export async function listProjects(userId: string): Promise<ProjectRecord[]> {
       slug: string;
       role: ProjectRole;
       updated_at: number;
+      autonomy: ProjectRecord['autonomy'];
       member_count: number;
       task_count: number;
       shipped_count: number;
     }>();
   return result.results.map((project) => ({
+    autonomy: project.autonomy,
     id: project.id,
     name: project.name,
     slug: project.slug,
@@ -611,6 +616,8 @@ export async function createProject(
     taskCount: 0,
     shippedCount: 0,
     updatedAt: now,
+    // New projects let agents review each other (column default).
+    autonomy: 'peer',
   };
 }
 
@@ -2528,14 +2535,27 @@ export async function setTaskArchived(
   actor?: TaskActivityActor,
   requestedReason?: ArchiveReason,
 ): Promise<TaskRecord | null> {
-  if (actor?.source === 'agent')
-    throw new TaskArchiveError(
-      403,
-      'requires_human_archive',
-      '请由项目成员在网页确认归档',
-    );
   await ensureSchema();
   const db = database();
+  const byAgent = actor?.source === 'agent';
+  if (byAgent) {
+    // Agents may drop work they decide is not needed, where the project lets
+    // agents decide; restoring and archiving accepted work stay human.
+    const { agentsMayDecide, getProjectAutonomy } =
+      await import('@/lib/project-autonomy');
+    if (!archived || !agentsMayDecide(await getProjectAutonomy(projectId, db)))
+      throw new TaskArchiveError(
+        403,
+        'requires_human_archive',
+        '请由项目成员在网页确认归档',
+      );
+    if (requestedReason !== 'cancelled' && requestedReason !== 'duplicate')
+      throw new TaskArchiveError(
+        400,
+        'archive_reason_required',
+        'Agent 归档时请选择 cancelled 或 duplicate',
+      );
+  }
   const previous = await db
     .prepare(
       'SELECT status, updated_at, archived_at, archive_reason FROM tasks WHERE id = ? AND project_id = ?',
@@ -2570,6 +2590,12 @@ export async function setTaskArchived(
       'archive_requires_acceptance',
       '请先通过验收，或选择其他归档原因',
     );
+  if (byAgent && previous.status === 'shipped')
+    throw new TaskArchiveError(
+      403,
+      'requires_human_archive',
+      '已上线的卡片请由项目成员归档',
+    );
 
   const now = Math.max(Date.now(), expectedUpdatedAt + 1);
   const actorId = actor?.actorId ?? null;
@@ -2577,9 +2603,11 @@ export async function setTaskArchived(
     .prepare(
       `UPDATE tasks SET archived_at = ?, archive_reason = ?, updated_at = ?
      WHERE id = ? AND project_id = ? AND updated_at = ? AND status = ? AND archived_at IS ?
-       AND (? IS NULL OR EXISTS (
-         SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?
-       ))`,
+       AND (? IS NULL
+         OR (? = 1 AND ${agentActiveSql('?', 'tasks.project_id')} AND NOT ${pendingSubmissionSql})
+         OR (? = 0 AND EXISTS (
+           SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?
+         )))`,
     )
     .bind(
       archived ? now : null,
@@ -2591,6 +2619,10 @@ export async function setTaskArchived(
       previous.status,
       previous.archived_at,
       actorId,
+      byAgent ? 1 : 0,
+      actorId,
+      Date.now(),
+      byAgent ? 1 : 0,
       actorId,
     );
 
@@ -2605,7 +2637,7 @@ export async function setTaskArchived(
           ...actor,
           projectId,
           taskId,
-          source: 'user',
+          source: byAgent ? 'agent' : 'user',
           kind: archived ? 'task.archived' : 'task.restored',
           summary: `${actor.actorName}${archived ? '归档' : '恢复'}了任务`,
           metadata: { reason },
