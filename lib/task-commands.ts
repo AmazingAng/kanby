@@ -220,9 +220,15 @@ export async function runTaskCommand(
           'invalid_approval',
           '保存验收记录需要当前提交版本，请刷新卡片后重试',
         );
+      const miniLegacy = input.mode === 'mini_legacy';
+      if (miniLegacy && input.approval)
+        throw new TaskSubmissionError(
+          400,
+          'invalid_approval',
+          '旧版小程序验收不支持验收记录，请使用提交验收模式',
+        );
       const task = await getTaskById(projectId, input.taskId);
       if (!task) return null;
-      const miniLegacy = input.mode === 'mini_legacy';
       if (miniLegacy && task.status !== 'building')
         throw new TaskSubmissionError(
           409,
@@ -235,7 +241,7 @@ export async function runTaskCommand(
         ownerIds: task.owners.map((owner) => owner.id),
         status: 'shipped',
         expectedUpdatedAt: input.expectedUpdatedAt,
-        requireSubmission: !miniLegacy || Boolean(input.approval),
+        requireSubmission: !miniLegacy,
         expectedSubmissionId: input.expectedSubmissionId,
         approval: input.approval,
         requireCompleteChecklist: miniLegacy,

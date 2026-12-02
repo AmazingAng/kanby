@@ -1272,6 +1272,10 @@ export function KanbanApp({
   const [reviewText, setReviewText] = useState('');
   const [reviewEvidence, setReviewEvidence] = useState('');
   const [reviewError, setReviewError] = useState('');
+  const [stageReviewsIncomplete, setStageReviewsIncomplete] = useState<{
+    taskId: string;
+    count: number;
+  } | null>(null);
   const [reviewSaving, setReviewSaving] = useState(false);
   const [noteEditing, setNoteEditing] = useState(false);
   const [duePickerOpen, setDuePickerOpen] = useState(false);
@@ -1415,12 +1419,34 @@ export function KanbanApp({
       taskDraft ? tasks.filter((task) => task.parent?.id === taskDraft.id) : [],
     [taskDraft, tasks],
   );
-  const approvalBlocked =
-    unseenChanges.length > 0 ||
-    draftConflict !== null ||
-    editedTask?.submission?.state === 'stale' ||
-    editedSubtasks.some((child) => child.status !== 'shipped') ||
-    Boolean(editedTask?.acceptanceCriteria?.some((item) => !item.completed));
+  const editedStageReviewsIncomplete =
+    stageReviewsIncomplete && stageReviewsIncomplete.taskId === editedTask?.id
+      ? stageReviewsIncomplete.count
+      : 0;
+  const approvalBlockedReason = !editedTask
+    ? null
+    : unseenChanges.length > 0
+      ? '卡片有新的变更，请先查看后再验收。'
+      : draftConflict !== null
+        ? '卡片存在编辑冲突，请先处理冲突。'
+        : editedTask.submission?.state === 'stale'
+          ? '交付已变化，需要重新提交后再验收。'
+          : editedSubtasks.some((child) => child.status !== 'shipped')
+            ? '还有子卡未完成，请先分别验收子卡。'
+            : editedTask.acceptanceCriteria?.some((item) => !item.completed)
+              ? '还有验收项未完成。'
+              : editedStageReviewsIncomplete > 0
+                ? `还有 ${editedStageReviewsIncomplete} 个必需阶段验收未通过。`
+                : (editedTask.githubLinks ?? []).some(
+                      (link) =>
+                        link.kind === 'pull_request' &&
+                        link.deliveryRole === 'required' &&
+                        link.state !== 'open' &&
+                        link.state !== 'merged',
+                    )
+                  ? '必需 PR 必须为打开或已合并状态。'
+                  : null;
+  const approvalBlocked = approvalBlockedReason !== null;
   const reviewVersionChanged =
     reviewDecision !== null &&
     reviewDecision.submissionId !== editedTask?.submission?.id;
@@ -2723,10 +2749,10 @@ export function KanbanApp({
         ),
       );
     } catch (error) {
-      if (taskDraftRef.current?.id === taskDraft.id)
-        setReviewError(
-          error instanceof Error ? error.message : '验收操作失败，请重试。',
-        );
+      const message =
+        error instanceof Error ? error.message : '验收操作失败，请重试。';
+      if (taskDraftRef.current?.id === taskDraft.id) setReviewError(message);
+      else setSyncError(`「${taskDraft.title}」验收未完成：${message}`);
     } finally {
       setReviewSaving(false);
       reviewInFlight.current = false;
@@ -5241,6 +5267,14 @@ export function KanbanApp({
                       }
                       submission={editedTask.submission}
                       shipped={editedTask.status === 'shipped'}
+                      onRequiredIncompleteChange={(count) =>
+                        setStageReviewsIncomplete((current) =>
+                          current?.taskId === editedTask.id &&
+                          current.count === count
+                            ? current
+                            : { taskId: editedTask.id, count },
+                        )
+                      }
                     />
                   )}
                   {editedTask?.submission && (
@@ -5351,14 +5385,20 @@ export function KanbanApp({
                                 />
                               </>
                             )}
-                            {(reviewVersionChanged || reviewError) && (
+                            {(reviewVersionChanged ||
+                              reviewError ||
+                              (reviewDecision.action === 'approve' &&
+                                approvalBlockedReason)) && (
                               <p
                                 role="alert"
                                 className="text-xs text-destructive"
                               >
                                 {reviewVersionChanged
                                   ? '验收提交已变化，请取消并查看新版本。'
-                                  : reviewError}
+                                  : reviewError ||
+                                    (reviewDecision.action === 'approve'
+                                      ? approvalBlockedReason
+                                      : '')}
                               </p>
                             )}
                             <div className="flex gap-2">
@@ -5391,11 +5431,9 @@ export function KanbanApp({
                           </div>
                         ) : (
                           <>
-                            {editedSubtasks.some(
-                              (child) => child.status !== 'shipped',
-                            ) && (
+                            {approvalBlockedReason && (
                               <p className="text-xs text-ink-subtle">
-                                还有子卡未完成，请先分别验收子卡。
+                                {approvalBlockedReason}
                               </p>
                             )}
                             <div className="flex flex-wrap gap-2">

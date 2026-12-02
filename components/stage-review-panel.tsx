@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { StageReview } from '@/lib/stage-review-schema';
 
 type Props = {
@@ -12,6 +12,7 @@ type Props = {
   links: { url: string; kind: string; number: number }[];
   submission?: { id: string; acceptorId: string };
   shipped: boolean;
+  onRequiredIncompleteChange?: (count: number) => void;
 };
 const stateLabels = {
   pending: '待验收',
@@ -35,6 +36,16 @@ export function StageReviewPanel(props: Props) {
   const [convert, setConvert] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const requiredIncomplete = reviews.filter(
+    (review) => review.required && review.state !== 'accepted',
+  ).length;
+  const onRequiredIncompleteChange = useRef(props.onRequiredIncompleteChange);
+  useEffect(() => {
+    onRequiredIncompleteChange.current = props.onRequiredIncompleteChange;
+  });
+  useEffect(() => {
+    onRequiredIncompleteChange.current?.(requiredIncomplete);
+  }, [requiredIncomplete]);
   const url = `/api/task-reviews?${new URLSearchParams({ projectId: props.projectId, taskId: props.taskId })}`;
   useEffect(() => {
     let active = true;

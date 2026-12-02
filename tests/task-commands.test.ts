@@ -100,6 +100,19 @@ it('allows ordinary human delivery and denies Agent completion and archive', asy
   ).resolves.toMatchObject({ status: 'shipped' });
 });
 
+it('rejects approval details on the legacy mini-app approval path', async () => {
+  await expect(
+    runTaskCommand(projectId, human, {
+      type: 'approve',
+      taskId,
+      expectedUpdatedAt: 1,
+      expectedSubmissionId: 'submission-1',
+      mode: 'mini_legacy',
+      approval: { note: 'ok', evidence: [] },
+    }),
+  ).rejects.toMatchObject({ status: 400, code: 'invalid_approval' });
+});
+
 it('protects claimed code work and accepts a collaborating Agent comment', async () => {
   const first = await agent('a');
   const second = await agent('b');
