@@ -38,7 +38,7 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
   }
 
   const rows = await db
-    .prepare(`SELECT t.id, t.project_id, COALESCE(t.reviewer_id, t.owner_id) AS owner_id,
+    .prepare(`SELECT t.id, t.project_id, COALESCE(t.reviewer_id, t.owner_id) AS acceptor_id,
       a.id AS agent_id, COALESCE(a.user_id, author.user_id, t.owner_id) AS submitter_id,
       CASE WHEN EXISTS (SELECT 1 FROM github_task_links pl
         WHERE pl.task_id = t.id AND pl.repository_id = selected.repository_id AND pl.kind = 'pull_request' AND pl.delivery_role = 'required')
@@ -78,7 +78,7 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
     .all<{
       id: string;
       project_id: string;
-      owner_id: string;
+      acceptor_id: string;
       agent_id: string | null;
       submitter_id: string;
       pilot_id: string | null;
@@ -96,7 +96,7 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
     await submitGitHubTaskForAcceptance({
       projectId: task.project_id,
       taskId: task.id,
-      acceptorId: task.owner_id,
+      acceptorId: task.acceptor_id,
       submitter: { userId: task.submitter_id, tokenId: task.agent_id },
       actor: {
         actorId: event.actorLogin,

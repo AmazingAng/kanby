@@ -416,7 +416,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
   const submissionId = crypto.randomUUID();
   const now = Math.max(Date.now(), Number(task.updated_at) + 1);
   const githubGuard = github
-    ? `AND tasks.owner_id = ?
+    ? `AND COALESCE(tasks.reviewer_id, tasks.owner_id) = ?
     AND (turn_reason IS NULL OR turn_reason <> 'awaiting_acceptance')
     AND COALESCE(turn_since, 0) <= ?
     AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.project_id = tasks.project_id AND e.dedupe_key = ?)
