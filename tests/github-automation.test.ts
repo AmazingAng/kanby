@@ -2053,6 +2053,45 @@ describe('project GitHub automation', () => {
     ).toEqual({ status: 'ideas' });
   });
 
+  it('ignores a delayed older PR event after a newer close', async () => {
+    const task = seedTask(database, { id: '0123abcd-late-event' });
+    const opened = pullRequestPayload({
+      action: 'opened',
+      taskReference: '0123abcd',
+      at: '2026-10-01T10:00:00Z',
+    });
+    const closed = pullRequestPayload({
+      action: 'closed',
+      taskReference: '0123abcd',
+      at: '2026-10-01T11:00:00Z',
+    });
+    expect((await signedWebhook('pull_request', 'late-1', opened)).status).toBe(
+      200,
+    );
+    expect((await signedWebhook('pull_request', 'late-2', closed)).status).toBe(
+      200,
+    );
+    database.sqlite
+      .prepare("UPDATE tasks SET status = 'ideas' WHERE id = ?")
+      .run(task.id);
+    // A replay of the original "opened" delivery arrives after the close.
+    expect((await signedWebhook('pull_request', 'late-3', opened)).status).toBe(
+      200,
+    );
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT state FROM github_task_links WHERE task_id = ? AND kind = 'pull_request'",
+        )
+        .get(task.id),
+    ).toEqual({ state: 'closed' });
+    expect(
+      database.sqlite
+        .prepare('SELECT status FROM tasks WHERE id = ?')
+        .get(task.id),
+    ).toEqual({ status: 'ideas' });
+  });
+
   it('submits a merged PR to the card reviewer when it differs from the owner', async () => {
     const task = seedTask(database, { id: '0123abcd-reviewer-merge' });
     database.sqlite

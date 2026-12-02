@@ -11,6 +11,7 @@ import {
 } from '@/lib/github-db';
 import {
   autoLinkPullRequest,
+  extractKanbyTaskLink,
   extractKanbyTaskReference,
 } from '@/lib/github-automation';
 import { resolveAgentTask } from '@/lib/agent';
@@ -60,6 +61,31 @@ describe('GitHub automation reliability', () => {
     );
     expect(extractKanbyTaskReference({ body: 'NOTKANBY-12' })).toBeNull();
     expect(extractKanbyTaskReference({ body: 'KANBY-12x' })).toBeNull();
+  });
+
+  it('prefers explicit references and links bare mentions only as references', () => {
+    expect(
+      extractKanbyTaskLink({
+        title: 'Revert KANBY-12',
+        branch: 'kanby/12345678-fix',
+      }),
+    ).toEqual({ reference: '12345678', delivers: true });
+    expect(
+      extractKanbyTaskLink({
+        title: 'Revert KANBY-12',
+        body: 'Kanby-Task: KANBY-34',
+      }),
+    ).toEqual({ reference: 'kanby-34', delivers: true });
+    expect(
+      extractKanbyTaskLink({ title: 'Follow-up', body: 'Fixes KANBY-7' }),
+    ).toEqual({ reference: 'kanby-7', delivers: true });
+    expect(
+      extractKanbyTaskLink({ branch: 'feature/KANBY-5-login', title: 'x' }),
+    ).toEqual({ reference: 'kanby-5', delivers: true });
+    expect(extractKanbyTaskLink({ title: 'Revert KANBY-12' })).toEqual({
+      reference: 'kanby-12',
+      delivers: false,
+    });
   });
 
   it('persists failed deliveries and atomically leases due retries', async () => {

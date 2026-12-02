@@ -6,7 +6,7 @@ import {
 } from '@/lib/github-db';
 import {
   autoLinkPullRequest,
-  extractKanbyTaskReference,
+  extractKanbyTaskLink,
   recordReferencedPush,
 } from '@/lib/github-automation';
 import {
@@ -98,7 +98,7 @@ export async function processGitHubWebhook(
         const commits =
           config &&
           repoName !== 'repository' &&
-          !extractKanbyTaskReference({ body, branch, title })
+          !extractKanbyTaskLink({ body, branch, title })?.delivers
             ? await listPullRequestCommitMessages(
                 config,
                 installationId,
@@ -119,6 +119,7 @@ export async function processGitHubWebhook(
           deliveryId,
           actorLogin,
           actorAvatarUrl,
+          updatedAt: Date.parse(text(item.updated_at)) || undefined,
         });
       }
       const automationTrigger =
