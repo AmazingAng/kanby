@@ -4,6 +4,15 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'session signing uses one clock instant',
+    file: 'lib/auth.ts',
+    from: 'iat: issuedAtSeconds,\n        exp: issuedAtSeconds + SESSION_LIFETIME_SECONDS,',
+    to: 'iat: Math.floor(Date.now() / 1000),\n        exp: Math.floor(Date.now() / 1000) + SESSION_LIFETIME_SECONDS,',
+    test: 'tests/auth-security.test.ts',
+    testName: 'authenticates a session signed across a clock-second boundary',
+  },
+
+  {
     name: 'initial assignment preserves cleared turns',
     file: 'lib/task-initial-turn.ts',
     from: "e.kind IN ('turn.changed', 'turn.rejected')",
