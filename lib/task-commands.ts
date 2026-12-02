@@ -214,6 +214,12 @@ export async function runTaskCommand(
         requireClientRevision: true,
       });
     case 'approve': {
+      if (input.approval && !input.expectedSubmissionId)
+        throw new TaskSubmissionError(
+          400,
+          'invalid_approval',
+          '保存验收记录需要当前提交版本，请刷新卡片后重试',
+        );
       const task = await getTaskById(projectId, input.taskId);
       if (!task) return null;
       const miniLegacy = input.mode === 'mini_legacy';
@@ -229,8 +235,9 @@ export async function runTaskCommand(
         ownerIds: task.owners.map((owner) => owner.id),
         status: 'shipped',
         expectedUpdatedAt: input.expectedUpdatedAt,
-        requireSubmission: !miniLegacy,
+        requireSubmission: !miniLegacy || Boolean(input.approval),
         expectedSubmissionId: input.expectedSubmissionId,
+        approval: input.approval,
         requireCompleteChecklist: miniLegacy,
         activity: { actor: activityActor },
       });

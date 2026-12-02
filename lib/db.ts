@@ -1,3 +1,4 @@
+import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import type { CollabActor } from '@/lib/turns';
 import { parseSplitPlan, type SplitChildInput } from '@/lib/task-split-schema';
 import { prepareSplitAllocation } from '@/lib/task-split-allocation';
@@ -2001,6 +2002,7 @@ export async function updateTask(
     agentTokenId?: string;
     requireSubmission?: boolean;
     expectedSubmissionId?: string;
+    approval?: TaskApprovalDetails;
     requireCompleteChecklist?: boolean;
     assignmentActor?: CollabActor;
     activity?: {
@@ -2169,7 +2171,9 @@ export async function updateTask(
     );
   const statements: D1PreparedStatement[] = [
     updateStatement,
-    ...(review ? finalizeTaskReview(db, review, now) : []),
+    ...(review
+      ? finalizeTaskReview(db, review, now, { approval: input.approval })
+      : []),
     db
       .prepare(
         `DELETE FROM task_assignees WHERE task_id = ? AND project_id = ?

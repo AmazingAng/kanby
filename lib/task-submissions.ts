@@ -1,3 +1,4 @@
+import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import { database } from '@/lib/db';
 import type { ColumnId, TaskActivityActor } from '@/lib/db';
 import { recoverySnapshot } from '@/lib/recovery';
@@ -824,11 +825,15 @@ export function finalizeTaskReview(
   db: D1Database,
   review: Review,
   now: number,
-  returned?: { reason: string; recipient: ReturnRecipient },
+  options?: {
+    returned?: { reason: string; recipient: ReturnRecipient };
+    approval?: TaskApprovalDetails;
+  },
 ) {
   const { task, submission, actor, takeover } = review;
   const projectId = submission.project_id;
   const eventId = crypto.randomUUID();
+  const { returned, approval } = options ?? {};
   const reason = returned?.reason;
   return [
     prepareTaskActivityStatement(
@@ -841,11 +846,14 @@ export function finalizeTaskReview(
         ...actor,
         kind: returned ? 'submission.changes_requested' : 'submission.accepted',
         summary: `${actor.actorName} ${takeover ? '接管验收并' : ''}${returned ? '退回了交付' : '通过了验收'}`,
-        body: reason ?? null,
+        body: returned ? reason : approval?.note || null,
         metadata: {
           submissionId: submission.id,
           takeover,
           ...(returned ? { returnedToUserId: returned.recipient.userId } : {}),
+          ...(!returned && approval?.evidence?.length
+            ? { approvalEvidence: approval.evidence }
+            : {}),
         },
         createdAt: now,
       },
@@ -943,7 +951,7 @@ export async function requestTaskChanges(
         review.submission.id,
         recipient.userId,
       ),
-    ...finalizeTaskReview(db, review, now, { reason, recipient }),
+    ...finalizeTaskReview(db, review, now, { returned: { reason, recipient } }),
   ]);
   if (!result?.meta.changes) throw conflict();
   await dispatchTaskEventNotifications();

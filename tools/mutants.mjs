@@ -4,6 +4,24 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'whole-task approval stores the reviewer evidence',
+    file: 'lib/task-submissions.ts',
+    from: '{ approvalEvidence: approval.evidence }',
+    to: '{ approvalEvidence: [] }',
+    test: 'tests/task-submissions.test.ts',
+    testName:
+      'records reviewer notes and evidence on the exact approved submission',
+  },
+  {
+    name: 'approval details require an identified submission',
+    file: 'lib/task-commands.ts',
+    from: 'if (input.approval && !input.expectedSubmissionId)',
+    to: 'if (false)',
+    test: 'tests/task-submissions.test.ts',
+    testName: 'rejects invalid approval evidence and requires a submission ID',
+  },
+
+  {
     name: 'session signing uses one clock instant',
     file: 'lib/auth.ts',
     from: 'iat: issuedAtSeconds,\n        exp: issuedAtSeconds + SESSION_LIFETIME_SECONDS,',

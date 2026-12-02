@@ -15,7 +15,10 @@ import {
 import { attachmentStorage } from '@/lib/storage';
 import { TaskSubmissionError } from '@/lib/task-submissions';
 import { taskStatuses, taskTags } from '@/packages/cli/bin/task-protocol.js';
-import { parseCreateAssignment } from '@/lib/task-command-schema';
+import {
+  approvalDetailsSchema,
+  parseCreateAssignment,
+} from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
 import {
   isJsonContentType,
@@ -228,9 +231,13 @@ export async function PATCH(request: Request) {
     const submissionId =
       typeof body.submissionId === 'string' ? body.submissionId : undefined;
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    const approval = approvalDetailsSchema
+      .optional()
+      .safeParse(body.action === 'approve' ? body.approval : undefined);
     if (
       !id ||
       id.length > 80 ||
+      !approval.success ||
       typeof updatedAt !== 'number' ||
       !Number.isSafeInteger(updatedAt) ||
       updatedAt < 1 ||
@@ -257,6 +264,7 @@ export async function PATCH(request: Request) {
               expectedUpdatedAt: updatedAt,
               expectedSubmissionId: submissionId,
               mode: 'submission',
+              approval: approval.data,
             },
       );
       if (!task) return Response.json({ error: '卡片不存在' }, { status: 404 });
