@@ -24,6 +24,10 @@ import {
   criterionVerifierLabels,
   type CriterionVerifier,
 } from '@/lib/acceptance-verification';
+import {
+  maxDeliveryEvidence,
+  maxDeliveryEvidenceLength,
+} from '@/packages/cli/bin/task-protocol.js';
 import type { TaskSubmission } from '@/lib/task-submissions';
 import { GitHubIssueApproval } from '@/components/github-issue-approval';
 import {
@@ -264,6 +268,8 @@ type TaskAttachment = {
   createdAt: number;
   url: string;
 };
+
+type TaskReviewAction = 'approve' | 'request_changes';
 
 type TaskActivityEvent = {
   id: string;
@@ -1259,8 +1265,17 @@ export function KanbanApp({
   const [newOwnerId, setNewOwnerId] = useState('');
   const [newTurnUserId, setNewTurnUserId] = useState('');
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null);
-  const [reviewReason, setReviewReason] = useState('');
-  const [reviewReturning, setReviewReturning] = useState(false);
+  const [reviewDecision, setReviewDecision] = useState<{
+    action: TaskReviewAction;
+    submissionId: string;
+  } | null>(null);
+  const [reviewText, setReviewText] = useState('');
+  const [reviewEvidence, setReviewEvidence] = useState('');
+  const [reviewError, setReviewError] = useState('');
+  const [stageReviewsIncomplete, setStageReviewsIncomplete] = useState<{
+    taskId: string;
+    count: number;
+  } | null>(null);
   const [reviewSaving, setReviewSaving] = useState(false);
   const [noteEditing, setNoteEditing] = useState(false);
   const [duePickerOpen, setDuePickerOpen] = useState(false);
@@ -1404,6 +1419,37 @@ export function KanbanApp({
       taskDraft ? tasks.filter((task) => task.parent?.id === taskDraft.id) : [],
     [taskDraft, tasks],
   );
+  const editedStageReviewsIncomplete =
+    stageReviewsIncomplete && stageReviewsIncomplete.taskId === editedTask?.id
+      ? stageReviewsIncomplete.count
+      : 0;
+  const approvalBlockedReason = !editedTask
+    ? null
+    : unseenChanges.length > 0
+      ? '卡片有新的变更，请先查看后再验收。'
+      : draftConflict !== null
+        ? '卡片存在编辑冲突，请先处理冲突。'
+        : editedTask.submission?.state === 'stale'
+          ? '交付已变化，需要重新提交后再验收。'
+          : editedSubtasks.some((child) => child.status !== 'shipped')
+            ? '还有子卡未完成，请先分别验收子卡。'
+            : editedTask.acceptanceCriteria?.some((item) => !item.completed)
+              ? '还有验收项未完成。'
+              : editedStageReviewsIncomplete > 0
+                ? `还有 ${editedStageReviewsIncomplete} 个必需阶段验收未通过。`
+                : (editedTask.githubLinks ?? []).some(
+                      (link) =>
+                        link.kind === 'pull_request' &&
+                        link.deliveryRole === 'required' &&
+                        link.state !== 'open' &&
+                        link.state !== 'merged',
+                    )
+                  ? '必需 PR 必须为打开或已合并状态。'
+                  : null;
+  const approvalBlocked = approvalBlockedReason !== null;
+  const reviewVersionChanged =
+    reviewDecision !== null &&
+    reviewDecision.submissionId !== editedTask?.submission?.id;
   const editedParent = useMemo(
     () =>
       editedTask?.parent
@@ -2075,11 +2121,22 @@ export function KanbanApp({
     }
   }
 
+  function resetTaskReview() {
+    setReviewDecision(null);
+    setReviewText('');
+    setReviewEvidence('');
+    setReviewError('');
+  }
+
+  function openTaskReview(action: TaskReviewAction, submissionId: string) {
+    resetTaskReview();
+    setReviewDecision({ action, submissionId });
+  }
+
   function openTask(task: Task) {
     if (taskOpenIsSuppressed(suppressTaskOpenUntil.current)) return;
     const draft = taskDraftFromTask(task);
-    setReviewReason('');
-    setReviewReturning(false);
+    resetTaskReview();
     draftBase.current = draft;
     setDraftConflict(null);
     setUnseenChanges([]);
@@ -2610,18 +2667,43 @@ export function KanbanApp({
     }
   }
 
-  async function decideTaskSubmission(action: 'approve' | 'request_changes') {
+  async function decideTaskSubmission() {
     if (
       !taskDraft ||
       !editedTask?.submission ||
       !activeProjectId ||
-      reviewSaving
+      !reviewDecision ||
+      reviewInFlight.current ||
+      reviewVersionChanged
     )
       return;
+    const { action, submissionId } = reviewDecision;
+    const text = reviewText.trim();
+    const evidence = reviewEvidence
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (action === 'request_changes' && !text) return;
+    if (action === 'approve') {
+      if (approvalBlocked) return;
+      if (
+        evidence.length > maxDeliveryEvidence ||
+        evidence.some((line) => line.length > maxDeliveryEvidenceLength)
+      ) {
+        setReviewError(
+          `最多可填 ${maxDeliveryEvidence} 条证据，每条不超过 ${maxDeliveryEvidenceLength} 字。`,
+        );
+        return;
+      }
+    }
+    setReviewError('');
     setReviewSaving(true);
     reviewInFlight.current = true;
     try {
-      if (!(await queueTaskSave(taskDraft, true))) return;
+      if (!(await queueTaskSave(taskDraft, true))) {
+        setReviewError('卡片内容未能保存，请处理编辑冲突或重试。');
+        return;
+      }
       await taskSaveQueue.current;
       mutationInFlight.current = true;
       const response = await fetch('/api/tasks', {
@@ -2631,10 +2713,12 @@ export function KanbanApp({
           action,
           projectId: activeProjectId,
           id: taskDraft.id,
-          submissionId: editedTask.submission.id,
+          submissionId,
           updatedAt:
             latestTaskRevision.current.get(taskDraft.id) ?? taskDraft.updatedAt,
-          reason: reviewReason.trim(),
+          ...(action === 'approve'
+            ? { approval: { note: text, evidence } }
+            : { reason: text }),
         }),
       });
       const payload = (await response.json()) as {
@@ -2650,6 +2734,7 @@ export function KanbanApp({
       );
       const savedDraft = taskDraftFromTask(reviewed);
       if (taskDraftRef.current?.id === reviewed.id) {
+        resetTaskReview();
         const fingerprint = taskDraftFingerprint(savedDraft);
         draftBase.current = savedDraft;
         lastSavedTask.current = fingerprint;
@@ -2663,12 +2748,11 @@ export function KanbanApp({
           (item) => item.taskId !== reviewed.id || item.type === 'mention',
         ),
       );
-      setReviewReturning(false);
-      setReviewReason('');
     } catch (error) {
-      setSyncError(
-        error instanceof Error ? error.message : '验收操作失败，请重试。',
-      );
+      const message =
+        error instanceof Error ? error.message : '验收操作失败，请重试。';
+      if (taskDraftRef.current?.id === taskDraft.id) setReviewError(message);
+      else setSyncError(`「${taskDraft.title}」验收未完成：${message}`);
     } finally {
       setReviewSaving(false);
       reviewInFlight.current = false;
@@ -3377,6 +3461,22 @@ export function KanbanApp({
     }
   }
 
+  const syncErrorBanner = syncError && (
+    <div
+      role="alert"
+      className="mb-4 flex w-full shrink-0 items-center justify-between gap-3 rounded-2xl border border-[#c94032]/20 bg-[#c94032]/5 px-4 py-3 text-left text-xs text-[#9d3026]"
+    >
+      <p>{syncError}</p>
+      <button
+        type="button"
+        aria-label="关闭错误提示"
+        onClick={() => setSyncError('')}
+      >
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
+
   if (!auth) {
     return (
       <main className="grid min-h-screen place-items-center bg-background">
@@ -3722,15 +3822,7 @@ export function KanbanApp({
                 </div>
               )}
             </div>
-            {syncError && (
-              <button
-                onClick={() => setSyncError('')}
-                className="mb-4 flex w-full items-center justify-between rounded-2xl border border-[#c94032]/20 bg-[#c94032]/5 px-4 py-3 text-left text-xs text-[#9d3026]"
-              >
-                <span>{syncError}</span>
-                <X className="size-3.5" />
-              </button>
-            )}
+            {!taskDraft && syncErrorBanner}
             {!isDemo && boardView === 'turns' ? (
               <TurnQueue
                 items={turnQueue}
@@ -4209,6 +4301,7 @@ export function KanbanApp({
                 <X />
               </Button>
             </div>
+            {syncErrorBanner}
             {draftConflict?.remote.id === taskDraft.id && (
               <div
                 role="alert"
@@ -5183,6 +5276,14 @@ export function KanbanApp({
                       }
                       submission={editedTask.submission}
                       shipped={editedTask.status === 'shipped'}
+                      onRequiredIncompleteChange={(count) =>
+                        setStageReviewsIncomplete((current) =>
+                          current?.taskId === editedTask.id &&
+                          current.count === count
+                            ? current
+                            : { taskId: editedTask.id, count },
+                        )
+                      }
                     />
                   )}
                   {editedTask?.submission && (
@@ -5246,38 +5347,92 @@ export function KanbanApp({
                       )}
                       {(auth?.user?.id === editedTask.submission.acceptorId ||
                         activeProject?.role === 'owner') &&
-                        (reviewReturning ? (
-                          <div className="space-y-2">
-                            <Label htmlFor="task-review-return-reason">
-                              退回原因
+                        (reviewDecision ? (
+                          <div className="space-y-2.5">
+                            <Label htmlFor="task-review-text">
+                              {reviewDecision.action === 'approve'
+                                ? '验收说明（选填）'
+                                : '退回原因'}
                             </Label>
-                            <textarea
-                              id="task-review-return-reason"
+                            <Textarea
+                              id="task-review-text"
                               rows={3}
-                              maxLength={1000}
-                              value={reviewReason}
-                              onChange={(event) =>
-                                setReviewReason(event.target.value)
+                              maxLength={
+                                reviewDecision.action === 'approve'
+                                  ? 2000
+                                  : 1000
                               }
-                              className="w-full rounded-md border border-ink/15 bg-background p-2 text-sm"
+                              value={reviewText}
+                              disabled={reviewSaving}
+                              onChange={(event) =>
+                                setReviewText(event.target.value)
+                              }
+                              placeholder={
+                                reviewDecision.action === 'approve'
+                                  ? '记录验证范围、结果或备注'
+                                  : undefined
+                              }
                             />
+                            {reviewDecision.action === 'approve' && (
+                              <>
+                                <Label htmlFor="task-review-evidence">
+                                  验收证据（选填）
+                                </Label>
+                                <Textarea
+                                  id="task-review-evidence"
+                                  rows={2}
+                                  maxLength={
+                                    maxDeliveryEvidence *
+                                    (maxDeliveryEvidenceLength + 1)
+                                  }
+                                  value={reviewEvidence}
+                                  disabled={reviewSaving}
+                                  onChange={(event) =>
+                                    setReviewEvidence(event.target.value)
+                                  }
+                                  placeholder="每行一条，填写链接或验证结果"
+                                />
+                              </>
+                            )}
+                            {(reviewVersionChanged ||
+                              reviewError ||
+                              (reviewDecision.action === 'approve' &&
+                                approvalBlockedReason)) && (
+                              <p
+                                role="alert"
+                                className="text-xs text-destructive"
+                              >
+                                {reviewVersionChanged
+                                  ? '验收提交已变化，请取消并查看新版本。'
+                                  : reviewError ||
+                                    (reviewDecision.action === 'approve'
+                                      ? approvalBlockedReason
+                                      : '')}
+                              </p>
+                            )}
                             <div className="flex gap-2">
                               <Button
                                 type="button"
                                 size="sm"
-                                disabled={reviewSaving || !reviewReason.trim()}
-                                onClick={() =>
-                                  void decideTaskSubmission('request_changes')
+                                disabled={
+                                  reviewSaving ||
+                                  reviewVersionChanged ||
+                                  (reviewDecision.action === 'approve'
+                                    ? approvalBlocked
+                                    : !reviewText.trim())
                                 }
+                                onClick={() => void decideTaskSubmission()}
                               >
-                                确认退回
+                                {reviewDecision.action === 'approve'
+                                  ? '确认通过'
+                                  : '确认退回'}
                               </Button>
                               <Button
                                 type="button"
                                 size="sm"
                                 variant="ghost"
                                 disabled={reviewSaving}
-                                onClick={() => setReviewReturning(false)}
+                                onClick={resetTaskReview}
                               >
                                 取消
                               </Button>
@@ -5285,31 +5440,21 @@ export function KanbanApp({
                           </div>
                         ) : (
                           <>
-                            {editedSubtasks.some(
-                              (child) => child.status !== 'shipped',
-                            ) && (
+                            {approvalBlockedReason && (
                               <p className="text-xs text-ink-subtle">
-                                还有子卡未完成，请先分别验收子卡。
+                                {approvalBlockedReason}
                               </p>
                             )}
                             <div className="flex flex-wrap gap-2">
                               <Button
                                 type="button"
                                 size="sm"
-                                disabled={
-                                  reviewSaving ||
-                                  unseenChanges.length > 0 ||
-                                  draftConflict !== null ||
-                                  editedTask.submission.state === 'stale' ||
-                                  editedSubtasks.some(
-                                    (child) => child.status !== 'shipped',
-                                  ) ||
-                                  editedTask.acceptanceCriteria?.some(
-                                    (item) => !item.completed,
-                                  )
-                                }
+                                disabled={reviewSaving || approvalBlocked}
                                 onClick={() =>
-                                  void decideTaskSubmission('approve')
+                                  openTaskReview(
+                                    'approve',
+                                    editedTask.submission!.id,
+                                  )
                                 }
                               >
                                 {auth?.user?.id ===
@@ -5322,10 +5467,12 @@ export function KanbanApp({
                                 size="sm"
                                 variant="outline"
                                 disabled={reviewSaving}
-                                onClick={() => {
-                                  setReviewReason('');
-                                  setReviewReturning(true);
-                                }}
+                                onClick={() =>
+                                  openTaskReview(
+                                    'request_changes',
+                                    editedTask.submission!.id,
+                                  )
+                                }
                               >
                                 退回修改
                               </Button>
@@ -5435,6 +5582,45 @@ export function KanbanApp({
                                   {activity.body}
                                 </p>
                               )}
+                              {activity.kind === 'submission.accepted' &&
+                                Array.isArray(
+                                  activity.metadata?.approvalEvidence,
+                                ) &&
+                                activity.metadata.approvalEvidence.length >
+                                  0 && (
+                                  <div className="mt-2 text-[11px] leading-5 text-ink-subtle">
+                                    <p className="font-medium">验收人证据</p>
+                                    <ul className="list-disc pl-4">
+                                      {(
+                                        activity.metadata
+                                          .approvalEvidence as unknown[]
+                                      )
+                                        .filter(
+                                          (item): item is string =>
+                                            typeof item === 'string',
+                                        )
+                                        .map((item) => (
+                                          <li
+                                            key={item}
+                                            className="[overflow-wrap:anywhere]"
+                                          >
+                                            {/^https?:\/\/\S+$/i.test(item) ? (
+                                              <a
+                                                href={item}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                className="underline"
+                                              >
+                                                {item}
+                                              </a>
+                                            ) : (
+                                              item
+                                            )}
+                                          </li>
+                                        ))}
+                                    </ul>
+                                  </div>
+                                )}
                               {typeof activity.metadata?.url === 'string' && (
                                 <a
                                   href={activity.metadata.url}

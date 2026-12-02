@@ -65,6 +65,16 @@ export function parseCreateAssignment(body: Record<string, unknown>) {
     .safeParse(body);
 }
 
+export const approvalDetailsSchema = z.object({
+  note: z.string().trim().max(2000).optional(),
+  evidence: z
+    .array(z.string().trim().min(1).max(maxDeliveryEvidenceLength))
+    .max(maxDeliveryEvidence)
+    .transform((items) => [...new Set(items)])
+    .optional(),
+});
+export type TaskApprovalDetails = z.infer<typeof approvalDetailsSchema>;
+
 export const taskCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('split'),
@@ -130,6 +140,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     ...task,
     expectedUpdatedAt: revision,
     expectedSubmissionId: identifier.max(120).optional(),
+    approval: approvalDetailsSchema.optional(),
     mode: z.enum(['submission', 'mini_legacy']),
   }),
   z.object({

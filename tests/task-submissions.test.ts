@@ -123,6 +123,119 @@ describe('agent submission and human acceptance', () => {
     });
   }
 
+  it('records reviewer notes and evidence on the exact approved submission', async () => {
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    const submit = db.sqlite
+      .prepare(
+        'SELECT id, snapshot, evidence FROM task_submissions WHERE task_id = ?',
+      )
+      .get(id) as { id: string; snapshot: string; evidence: string };
+    const approvalEvidence = [
+      'https://example.test/review/run-42',
+      'Production health checks passed',
+    ];
+    const request = {
+      action: 'approve',
+      updatedAt: task().updated_at,
+      submissionId: submit.id,
+      approval: {
+        note: ' Reviewed the production rollout. ',
+        evidence: approvalEvidence,
+      },
+    };
+    expect((await human('peer', request)).status).toBe(403);
+    expect(
+      (
+        await human('reviewer', {
+          ...request,
+          submissionId: 'other-submission',
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'submission.accepted'",
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+
+    const response = await human('reviewer', request);
+    expect(response.status).toBe(200);
+    expect(task().status).toBe('shipped');
+    const activity = db.sqlite
+      .prepare(`SELECT actor_id, body, metadata
+      FROM task_events WHERE kind = 'submission.accepted'`)
+      .get() as {
+      actor_id: string;
+      body: string;
+      metadata: string;
+    };
+    expect(activity).toMatchObject({
+      actor_id: 'reviewer',
+      body: 'Reviewed the production rollout.',
+    });
+    expect(JSON.parse(activity.metadata)).toMatchObject({
+      submissionId: submit.id,
+      approvalEvidence,
+    });
+    expect(
+      db.sqlite
+        .prepare(
+          'SELECT id, snapshot, evidence FROM task_submissions WHERE task_id = ?',
+        )
+        .get(id),
+    ).toEqual(submit);
+    expect((await human('reviewer', request)).status).toBe(409);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'submission.accepted'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+  });
+
+  it('rejects invalid approval evidence and requires a submission ID when recording details', async () => {
+    expect(
+      (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
+    ).toBe(200);
+    const submit = db.sqlite
+      .prepare('SELECT id FROM task_submissions WHERE task_id = ?')
+      .get(id) as { id: string };
+    const request = { action: 'approve', updatedAt: task().updated_at };
+    for (const approval of [
+      { evidence: ['x'.repeat(501)] },
+      { evidence: ['   '] },
+      { note: 'x'.repeat(2001) },
+    ]) {
+      expect(
+        (
+          await human('reviewer', {
+            ...request,
+            submissionId: submit.id,
+            approval,
+          })
+        ).status,
+      ).toBe(400);
+    }
+    expect(
+      (await human('reviewer', { ...request, approval: { note: 'Reviewed' } }))
+        .status,
+    ).toBe(400);
+    expect(task().status).toBe('building');
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE kind = 'submission.accepted'",
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+    expect((await approve()).status).toBe(200);
+  });
+
   it('does not apply a stale neighboring status while moving a different card', async () => {
     expect(
       (await agent('submit', { to: '@bob', evidence: [evidence] })).status,
