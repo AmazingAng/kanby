@@ -880,6 +880,60 @@ describe('comments, mentions and unread content', () => {
     expect(data.mentions).toHaveLength(1);
   });
 
+  it('clears claims, open mentions and the turn once a card ships or is archived', async () => {
+    seedTask(database, { id: 'task-00000002', title: 'Archive me' });
+    for (const taskId of ['task-00000001', 'task-00000002']) {
+      await patch(aliceToken, { id: taskId, action: 'claim' });
+      await patch(bobToken, {
+        id: taskId,
+        action: 'handoff',
+        to: '@alice',
+        reason: 'awaiting_decision',
+      });
+      await patch(bobToken, {
+        id: taskId,
+        action: 'comment',
+        body: '@alice 需要你确认',
+      });
+    }
+    expect(
+      database.sqlite
+        .prepare(
+          `SELECT (SELECT COUNT(*) FROM task_agent_claims) AS claims,
+            (SELECT COUNT(*) FROM task_mentions WHERE resolved_at IS NULL) AS mentions,
+            (SELECT COUNT(*) FROM tasks WHERE turn_kind IS NOT NULL) AS turns`,
+        )
+        .get(),
+    ).toEqual({ claims: 2, mentions: 2, turns: 2 });
+    database.sqlite
+      .prepare(
+        "UPDATE tasks SET status = 'shipped', updated_at = updated_at + 1 WHERE id = 'task-00000001'",
+      )
+      .run();
+    database.sqlite
+      .prepare(
+        "UPDATE tasks SET archived_at = 5, updated_at = updated_at + 1 WHERE id = 'task-00000002'",
+      )
+      .run();
+    expect(
+      database.sqlite
+        .prepare('SELECT COUNT(*) AS n FROM task_agent_claims')
+        .get(),
+    ).toEqual({ n: 0 });
+    expect(
+      database.sqlite
+        .prepare(
+          'SELECT COUNT(*) AS n FROM task_mentions WHERE resolved_at IS NULL',
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+    expect(
+      database.sqlite
+        .prepare('SELECT COUNT(*) AS n FROM tasks WHERE turn_kind IS NOT NULL')
+        .get(),
+    ).toEqual({ n: 0 });
+  });
+
   it('rejects a misspelled agent name instead of widening to every agent', async () => {
     const handoff = await patch(bobToken, {
       id: 'task-00000001',

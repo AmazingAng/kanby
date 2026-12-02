@@ -384,6 +384,13 @@ export async function runStageReview(
         .bind(input.taskId, conversion.id, eventId),
     );
   }
+  const labels = await db
+    .prepare(
+      `SELECT t.task_number, (SELECT name FROM users WHERE id = ?) AS recipient_name
+       FROM tasks t WHERE t.id = ? AND t.project_id = ?`,
+    )
+    .bind(recipient, input.taskId, projectId)
+    .first<{ task_number: number | null; recipient_name: string | null }>();
   writes.push(
     prepareTaskEventNotification(
       db,
@@ -392,12 +399,16 @@ export async function runStageReview(
         projectId,
         projectSlug: null,
         taskId: input.taskId,
-        taskRef: input.taskId,
+        taskRef: labels?.task_number
+          ? `KANBY-${labels.task_number}`
+          : input.taskId.slice(0, 8),
         taskTitle: plan.title,
         kind: 'stage.review',
         actorName: actor.name,
         actorId: actor.actorId,
-        recipients: [{ userId: recipient, name: recipient }],
+        recipients: [
+          { userId: recipient, name: labels?.recipient_name ?? recipient },
+        ],
         reasonLabel: actionLabel,
         note: plan.scope,
       },

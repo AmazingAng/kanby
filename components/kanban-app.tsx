@@ -416,19 +416,33 @@ function remoteFieldText(task: Task, field: DraftField) {
   return task[field];
 }
 
-// Every Web control that reopens a delivered card asks first, since only a new
-// submission can complete it again. A card just approved by a drag still
-// carries its submission until the next poll.
-function confirmReopen(task: Task | null | undefined, status: ColumnId) {
-  return (
-    task?.status !== 'shipped' ||
-    status === 'shipped' ||
-    !(task.reopenRequiresSubmission || task.submission) ||
-    window.confirm(
-      `重新打开“${task.title}”？之后需要重新提交交付并验收，才能再次完成。`,
-    )
-  );
+// Every Web control that moves a card into or out of Shipped asks first when
+// that has consequences beyond the column: reopening needs a new submission,
+// completing a pending delivery approves it without a review note, and
+// completing an agent's claimed card skips acceptance and ends its claim. A
+// card just approved by a drag still carries its submission until the next poll.
+function confirmStatusChange(task: Task | null | undefined, status: ColumnId) {
+  if (!task || task.status === status) return true;
+  if (task.status === 'shipped')
+    return (
+      !(task.reopenRequiresSubmission || task.submission) ||
+      window.confirm(
+        `重新打开“${task.title}”？之后需要重新提交交付并验收，才能再次完成。`,
+      )
+    );
+  if (status !== 'shipped') return true;
+  if (task.submission)
+    return window.confirm(
+      `直接完成“${task.title}”会通过当前交付的验收，且不记录验收备注。确认通过？`,
+    );
+  if (task.agentState)
+    return window.confirm(
+      `${task.agentState.agentLabel ?? task.agentState.agentName} 正在处理“${task.title}”。直接完成会跳过验收并结束它的认领，确认完成？`,
+    );
+  return true;
 }
+
+class TaskSaveRuleError extends Error {}
 
 type DropIndicator = {
   status: ColumnId;
@@ -1590,12 +1604,31 @@ export function KanbanApp({
   const applyPolledTasks = useEffectEvent((incoming: Task[]) => {
     const editing = taskDraftRef.current;
     const base = draftBase.current;
-    setTasks((current) =>
-      mergePolledTasks(current, incoming, editing?.id ?? null, mergeLiveFields),
-    );
+    const known = latestTaskRevision.current;
+    // A poll sent before a local mutation can arrive after it: never let an
+    // older server row roll back a card (or revive one archived here) or
+    // rewind its revision, which would turn the next save into a 409.
+    const stale = (task: Task) => {
+      const revision = known.get(task.id);
+      return revision !== undefined && task.updatedAt < revision;
+    };
+    setTasks((current) => {
+      const local = new Map(current.map((task) => [task.id, task]));
+      const fresh = incoming.flatMap((task) => {
+        if (!stale(task)) return [task];
+        const mine = local.get(task.id);
+        return mine ? [mine] : [];
+      });
+      return mergePolledTasks(
+        current,
+        fresh,
+        editing?.id ?? null,
+        mergeLiveFields,
+      );
+    });
     for (const task of incoming) {
-      if (task.id !== editing?.id)
-        latestTaskRevision.current.set(task.id, task.updatedAt);
+      if (task.id !== editing?.id && !stale(task))
+        known.set(task.id, task.updatedAt);
     }
     const remote = incoming.find((task) => task.id === editing?.id);
     if (!editing || !remote || base?.id !== editing.id) return;
@@ -1883,7 +1916,7 @@ export function KanbanApp({
     );
     const before = snapshot.find((task) => task.id === active.id);
     const after = nextTasks.find((task) => task.id === active.id);
-    const confirmed = !after || confirmReopen(before, after.status);
+    const confirmed = !after || confirmStatusChange(before, after.status);
     // The dialog can outlast the suppression, and the drag's click comes after it.
     suppressTaskOpenUntil.current = taskOpenSuppressionEnd();
     if (!confirmed) {
@@ -2603,7 +2636,7 @@ export function KanbanApp({
   async function toggleSubtaskStatus(task: Task) {
     if (subtaskStatusSaving) return;
     const status: ColumnId = task.status === 'shipped' ? 'ideas' : 'shipped';
-    if (!confirmReopen(task, status)) return;
+    if (!confirmStatusChange(task, status)) return;
     setSubtaskStatusSaving(task.id);
     mutationInFlight.current = true;
     try {
@@ -3253,8 +3286,17 @@ export function KanbanApp({
               latestTaskRevision.current.get(draft.id) ?? draft.updatedAt,
           }),
         });
-        if (!response.ok)
+        if (!response.ok) {
+          // A rule violation (pending acceptance, open subtasks, …) carries
+          // its own code and message; only a bare 409 is a revision conflict.
+          const failure = (await response.json().catch(() => null)) as {
+            error?: string;
+            code?: string;
+          } | null;
+          if (failure?.code && failure.error)
+            throw new TaskSaveRuleError(failure.error);
           throw new Error(response.status === 409 ? 'conflict' : 'update');
+        }
         const payload = (await response.json()) as { task: Task };
         latestTaskRevision.current.set(payload.task.id, payload.task.updatedAt);
         if (draftBase.current?.id === payload.task.id)
@@ -3296,9 +3338,11 @@ export function KanbanApp({
       })
       .catch((error: Error) => {
         setSyncError(
-          error.message === 'conflict'
-            ? '任务已被其他成员或 Agent 修改；你的内容仍保留在编辑器中，请确认后重试。'
-            : '任务自动保存失败；内容仍保留在编辑器中，请重试。',
+          error instanceof TaskSaveRuleError
+            ? `${error.message}；你的内容仍保留在编辑器中。`
+            : error.message === 'conflict'
+              ? '任务已被其他成员或 Agent 修改；你的内容仍保留在编辑器中，请确认后重试。'
+              : '任务自动保存失败；内容仍保留在编辑器中，请重试。',
         );
         return false;
       })
@@ -4424,7 +4468,7 @@ export function KanbanApp({
                       onValueChange={(value) => {
                         if (
                           !value ||
-                          !confirmReopen(editedTask, value as ColumnId)
+                          !confirmStatusChange(editedTask, value as ColumnId)
                         )
                           return;
                         setTaskDraft((current) =>

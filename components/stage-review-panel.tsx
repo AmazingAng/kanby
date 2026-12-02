@@ -28,8 +28,10 @@ export function StageReviewPanel(props: Props) {
   const [title, setTitle] = useState('');
   const [scope, setScope] = useState('');
   const [evidence, setEvidence] = useState('');
+  // Default to the card's acceptor, never to the requester: a person should
+  // not approve the stage they asked for by accident.
   const [reviewerId, setReviewer] = useState(
-    props.submission?.acceptorId ?? props.userId ?? '',
+    props.submission?.acceptorId ?? '',
   );
   const [checks, setChecks] = useState<string[]>([]);
   const [prs, setPrs] = useState<string[]>([]);
