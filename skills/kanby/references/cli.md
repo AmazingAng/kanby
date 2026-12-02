@@ -212,3 +212,34 @@ Select existing parent checks, PR URLs, and delivery evidence. Each check moves 
 The server commits the whole plan or none. A conflict requires rereading the card and revising the plan, not replacing `updatedAt` blindly. Retry an uncertain network result with the same idempotency key.
 
 A pending parent submission becomes stale after splitting, even for a title-only split. Moving its acceptance requirements requires the designated human reviewer or project owner to execute the split in the web UI. Before submission, agents may move requirements without changing their meaning or verifier. Children must be accepted before the parent can be approved. Keep integration requirements on the parent, and submit each child separately with its own version and evidence. Do not claim migrated checklist completion or parent approval as acceptance of a new child.
+
+## Stage acceptance without stopping development (CLI 0.9.0)
+
+Use `task review` when a person needs to accept only a batch, environment or milestone on the same card. This keeps the card's development status, claim and turn. Use a child card only when the work itself needs independent ownership/progress. Whole-card `task submit` remains for the entire deliverable.
+
+```sh
+kanby task review KANBY-143 --json
+kanby task review KANBY-143 --plan stage-c.json --json
+```
+
+Example plan (generate and retain a fresh UUID for `id`; reuse the exact plan for retries):
+
+```json
+{
+  "action": "create",
+  "id": "11111111-1111-4111-8111-111111111111",
+  "title": "批次 C · dev 验收",
+  "scope": "dev deployment <SHA>; verify the stated batch-C behavior only",
+  "reviewerId": "<project member ID>",
+  "acceptanceIds": ["<existing checklist ID>"],
+  "pullRequests": ["https://github.com/owner/repo/pull/123"],
+  "evidence": ["Deployment version and test results"],
+  "required": true
+}
+```
+
+Only selected PR heads/check contracts and agent/CI proofs affect this review's freshness. Evidence is frozen in the request; new unrelated evidence or PRs do not silently join its scope. Reviewer approval does not complete the card or auto-check parent criteria. Required stages must be accepted at the current version before whole-card completion.
+
+If a whole-card submission was made for just this stage, add `convertSubmissionId` from task context. Only its original submitting token, designated reviewer or project owner can convert it. This atomically preserves the old history, restores development, and creates the stage request without moving or weakening checklist requirements. Do not convert a production card unless requested.
+
+To resubmit changed/returned work, use a plan with `action: "resubmit"`, the existing `id`, the `revision` from `task review`, and a fresh `evidence` array. Selection and reviewer stay fixed. Read the current scope and verify it before resubmitting. Human reviewers approve or request changes on web/mini; Agent Tokens cannot approve.

@@ -38,7 +38,8 @@ export type ClientTurn = {
 };
 
 export type TurnQueueEntry = {
-  type: 'turn' | 'mention';
+  type: 'turn' | 'mention' | 'review';
+  review?: { id: string; title: string; state: string };
   taskId: string;
   ref: string;
   title: string;
@@ -139,7 +140,7 @@ export function TurnQueue({
         const list = (
           <ul className="space-y-1.5">
             {cards.map((card) => (
-              <li key={card.taskId}>
+              <li key={card.review?.id ?? card.taskId}>
                 <TurnQueueCard
                   card={card}
                   currentUserId={currentUserId}
@@ -202,11 +203,13 @@ function TurnQueueCard({
     card.turn?.kind === 'member' && card.turn.user.id === currentUserId;
   const note = card.turn?.note || card.mention?.body;
   const description =
-    card.type === 'mention'
-      ? `${card.mention?.by || '有人'} @ 了${card.mention?.targetKind === 'agent' ? '你的 Agent' : '你'}`
-      : card.turn
-        ? `轮到${mine ? '你' : ` ${card.turn.label}`} · ${card.turn.reasonLabel}`
-        : '轮到你';
+    card.type === 'review'
+      ? `阶段验收 · ${card.review?.title ?? ''}`
+      : card.type === 'mention'
+        ? `${card.mention?.by || '有人'} @ 了${card.mention?.targetKind === 'agent' ? '你的 Agent' : '你'}`
+        : card.turn
+          ? `轮到${mine ? '你' : ` ${card.turn.label}`} · ${card.turn.reasonLabel}`
+          : '轮到你';
   return (
     <button
       type="button"

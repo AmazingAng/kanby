@@ -1,3 +1,8 @@
+import {
+  stageSnapshotSql,
+  stageInputsExistSql,
+  stageChecksCompleteSql,
+} from '@/lib/stage-review-snapshot';
 import type { AuthUser } from '@/lib/auth';
 import { database, ensureSchema } from '@/lib/db';
 import {
@@ -90,6 +95,10 @@ function activityActor(actor: CollabActor) {
 // --- Thread visibility -------------------------------------------------------
 
 const CONVERSATION_KINDS = [
+  'stage.create',
+  'stage.resubmit',
+  'stage.approve',
+  'stage.request_changes',
   'comment.created',
   'turn.changed',
   'turn.rejected',
@@ -691,7 +700,8 @@ export async function agentTaskThread(input: {
 // --- Queues ------------------------------------------------------------------
 
 export type TurnQueueItem = {
-  type: 'turn' | 'mention';
+  type: 'turn' | 'mention' | 'review';
+  review?: { id: string; title: string; state: string };
   taskId: string;
   ref: string;
   title: string;
@@ -722,7 +732,7 @@ export async function listTurnQueue(input: {
   await ensureSchema();
   const db = database();
   const tokenId = input.tokenId ?? null;
-  const [turns, mentions] = await Promise.all([
+  const [turns, mentions, reviews] = await Promise.all([
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.status, ${TURN_ROW_COLUMNS}
@@ -771,8 +781,38 @@ export async function listTurnQueue(input: {
         body: string | null;
         actor_user_name: string | null;
       }>(),
+    db
+      .prepare(
+        `SELECT r.id, r.task_id, r.plan, r.submitted_at, CASE WHEN r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR (r.status = 'accepted' AND NOT (${stageChecksCompleteSql})) THEN 'stale' ELSE 'pending' END AS review_state, t.task_number, t.title, t.status FROM task_stage_reviews r JOIN tasks t ON t.id = r.task_id AND t.project_id = r.project_id WHERE r.project_id = ? AND r.reviewer_id = ? AND (r.status = 'pending' OR (r.status = 'accepted' AND (r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR NOT (${stageChecksCompleteSql})))) AND t.archived_at IS NULL AND t.status <> 'shipped' ORDER BY r.submitted_at LIMIT 100`,
+      )
+      .bind(input.projectId, input.userId)
+      .all<{
+        id: string;
+        task_id: string;
+        plan: string;
+        submitted_at: number;
+        review_state: string;
+        task_number: number | null;
+        title: string;
+        status: string;
+      }>(),
   ]);
   const items: TurnQueueItem[] = [
+    ...reviews.results.map((row) => ({
+      type: 'review' as const,
+      taskId: row.task_id,
+      ref: taskRef({ id: row.task_id, task_number: row.task_number }),
+      title: row.title,
+      status: row.status,
+      since: row.submitted_at,
+      turn: null,
+      mention: null,
+      review: {
+        id: row.id,
+        title: JSON.parse(row.plan).title as string,
+        state: row.review_state,
+      },
+    })),
     ...turns.results.map((row) => ({
       type: 'turn' as const,
       taskId: row.id,

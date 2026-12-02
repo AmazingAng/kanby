@@ -1,3 +1,4 @@
+import { stageCompleteSql } from '@/lib/stage-review-snapshot';
 import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import { database } from '@/lib/db';
 import type { ColumnId, TaskActivityActor } from '@/lib/db';
@@ -83,7 +84,7 @@ const versionMatchesSql = `s.snapshot IS NULL OR (
   )
 )`;
 
-const childrenCompleteSql = `NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = tasks.id AND child.project_id = tasks.project_id AND child.archived_at IS NULL AND child.status <> 'shipped')`;
+const childrenCompleteSql = `${stageCompleteSql} AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = tasks.id AND child.project_id = tasks.project_id AND child.archived_at IS NULL AND child.status <> 'shipped')`;
 
 const checklistCompleteSql = `NOT EXISTS (
   SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
@@ -685,6 +686,20 @@ export async function prepareTaskReview(
       409,
       'subtasks_incomplete',
       '请先完成全部子任务，再验收整张功能卡',
+    );
+  if (
+    decision === 'approve' &&
+    (await db
+      .prepare(
+        `SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND NOT (${stageCompleteSql})`,
+      )
+      .bind(taskId, projectId)
+      .first())
+  )
+    throw new TaskSubmissionError(
+      409,
+      'stage_reviews_incomplete',
+      '请先通过全部必需阶段的当前版本，再完成整卡',
     );
   const submission = await getSubmission(db, projectId, taskId);
   if (expectedSubmissionId && submission?.id !== expectedSubmissionId)

@@ -1,5 +1,9 @@
+import {
+  GET as reviewsGET,
+  POST as reviewsPOST,
+} from '@/app/api/v1/reviews/route';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,13 +82,17 @@ beforeEach(async () => {
             : body,
         });
         const handler =
-          url.pathname === '/api/v1/next'
-            ? nextGET
-            : url.pathname === '/api/v1/projects'
-              ? projectsGET
-              : incoming.method === 'PATCH'
-                ? tasksPATCH
-                : tasksGET;
+          url.pathname === '/api/v1/reviews'
+            ? incoming.method === 'POST'
+              ? reviewsPOST
+              : reviewsGET
+            : url.pathname === '/api/v1/next'
+              ? nextGET
+              : url.pathname === '/api/v1/projects'
+                ? projectsGET
+                : incoming.method === 'PATCH'
+                  ? tasksPATCH
+                  : tasksGET;
         const response = await handler(request);
         outgoing.writeHead(response.status, {
           'Content-Type': 'application/json',
@@ -266,4 +274,64 @@ describe('turn-based CLI commands', () => {
       (JSON.parse(json.stdout) as { unread: Array<{ body: string }> }).unread,
     ).toEqual([expect.objectContaining({ body: '第二步不对' })]);
   });
+});
+
+it('CLI creates/replays/lists stage requests through the real HTTP boundary and reports rejected revisions', async () => {
+  const planPath = join(configRoot, 'stage.json');
+  const id = '11111111-1111-4111-8111-111111111111';
+  writeFileSync(
+    planPath,
+    JSON.stringify({
+      action: 'create',
+      id,
+      title: 'C dev',
+      scope: 'dev abc only',
+      reviewerId: 'user-1',
+      evidence: ['dev test proof'],
+    }),
+  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const created = await runCli([
+      'task',
+      'review',
+      'KANBY-7',
+      '--plan',
+      planPath,
+      '--json',
+    ]);
+    expect(created.status).toBe(0);
+    expect(JSON.parse(created.stdout)).toMatchObject({
+      id,
+      state: 'pending',
+      revision: 1,
+    });
+  }
+  const listed = await runCli(['task', 'review', 'KANBY-7', '--json']);
+  expect(JSON.parse(listed.stdout)).toHaveLength(1);
+  const context = await runCli(['task', 'context', 'KANBY-7', '--json']);
+  expect(JSON.parse(context.stdout).task.stageReviews).toEqual([
+    expect.objectContaining({ id, state: 'pending' }),
+  ]);
+  const plain = await runCli(['task', 'context', 'KANBY-7']);
+  expect(plain.stdout).toContain('Stage reviews:');
+  const next = await runCli(['next']);
+  expect(next.stdout).toContain('阶段验收 C dev');
+  writeFileSync(
+    planPath,
+    JSON.stringify({
+      action: 'resubmit',
+      id,
+      revision: 99,
+      evidence: ['new proof'],
+    }),
+  );
+  const failed = await runCli([
+    'task',
+    'review',
+    'KANBY-7',
+    '--plan',
+    planPath,
+  ]);
+  expect(failed.status).not.toBe(0);
+  expect(failed.stderr).toContain('验收请求已变化');
 });

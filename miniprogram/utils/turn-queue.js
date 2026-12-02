@@ -19,6 +19,7 @@ export function groupTurnQueue(items) {
     left.since - right.since || left.taskId.localeCompare(right.taskId);
 
   for (const item of items) {
+    if (item.type === 'review') continue;
     const card = cards.get(item.taskId) || { mentionCount: 0 };
     if (item.type === 'turn') {
       if (!card.turn || oldestFirst(item, card.turn) < 0) card.turn = item;
@@ -64,6 +65,11 @@ export function groupTurnQueue(items) {
       mention: mention?.mention ?? primary.mention,
       mentionCount,
     });
+  }
+
+  for (const item of items) {
+    if (item.type === 'review')
+      groups.get('acceptance')?.push({ ...item, mentionCount: 0 });
   }
 
   return sections

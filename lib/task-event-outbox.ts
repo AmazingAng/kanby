@@ -65,6 +65,12 @@ async function eligibleRecipients(
       JOIN project_members pm ON pm.project_id = e.project_id
       WHERE e.id = ? AND e.project_id = ? AND e.task_id = ?
         AND (e.kind = 'comment.created' OR (
+          e.kind LIKE 'stage.%' AND t.archived_at IS NULL AND t.status <> 'shipped'
+          AND EXISTS (SELECT 1 FROM task_stage_reviews sr WHERE sr.id = json_extract(e.metadata, '$.reviewId')
+            AND sr.task_id = t.id AND sr.revision = json_extract(e.metadata, '$.revision')
+            AND pm.user_id = CASE WHEN e.kind IN ('stage.create','stage.resubmit') THEN sr.reviewer_id ELSE sr.submitter_user_id END
+            AND sr.status = CASE e.kind WHEN 'stage.approve' THEN 'accepted' WHEN 'stage.request_changes' THEN 'returned' ELSE 'pending' END)
+        ) OR (
           t.archived_at IS NULL AND t.status <> 'shipped' AND t.turn_user_id = pm.user_id AND t.turn_since = e.created_at
           AND t.turn_reason = COALESCE(json_extract(e.metadata, '$.to.reason'), json_extract(e.metadata, '$.reason'))
         ))

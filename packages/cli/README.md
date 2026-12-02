@@ -213,3 +213,15 @@ server deployment and migration; installing a new CLI alone does not add the API
 Checks retain their verifier/workflow but start unchecked in the new scope. PRs remain linked to the parent and can also support multiple children. Existing pending parent submissions become stale and require resubmission. Moving pending acceptance requirements needs a human reviewer or owner. Parent approval waits for all active children. Default `task submit` uses the child's configured reviewer; explicit `--to owner` overrides it.
 
 Title-only `kanby task split <ref> "Batch C" "Batch D"` remains supported.
+
+### Stage acceptance
+
+CLI 0.9.0 supports independent stage reviews on one card. Use
+`kanby task review KANBY-143 --json` to read requests, or
+`kanby task review KANBY-143 --plan stage.json --json` to submit a scoped plan.
+The plan contains a stable UUID `id`, `action: "create"`, title, scope/environment/version,
+reviewerId, existing acceptanceIds and pullRequests, and an evidence array.
+`required` defaults to true. Development status, claim and turn stay unchanged.
+Only human reviewers can approve. For resubmission use `action: "resubmit"`, the
+request id/revision and updated evidence. See the repository skill's CLI reference
+for the complete plan and explicit whole-submission conversion.

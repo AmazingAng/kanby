@@ -54,6 +54,7 @@ export async function GET(request: Request) {
           label: `${identity.userName} 的 ${identity.agentName}`,
         },
         turns: withCounts.filter((item) => item.type === 'turn'),
+        reviews: withCounts.filter((item) => item.type === 'review'),
         mentions: withCounts.filter((item) => item.type === 'mention'),
       },
     },

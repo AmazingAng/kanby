@@ -1,3 +1,5 @@
+import { listStageReviews, runStageReview } from '@/lib/stage-reviews';
+import { stageCommandSchema } from '@/lib/stage-review-schema';
 import {
   AcceptanceCriterionRevisionConflictError,
   getProjectRole,
@@ -6,7 +8,10 @@ import {
   listTasks,
   TaskRevisionConflictError,
 } from '@/lib/db';
-import { TaskSubmissionError } from '@/lib/task-submissions';
+import {
+  TaskSubmissionError,
+  dispatchTaskEventNotifications,
+} from '@/lib/task-submissions';
 import { listTaskActivity } from '@/lib/task-activity';
 import { runTaskCommand } from '@/lib/task-commands';
 import { listTurnQueue } from '@/lib/turns';
@@ -65,6 +70,7 @@ export async function GET(request: Request) {
     }
     return miniJson({
       task,
+      reviews: await listStageReviews(projectId, task.id),
       activity: { items: activity.events, nextCursor: activity.nextCursor },
     });
   });
@@ -81,6 +87,36 @@ export async function POST(request: Request) {
     const projectId = await project(user.id, body.projectId);
     const task = await taskInProject(projectId, body.taskId);
     await miniRateLimit(`write:${user.id}`, 60);
+    if (body.action === 'stage_review') {
+      const command = stageCommandSchema.safeParse({
+        ...(typeof body.review === 'object' && body.review ? body.review : {}),
+        taskId: task.id,
+      });
+      if (!command.success) throw new MiniError(400, '无效的阶段验收操作');
+      if (!['approve', 'request_changes'].includes(command.data.action))
+        throw new MiniError(400, '请在网页或 CLI 发起或重新提交阶段验收');
+      try {
+        const result = await runStageReview(
+          projectId,
+          {
+            kind: 'human',
+            userId: user.id,
+            actorId: user.id,
+            name: user.name,
+          },
+          command.data,
+        );
+        await dispatchTaskEventNotifications();
+        return miniJson(result);
+      } catch (error) {
+        if (error instanceof TaskSubmissionError)
+          return miniJson(
+            { error: error.message, code: error.code },
+            error.status,
+          );
+        throw error;
+      }
+    }
     if (body.action === 'comment') {
       const result = await runTaskCommand(
         projectId,
