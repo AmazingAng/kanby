@@ -1,4 +1,5 @@
 import { approvalPrincipal, approvalActorGuard } from '@/lib/review-actor';
+import { agentActiveSql } from '@/lib/agent-availability';
 import { stageCompleteSql } from '@/lib/stage-review-snapshot';
 import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import { database } from '@/lib/db';
@@ -166,7 +167,7 @@ function getSubmission(db: D1Database, projectId: string, taskId: string) {
   return db
     .prepare(`SELECT s.*, COALESCE(a.name, u.name, 'Agent') AS submitter_name, (${versionMatchesSql}) AS version_matches
     FROM task_submissions s LEFT JOIN users u ON u.id = s.submitter_user_id
-    LEFT JOIN agent_tokens a ON a.id = s.submitter_token_id
+    LEFT JOIN agents a ON a.id = s.submitter_token_id
     WHERE s.project_id = ? AND s.task_id = ?`)
     .bind(projectId, taskId)
     .first<SubmissionRow>();
@@ -349,8 +350,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
       ? await db
           .prepare(
             `SELECT
-              EXISTS (SELECT 1 FROM agent_tokens WHERE id = ? AND project_id = ? AND revoked_at IS NULL
-                AND (expires_at IS NULL OR expires_at > ?)) AS token_active,
+              ${agentActiveSql('?', '?')} AS token_active,
               EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?) AS acceptor_member`,
           )
           .bind(
@@ -862,8 +862,8 @@ async function getReturnRecipient(db: D1Database, review: Review) {
     JOIN projects p ON p.id = t.project_id
     JOIN project_members pm ON pm.project_id = t.project_id
     JOIN users u ON u.id = pm.user_id
-    LEFT JOIN agent_tokens a ON a.id = ? AND u.id = ? AND a.user_id = u.id
-      AND a.project_id = t.project_id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)
+    LEFT JOIN agents a ON a.id = ? AND u.id = ? AND a.sponsor_user_id = u.id
+      AND ${agentActiveSql('a.id', 't.project_id')}
     WHERE t.id = ? AND t.project_id = ? AND u.id IN (?, t.owner_id, p.owner_id, ?)
     ORDER BY u.id = ? DESC, u.id = t.owner_id DESC, u.id = p.owner_id DESC LIMIT 1`)
     .bind(
@@ -928,13 +928,9 @@ export function finalizeTaskReview(
         eventId,
       ),
     db
-      .prepare(`UPDATE tasks SET turn_kind = CASE WHEN ? = 1 AND EXISTS (
-        SELECT 1 FROM agent_tokens a WHERE a.id = ? AND a.project_id = tasks.project_id AND a.revoked_at IS NULL
-          AND (a.expires_at IS NULL OR a.expires_at > ?)) THEN 'agent'
+      .prepare(`UPDATE tasks SET turn_kind = CASE WHEN ? = 1 AND ${agentActiveSql('?', 'tasks.project_id')} THEN 'agent'
         WHEN ? = 1 THEN 'member' END,
-      turn_user_id = ?, turn_token_id = CASE WHEN ? = 1 AND EXISTS (
-        SELECT 1 FROM agent_tokens a WHERE a.id = ? AND a.project_id = tasks.project_id AND a.revoked_at IS NULL
-          AND (a.expires_at IS NULL OR a.expires_at > ?)) THEN ? END,
+      turn_user_id = ?, turn_token_id = CASE WHEN ? = 1 AND ${agentActiveSql('?', 'tasks.project_id')} THEN ? END,
       turn_reason = ?, turn_note = ?, turn_since = ?
       WHERE id = ? AND ${eventExistsSql}`)
       .bind(
@@ -1025,7 +1021,7 @@ async function queueStaleSubmissions(now: number) {
     JOIN tasks t ON t.id = s.task_id
     JOIN projects p ON p.id = s.project_id
     JOIN users u ON u.id = s.submitter_user_id
-    LEFT JOIN agent_tokens a ON a.id = s.submitter_token_id
+    LEFT JOIN agents a ON a.id = s.submitter_token_id
     WHERE s.status = 'pending' AND t.archived_at IS NULL AND NOT (${versionMatchesSql})
       AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.id = 'stale:' || s.id)
     ORDER BY s.submitted_at LIMIT 30`)

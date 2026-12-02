@@ -1,4 +1,5 @@
 import { approvalPrincipal, approvalActorGuard } from '@/lib/review-actor';
+import { agentActiveSql } from '@/lib/agent-availability';
 import { database } from '@/lib/db';
 import { prepareTaskActivityStatement } from '@/lib/task-activity';
 import { prepareTaskEventNotification } from '@/lib/task-event-outbox';
@@ -382,9 +383,9 @@ export async function runStageReview(
   if (conversion) {
     writes.push(
       db
-        .prepare(`UPDATE tasks SET turn_kind = CASE WHEN EXISTS (SELECT 1 FROM agent_tokens a JOIN project_members pm ON pm.user_id = a.user_id AND pm.project_id = a.project_id WHERE a.id = ? AND a.project_id = tasks.project_id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)) THEN 'agent' ELSE 'member' END,
+        .prepare(`UPDATE tasks SET turn_kind = CASE WHEN ${agentActiveSql('?', 'tasks.project_id')} THEN 'agent' ELSE 'member' END,
       turn_user_id = CASE WHEN EXISTS (SELECT 1 FROM project_members WHERE project_id = tasks.project_id AND user_id = ?) THEN ? ELSE owner_id END,
-      turn_token_id = CASE WHEN EXISTS (SELECT 1 FROM agent_tokens a JOIN project_members pm ON pm.user_id = a.user_id AND pm.project_id = a.project_id WHERE a.id = ? AND a.project_id = tasks.project_id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)) THEN ? ELSE NULL END,
+      turn_token_id = CASE WHEN ${agentActiveSql('?', 'tasks.project_id')} THEN ? ELSE NULL END,
       turn_reason = 'developing', turn_note = '整卡提交已转为阶段验收，开发继续', turn_since = ?, updated_at = MAX(updated_at + 1, ?)
       WHERE id = ? AND project_id = ? AND ${eventExists}`)
         .bind(

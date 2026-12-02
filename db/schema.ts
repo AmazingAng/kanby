@@ -582,6 +582,36 @@ export const githubConnectionStates = sqliteTable(
   ],
 );
 
+// An agent is a first-class actor in a project. Its id is what every
+// turn_token_id, target_token_id, submitter_token_id and claim token_id
+// column stores; tokens are only its credentials.
+export const agents = sqliteTable(
+  'agents',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id').notNull(),
+    sponsorUserId: text('sponsor_user_id').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    status: text('status').notNull().default('active'),
+    createdAt: integer('created_at').notNull(),
+    lastSeenAt: integer('last_seen_at'),
+    retiredAt: integer('retired_at'),
+  },
+  (table) => [
+    index('idx_agents_project').on(table.projectId, table.status),
+    index('idx_agents_sponsor').on(
+      table.projectId,
+      table.sponsorUserId,
+      table.status,
+    ),
+    check(
+      'agent_status',
+      sql`${table.status} IN ('active', 'paused', 'retired')`,
+    ),
+  ],
+);
+
 export const agentTokens = sqliteTable(
   'agent_tokens',
   {
@@ -596,9 +626,12 @@ export const agentTokens = sqliteTable(
     lastUsedAt: integer('last_used_at'),
     revokedAt: integer('revoked_at'),
     createdAt: integer('created_at').notNull(),
+    // The agent this token authenticates as. Legacy tokens are their own agent.
+    agentId: text('agent_id'),
   },
   (table) => [
     uniqueIndex('idx_agent_tokens_hash').on(table.tokenHash),
+    index('idx_agent_tokens_agent').on(table.agentId, table.revokedAt),
     index('idx_agent_tokens_project_created').on(
       table.projectId,
       table.createdAt,

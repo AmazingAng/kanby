@@ -789,10 +789,16 @@ export async function removeProjectMember(
         // Every claim under any of the member's tokens, including tokens
         // they revoked earlier.
         `DELETE FROM task_agent_claims WHERE project_id = ? AND token_id IN (
-           SELECT id FROM agent_tokens WHERE project_id = ? AND user_id = ?
+           SELECT id FROM agents WHERE project_id = ? AND sponsor_user_id = ?
          ) AND ${removed}`,
       )
       .bind(projectId, projectId, memberId, projectId, memberId),
+    db
+      .prepare(
+        `UPDATE agents SET status = 'retired', retired_at = ?
+         WHERE project_id = ? AND sponsor_user_id = ? AND status <> 'retired' AND ${removed}`,
+      )
+      .bind(now, projectId, memberId, projectId, memberId),
     db
       .prepare(
         `UPDATE agent_tokens SET revoked_at = ?
@@ -957,8 +963,8 @@ async function getTaskByKey(
         `SELECT c.agent_name, c.lease_expires_at, c.updated_at,
          e.body AS latest_progress, e.created_at AS latest_progress_at, u.name AS owner_name
        FROM task_agent_claims c
-       LEFT JOIN agent_tokens at ON at.id = c.token_id
-       LEFT JOIN users u ON u.id = at.user_id
+       LEFT JOIN agents at ON at.id = c.token_id
+       LEFT JOIN users u ON u.id = at.sponsor_user_id
        LEFT JOIN task_events e ON e.id = (
          SELECT recent.id FROM task_events recent
          WHERE recent.project_id = c.project_id AND recent.task_id = c.task_id

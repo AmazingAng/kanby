@@ -16,7 +16,14 @@ const DEFAULT_SCOPES = ['task:read', 'task:write'] as const;
 const MAX_ACTIVE_TOKENS_PER_MEMBER = 10;
 
 export type AgentIdentity = {
+  /**
+   * The agent's durable id. Named tokenId for compatibility: every legacy
+   * token is its own agent, and *_token_id columns store this value.
+   */
   tokenId: string;
+  agentId: string;
+  /** The credential used for this request. */
+  credentialId: string;
   projectId: string;
   projectName: string;
   projectSlug: string;
@@ -30,6 +37,7 @@ export type AgentIdentity = {
 
 export type AgentTokenRecord = {
   id: string;
+  agentId: string;
   name: string;
   label: string;
   user: AuthUser;
@@ -97,56 +105,207 @@ function secureEqual(left: string, right: string) {
   return difference === 0;
 }
 
+export const MAX_ACTIVE_AGENTS_PER_MEMBER = MAX_ACTIVE_TOKENS_PER_MEMBER;
+export const MAX_LIVE_TOKENS_PER_AGENT = 5;
+
+export type AgentStatus = 'active' | 'paused' | 'retired';
+
+export type AgentRecord = {
+  id: string;
+  name: string;
+  label: string;
+  description: string;
+  status: AgentStatus;
+  sponsor: AuthUser;
+  lastSeenAt: number | null;
+  createdAt: number;
+  retiredAt: number | null;
+  tokens: Array<{
+    id: string;
+    prefix: string;
+    expiresAt: number | null;
+    lastUsedAt: number | null;
+    revokedAt: number | null;
+    createdAt: number;
+  }>;
+};
+
+function newToken() {
+  const id = crypto.randomUUID();
+  const secretBytes = new Uint8Array(32);
+  crypto.getRandomValues(secretBytes);
+  return { id, token: `kby_${id}_${base64Url(secretBytes)}` };
+}
+
+const liveTokenSql = (agentIdExpr: string) =>
+  `(SELECT COUNT(*) FROM agent_tokens lt WHERE lt.agent_id = ${agentIdExpr}
+     AND lt.revoked_at IS NULL AND (lt.expires_at IS NULL OR lt.expires_at > ?))`;
+
+/**
+ * Creates a new agent sponsored by `user` together with its first token.
+ * Returns null when the member is not in the project, already sponsors the
+ * maximum number of non-retired agents, or has a non-retired agent with the
+ * same name.
+ */
 export async function createAgentToken(input: {
   projectId: string;
   user: AuthUser;
   name: string;
+  description?: string;
   expiresAt: number | null;
 }) {
   await ensureSchema();
-  const id = crypto.randomUUID();
-  const secretBytes = new Uint8Array(32);
-  crypto.getRandomValues(secretBytes);
-  const token = `kby_${id}_${base64Url(secretBytes)}`;
+  const db = database();
+  const agentId = crypto.randomUUID();
+  const { id, token } = newToken();
   const now = Date.now();
-  const inserted = await database()
+  const tokenHash = await sha256(token);
+  const description = (input.description ?? '').trim().slice(0, 500);
+  const [inserted] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO agents (id, project_id, sponsor_user_id, name, description, status, created_at, last_seen_at, retired_at)
+         SELECT ?, ?, ?, ?, ?, 'active', ?, NULL, NULL
+         WHERE EXISTS (
+           SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?
+         ) AND (
+           SELECT COUNT(*) FROM agents
+           WHERE project_id = ? AND sponsor_user_id = ? AND status <> 'retired'
+         ) < ? AND NOT EXISTS (
+           SELECT 1 FROM agents
+           WHERE project_id = ? AND sponsor_user_id = ? AND status <> 'retired' AND name = ?
+         )`,
+      )
+      .bind(
+        agentId,
+        input.projectId,
+        input.user.id,
+        input.name,
+        description,
+        now,
+        input.projectId,
+        input.user.id,
+        input.projectId,
+        input.user.id,
+        MAX_ACTIVE_AGENTS_PER_MEMBER,
+        input.projectId,
+        input.user.id,
+        input.name,
+      ),
+    db
+      .prepare(
+        `INSERT INTO agent_tokens (id, project_id, user_id, name, token_hash, token_prefix, scopes, expires_at, last_used_at, revoked_at, created_at, agent_id)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?
+         WHERE changes() > 0`,
+      )
+      .bind(
+        id,
+        input.projectId,
+        input.user.id,
+        input.name,
+        tokenHash,
+        token.slice(0, 13),
+        DEFAULT_SCOPES.join(','),
+        input.expiresAt,
+        now,
+        agentId,
+      ),
+  ]);
+  if (Number(inserted?.meta.changes ?? 0) === 0) return null;
+  return {
+    token,
+    record: {
+      id,
+      agentId,
+      name: input.name,
+      label: agentTokenLabel(input.user.login, input.name),
+      user: input.user,
+      prefix: token.slice(0, 13),
+      scopes: [...DEFAULT_SCOPES],
+      expiresAt: input.expiresAt,
+      lastUsedAt: null,
+      revokedAt: null,
+      createdAt: now,
+    } satisfies AgentTokenRecord,
+  };
+}
+
+/**
+ * Issues one more token for an existing agent, so a credential can be rotated
+ * without changing who the agent is. Only its sponsor or a project owner may.
+ */
+export async function issueAgentToken(input: {
+  projectId: string;
+  agentId: string;
+  user: AuthUser;
+  canManageProject: boolean;
+  expiresAt: number | null;
+}) {
+  await ensureSchema();
+  const db = database();
+  const now = Date.now();
+  const agent = await db
     .prepare(
-      `INSERT INTO agent_tokens (id, project_id, user_id, name, token_hash, token_prefix, scopes, expires_at, last_used_at, revoked_at, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?
-       WHERE EXISTS (
-         SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?
-       ) AND (
-         SELECT COUNT(*) FROM agent_tokens
-         WHERE project_id = ? AND user_id = ? AND revoked_at IS NULL
-           AND (expires_at IS NULL OR expires_at > ?)
-       ) < ?`,
+      `SELECT a.name, u.id AS user_id, u.login, u.name AS user_name, u.avatar_url
+       FROM agents a JOIN users u ON u.id = a.sponsor_user_id
+       JOIN project_members pm ON pm.project_id = a.project_id AND pm.user_id = a.sponsor_user_id
+       WHERE a.id = ? AND a.project_id = ? AND a.status <> 'retired'
+         AND (? = 1 OR a.sponsor_user_id = ?)`,
+    )
+    .bind(
+      input.agentId,
+      input.projectId,
+      input.canManageProject ? 1 : 0,
+      input.user.id,
+    )
+    .first<{
+      name: string;
+      user_id: string;
+      login: string;
+      user_name: string;
+      avatar_url: string | null;
+    }>();
+  if (!agent) return { ok: false as const, reason: 'not_found' as const };
+  const { id, token } = newToken();
+  const inserted = await db
+    .prepare(
+      `INSERT INTO agent_tokens (id, project_id, user_id, name, token_hash, token_prefix, scopes, expires_at, last_used_at, revoked_at, created_at, agent_id)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?
+       WHERE ${liveTokenSql('?')} < ?`,
     )
     .bind(
       id,
       input.projectId,
-      input.user.id,
-      input.name,
+      agent.user_id,
+      agent.name,
       await sha256(token),
       token.slice(0, 13),
       DEFAULT_SCOPES.join(','),
       input.expiresAt,
       now,
-      input.projectId,
-      input.user.id,
-      input.projectId,
-      input.user.id,
+      input.agentId,
+      input.agentId,
       now,
-      MAX_ACTIVE_TOKENS_PER_MEMBER,
+      MAX_LIVE_TOKENS_PER_AGENT,
     )
     .run();
-  if (Number(inserted.meta.changes ?? 0) === 0) return null;
+  if (Number(inserted.meta.changes ?? 0) === 0)
+    return { ok: false as const, reason: 'limit' as const };
+  const sponsor = {
+    id: agent.user_id,
+    login: agent.login,
+    name: agent.user_name,
+    avatarUrl: agent.avatar_url,
+  };
   return {
+    ok: true as const,
     token,
     record: {
       id,
-      name: input.name,
-      label: agentTokenLabel(input.user.login, input.name),
-      user: input.user,
+      agentId: input.agentId,
+      name: agent.name,
+      label: agentTokenLabel(agent.login, agent.name),
+      user: sponsor,
       prefix: token.slice(0, 13),
       scopes: [...DEFAULT_SCOPES],
       expiresAt: input.expiresAt,
@@ -165,9 +324,11 @@ export async function listAgentTokens(
   await ensureSchema();
   const result = await database()
     .prepare(
-      `SELECT at.id, at.name, at.token_prefix, at.scopes, at.expires_at, at.last_used_at, at.revoked_at, at.created_at,
+      `SELECT at.id, COALESCE(at.agent_id, at.id) AS agent_id, COALESCE(a.name, at.name) AS name,
+              at.token_prefix, at.scopes, at.expires_at, at.last_used_at, at.revoked_at, at.created_at,
               u.id AS user_id, u.login AS user_login, u.name AS user_name, u.avatar_url AS user_avatar_url
        FROM agent_tokens at JOIN users u ON u.id = at.user_id
+       LEFT JOIN agents a ON a.id = at.agent_id
        WHERE at.project_id = ?
          AND EXISTS (
            SELECT 1 FROM project_members pm
@@ -179,6 +340,7 @@ export async function listAgentTokens(
     .bind(projectId, viewerUserId, includeProjectTokens ? 1 : 0, viewerUserId)
     .all<{
       id: string;
+      agent_id: string;
       name: string;
       token_prefix: string;
       scopes: string;
@@ -193,6 +355,7 @@ export async function listAgentTokens(
     }>();
   return result.results.map((row) => ({
     id: row.id,
+    agentId: row.agent_id,
     name: row.name,
     label: agentTokenLabel(row.user_login, row.name),
     user: {
@@ -210,6 +373,68 @@ export async function listAgentTokens(
   }));
 }
 
+export async function listAgents(
+  projectId: string,
+  viewerUserId: string,
+  includeProjectAgents: boolean,
+): Promise<AgentRecord[]> {
+  await ensureSchema();
+  const db = database();
+  const [agentRows, tokens] = await Promise.all([
+    db
+      .prepare(
+        `SELECT a.id, a.name, a.description, a.status, a.last_seen_at, a.created_at, a.retired_at,
+                u.id AS user_id, u.login AS user_login, u.name AS user_name, u.avatar_url AS user_avatar_url
+         FROM agents a JOIN users u ON u.id = a.sponsor_user_id
+         WHERE a.project_id = ?
+           AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = a.project_id AND pm.user_id = ?)
+           AND (? = 1 OR a.sponsor_user_id = ?)
+         ORDER BY a.status = 'retired', a.created_at DESC, a.id DESC`,
+      )
+      .bind(projectId, viewerUserId, includeProjectAgents ? 1 : 0, viewerUserId)
+      .all<{
+        id: string;
+        name: string;
+        description: string;
+        status: AgentStatus;
+        last_seen_at: number | null;
+        created_at: number;
+        retired_at: number | null;
+        user_id: string;
+        user_login: string;
+        user_name: string;
+        user_avatar_url: string | null;
+      }>(),
+    listAgentTokens(projectId, viewerUserId, includeProjectAgents),
+  ]);
+  return agentRows.results.map((row) => ({
+    id: row.id,
+    name: row.name,
+    label: agentTokenLabel(row.user_login, row.name),
+    description: row.description,
+    status: row.status,
+    sponsor: {
+      id: row.user_id,
+      login: row.user_login,
+      name: row.user_name,
+      avatarUrl: row.user_avatar_url,
+    },
+    lastSeenAt: row.last_seen_at,
+    createdAt: row.created_at,
+    retiredAt: row.retired_at,
+    tokens: tokens
+      .filter((token) => token.agentId === row.id)
+      .map((token) => ({
+        id: token.id,
+        prefix: token.prefix,
+        expiresAt: token.expiresAt,
+        lastUsedAt: token.lastUsedAt,
+        revokedAt: token.revokedAt,
+        createdAt: token.createdAt,
+      })),
+  }));
+}
+
 export async function revokeAgentToken(
   projectId: string,
   tokenId: string,
@@ -218,6 +443,7 @@ export async function revokeAgentToken(
 ) {
   await ensureSchema();
   const db = database();
+  const now = Date.now();
   const [result] = await db.batch([
     db
       .prepare(
@@ -230,21 +456,80 @@ export async function revokeAgentToken(
          AND (? = 1 OR user_id = ?)`,
       )
       .bind(
-        Date.now(),
+        now,
         tokenId,
         projectId,
         actorUserId,
         canManageProject ? 1 : 0,
         actorUserId,
       ),
-    // A revoked token can no longer release its claims, so they must not
-    // keep blocking the project's other agents until the lease expires.
+    // An agent left without any live credential can no longer release its
+    // claims, so they must not keep blocking other agents until the lease
+    // expires. Rotating (issue a new token, then revoke the old one) keeps them.
     db
       .prepare(
-        `DELETE FROM task_agent_claims WHERE project_id = ? AND token_id = ?
-         AND EXISTS (SELECT 1 FROM agent_tokens WHERE id = ? AND revoked_at IS NOT NULL)`,
+        `DELETE FROM task_agent_claims WHERE project_id = ? AND changes() > 0
+         AND token_id = (SELECT COALESCE(agent_id, id) FROM agent_tokens WHERE id = ?)
+         AND ${liveTokenSql('task_agent_claims.token_id')} = 0`,
       )
-      .bind(projectId, tokenId, tokenId),
+      .bind(projectId, tokenId, now),
+  ]);
+  return Number(result?.meta.changes ?? 0) > 0;
+}
+
+/**
+ * Pauses, resumes or retires an agent. Pausing or retiring drops its claims;
+ * retiring also revokes its tokens and hands any turn it holds to its sponsor.
+ */
+export async function setAgentStatus(input: {
+  projectId: string;
+  agentId: string;
+  status: AgentStatus;
+  actorUserId: string;
+  canManageProject: boolean;
+}) {
+  await ensureSchema();
+  const db = database();
+  const now = Date.now();
+  const retiring = input.status === 'retired' ? 1 : 0;
+  const [result] = await db.batch([
+    db
+      .prepare(
+        `UPDATE agents SET status = ?, retired_at = CASE WHEN ? = 1 THEN ? ELSE NULL END
+         WHERE id = ? AND project_id = ? AND status <> 'retired' AND status <> ?
+           AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = agents.project_id AND pm.user_id = ?)
+           AND (? = 1 OR sponsor_user_id = ?)`,
+      )
+      .bind(
+        input.status,
+        retiring,
+        now,
+        input.agentId,
+        input.projectId,
+        input.status,
+        input.actorUserId,
+        input.canManageProject ? 1 : 0,
+        input.actorUserId,
+      ),
+    db
+      .prepare(
+        `DELETE FROM task_agent_claims WHERE changes() > 0 AND project_id = ? AND token_id = ? AND ? <> 'active'`,
+      )
+      .bind(input.projectId, input.agentId, input.status),
+    db
+      .prepare(
+        `UPDATE agent_tokens SET revoked_at = ?
+         WHERE ? = 1 AND agent_id = ? AND project_id = ? AND revoked_at IS NULL
+           AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'retired' AND retired_at = ?)`,
+      )
+      .bind(now, retiring, input.agentId, input.projectId, input.agentId, now),
+    db
+      .prepare(
+        `UPDATE tasks SET turn_kind = 'member', turn_token_id = NULL
+         WHERE ? = 1 AND project_id = ? AND turn_kind = 'agent' AND turn_token_id = ?
+           AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'retired' AND retired_at = ?)`,
+      )
+      .bind(retiring, input.projectId, input.agentId, input.agentId, now),
   ]);
   return Number(result?.meta.changes ?? 0) > 0;
 }
@@ -262,18 +547,22 @@ export async function authenticateAgent(
   if (!match) return null;
   const row = await database()
     .prepare(
-      `SELECT at.id, at.project_id, at.user_id, at.name, at.token_hash, at.scopes, at.expires_at, at.revoked_at,
+      `SELECT at.id, a.id AS agent_id, a.status AS agent_status, at.project_id, a.sponsor_user_id AS user_id,
+            a.name, at.token_hash, at.scopes, at.expires_at, at.revoked_at,
             p.name AS project_name, p.slug AS project_slug,
             u.login AS user_login, u.name AS user_name, u.avatar_url AS user_avatar_url
      FROM agent_tokens at
+     JOIN agents a ON a.id = COALESCE(at.agent_id, at.id) AND a.project_id = at.project_id
      JOIN projects p ON p.id = at.project_id
-     JOIN project_members pm ON pm.project_id = at.project_id AND pm.user_id = at.user_id
-     JOIN users u ON u.id = at.user_id
+     JOIN project_members pm ON pm.project_id = a.project_id AND pm.user_id = a.sponsor_user_id
+     JOIN users u ON u.id = a.sponsor_user_id
      WHERE at.id = ? LIMIT 1`,
     )
     .bind(match[1])
     .first<{
       id: string;
+      agent_id: string;
+      agent_status: AgentStatus;
       project_id: string;
       user_id: string;
       name: string;
@@ -290,19 +579,29 @@ export async function authenticateAgent(
   if (
     !row ||
     row.revoked_at ||
+    row.agent_status !== 'active' ||
     (row.expires_at && row.expires_at <= Date.now()) ||
     !secureEqual(await sha256(token), row.token_hash)
   )
     return null;
   const scopes = new Set(row.scopes.split(',').filter(Boolean));
   if (!scopes.has(requiredScope)) return null;
-  if (!recoverySnapshot())
-    await database()
-      .prepare('UPDATE agent_tokens SET last_used_at = ? WHERE id = ?')
-      .bind(Date.now(), row.id)
-      .run();
+  if (!recoverySnapshot()) {
+    const now = Date.now();
+    const db = database();
+    await db.batch([
+      db
+        .prepare('UPDATE agent_tokens SET last_used_at = ? WHERE id = ?')
+        .bind(now, row.id),
+      db
+        .prepare('UPDATE agents SET last_seen_at = ? WHERE id = ?')
+        .bind(now, row.agent_id),
+    ]);
+  }
   return {
-    tokenId: row.id,
+    tokenId: row.agent_id,
+    agentId: row.agent_id,
+    credentialId: row.id,
     projectId: row.project_id,
     projectName: row.project_name,
     projectSlug: row.project_slug,

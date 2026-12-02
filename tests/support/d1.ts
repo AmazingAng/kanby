@@ -126,6 +126,16 @@ export function applyMigrations(database: TestD1Database, through = Infinity) {
   }
 }
 
+/** Applies one migration file, as the runner does, to a partially migrated database. */
+export function applyMigrationFile(database: TestD1Database, file: string) {
+  const sql = readFileSync(join(process.cwd(), 'drizzle', file), 'utf8');
+  for (const statement of sql
+    .split('--> statement-breakpoint')
+    .map((value) => value.trim())
+    .filter(Boolean))
+    database.exec(statement);
+}
+
 export function createMigratedDatabase() {
   const database = new TestD1Database();
   applyMigrations(database);

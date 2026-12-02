@@ -1,3 +1,4 @@
+import { agentActiveSql } from '@/lib/agent-availability';
 import { database } from '@/lib/db';
 import { submitGitHubTaskForAcceptance } from '@/lib/task-submissions';
 
@@ -39,7 +40,7 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
 
   const rows = await db
     .prepare(`SELECT t.id, t.project_id, COALESCE(t.reviewer_id, t.owner_id) AS acceptor_id,
-      a.id AS agent_id, COALESCE(a.user_id, author.user_id, t.owner_id) AS submitter_id,
+      a.id AS agent_id, COALESCE(a.sponsor_user_id, author.user_id, t.owner_id) AS submitter_id,
       CASE WHEN EXISTS (SELECT 1 FROM github_task_links pl
         WHERE pl.task_id = t.id AND pl.repository_id = selected.repository_id AND pl.kind = 'pull_request' AND pl.delivery_role = 'required')
         THEN selected.repository_id END AS pilot_id,
@@ -54,10 +55,9 @@ export async function applyGitHubCompletion(event: CompletionEvent) {
     LEFT JOIN github_project_repositories selected ON selected.project_id = pilot.project_id AND selected.repository_id = pilot.repository_id
     LEFT JOIN project_members author ON author.project_id = t.project_id AND author.user_id = ?
     LEFT JOIN task_agent_claims claim ON claim.task_id = t.id AND claim.lease_expires_at > ?
-    LEFT JOIN agent_tokens a ON a.id = COALESCE(claim.token_id, t.turn_token_id)
-      AND a.project_id = t.project_id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?)
-      AND (author.user_id IS NULL OR author.user_id = a.user_id)
-      AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = t.project_id AND pm.user_id = a.user_id)
+    LEFT JOIN agents a ON a.id = COALESCE(claim.token_id, t.turn_token_id)
+      AND a.project_id = t.project_id AND ${agentActiveSql('a.id', 'a.project_id')}
+      AND (author.user_id IS NULL OR author.user_id = a.sponsor_user_id)
     WHERE link.repository_id = ? AND link.kind = ? AND link.item_number = ?
       AND (link.kind <> 'pull_request' OR link.delivery_role = 'required')
       AND link.project_id IN (SELECT value FROM json_each(?))

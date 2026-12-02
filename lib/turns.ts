@@ -1,3 +1,4 @@
+import { agentActiveSql } from '@/lib/agent-availability';
 import {
   stageSnapshotSql,
   stageInputsExistSql,
@@ -196,10 +197,10 @@ export async function resolveTarget(
     ? null
     : await db
         .prepare(
-          `SELECT id, name FROM agent_tokens
-           WHERE project_id = ? AND user_id = ? AND lower(name) = lower(?) AND revoked_at IS NULL
-             AND (expires_at IS NULL OR expires_at > ?)
-           ORDER BY created_at DESC LIMIT 2`,
+          `SELECT a.id, a.name FROM agents a
+           WHERE a.project_id = ? AND a.sponsor_user_id = ? AND lower(a.name) = lower(?)
+             AND ${agentActiveSql('a.id', 'a.project_id')}
+           ORDER BY a.created_at DESC LIMIT 2`,
         )
         .bind(projectId, member.id, parsed.agent, Date.now())
         .all<{ id: string; name: string }>();
@@ -353,7 +354,7 @@ export async function setTaskTurn(input: {
     if (target.kind === 'agent' && target.tokenId) {
       const token = await db
         .prepare(
-          'SELECT name FROM agent_tokens WHERE id = ? AND project_id = ? AND user_id = ? AND revoked_at IS NULL',
+          "SELECT name FROM agents WHERE id = ? AND project_id = ? AND sponsor_user_id = ? AND status = 'active'",
         )
         .bind(target.tokenId, input.projectId, target.userId)
         .first<{ name: string }>();

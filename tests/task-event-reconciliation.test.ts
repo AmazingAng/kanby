@@ -4,7 +4,11 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { listTaskActivity } from '@/lib/task-activity';
 import { reconcileTaskEvents } from '@/lib/task-event-reconciliation';
 import { readTeamMetrics } from '@/lib/team-metrics-store';
-import { applyMigrations, TestD1Database } from './support/d1';
+import {
+  applyMigrationFile,
+  applyMigrations,
+  TestD1Database,
+} from './support/d1';
 import {
   configureEnvironment,
   seedAgentToken,
@@ -29,6 +33,7 @@ afterEach(() => db.close());
 
 function upgrade() {
   db.exec(readFileSync('drizzle/0032_task_event_outbox.sql', 'utf8'));
+  applyMigrationFile(db, '0040_agents.sql');
 }
 
 it('repairs missing Agent history in bounded batches, keeping existing and coalesced activity', async () => {

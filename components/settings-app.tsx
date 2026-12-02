@@ -124,19 +124,38 @@ type GitHubDiagnostics = {
   } | null;
 };
 
-type AgentToken = {
+type AgentSummary = {
   id: string;
   name: string;
   label: string;
-  user: AppUser;
-  canRevoke: boolean;
-  prefix: string;
-  scopes: string[];
-  expiresAt: number | null;
-  lastUsedAt: number | null;
-  revokedAt: number | null;
+  description: string;
+  status: 'active' | 'paused' | 'retired';
+  sponsor: AppUser;
+  lastSeenAt: number | null;
   createdAt: number;
+  tokens: Array<{
+    id: string;
+    prefix: string;
+    expiresAt: number | null;
+    lastUsedAt: number | null;
+    revokedAt: number | null;
+    createdAt: number;
+  }>;
 };
+
+const AGENT_STATUS_LABELS: Record<AgentSummary['status'], string> = {
+  active: '工作中',
+  paused: '已暂停',
+  retired: '已退役',
+};
+
+function liveTokens(agent: AgentSummary) {
+  const now = Date.now();
+  return agent.tokens.filter(
+    (token) =>
+      !token.revokedAt && (token.expiresAt === null || token.expiresAt > now),
+  );
+}
 
 export function SettingsApp() {
   const [user, setUser] = useState<AppUser | null>(null);
@@ -149,7 +168,8 @@ export function SettingsApp() {
   const [githubDiagnostics, setGithubDiagnostics] =
     useState<GitHubDiagnostics | null>(null);
   const [githubRecovering, setGithubRecovering] = useState(false);
-  const [agentTokens, setAgentTokens] = useState<AgentToken[]>([]);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [agentDescription, setAgentDescription] = useState('');
   const [agentName, setAgentName] = useState('Codex');
   const [agentExpiry, setAgentExpiry] = useState('90');
   const [generatedToken, setGeneratedToken] = useState('');
@@ -256,7 +276,7 @@ export function SettingsApp() {
             connection: GitHubConnection | null;
           };
           const agentPayload = (await agentResponse.json()) as {
-            tokens: AgentToken[];
+            agents: AgentSummary[];
           };
           const diagnosticsPayload = diagnosticsResponse.ok
             ? ((await diagnosticsResponse.json()) as {
@@ -275,7 +295,7 @@ export function SettingsApp() {
                   .map((repository) => repository.id) ?? [],
               ),
             );
-            setAgentTokens(agentPayload.tokens);
+            setAgents(agentPayload.agents);
             setGeneratedToken('');
             setGithubDiagnostics(diagnosticsPayload?.diagnostics ?? null);
           }
@@ -523,6 +543,16 @@ export function SettingsApp() {
     }
   }
 
+  async function reloadAgents(projectId: string) {
+    const response = await fetch(
+      `/api/agent-tokens?projectId=${encodeURIComponent(projectId)}`,
+      { cache: 'no-store' },
+    );
+    if (!response.ok) throw new Error('agents');
+    const payload = (await response.json()) as { agents: AgentSummary[] };
+    setAgents(payload.agents);
+  }
+
   async function createAgentAccess(
     event: React.SyntheticEvent<HTMLFormElement>,
   ) {
@@ -537,20 +567,79 @@ export function SettingsApp() {
         body: JSON.stringify({
           projectId: selectedProject.id,
           name: agentName.trim(),
+          description: agentDescription.trim(),
           expiresInDays: agentExpiry === 'never' ? null : Number(agentExpiry),
         }),
       });
+      if (response.status === 409) {
+        setError('你已有同名 Agent，或已达到 10 个 Agent 上限。');
+        return;
+      }
       if (!response.ok) throw new Error('agent');
-      const payload = (await response.json()) as {
-        token: string;
-        record: AgentToken;
-      };
-      setAgentTokens((current) => [payload.record, ...current]);
+      const payload = (await response.json()) as { token: string };
       setGeneratedToken(payload.token);
+      setAgentDescription('');
+      await reloadAgents(selectedProject.id);
     } catch {
-      setError('Agent Token 创建失败。');
+      setError('Agent 创建失败。');
     } finally {
       setAgentSaving(false);
+    }
+  }
+
+  async function rotateAgentToken(agentId: string) {
+    if (!selectedProject) return;
+    setGeneratedToken('');
+    try {
+      const response = await fetch('/api/agent-tokens', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: selectedProject.id,
+          agentId,
+          expiresInDays: agentExpiry === 'never' ? null : Number(agentExpiry),
+        }),
+      });
+      if (response.status === 409) {
+        setError('这个 Agent 的有效 Token 已达上限，请先撤销旧 Token。');
+        return;
+      }
+      if (!response.ok) throw new Error('agent');
+      const payload = (await response.json()) as { token: string };
+      setGeneratedToken(payload.token);
+      await reloadAgents(selectedProject.id);
+    } catch {
+      setError('Token 签发失败。');
+    }
+  }
+
+  async function changeAgentStatus(
+    agent: AgentSummary,
+    status: AgentSummary['status'],
+  ) {
+    if (!selectedProject) return;
+    if (
+      status === 'retired' &&
+      !window.confirm(
+        `退役 ${agent.label}？它的全部 Token 会被撤销，认领会释放，轮到它的卡片交还给 ${agent.sponsor.name}。退役后不能恢复。`,
+      )
+    )
+      return;
+    try {
+      const response = await fetch('/api/agent-tokens', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: selectedProject.id,
+          agentId: agent.id,
+          status,
+        }),
+      });
+      if (!response.ok) throw new Error('agent');
+      const payload = (await response.json()) as { agents: AgentSummary[] };
+      setAgents(payload.agents);
+    } catch {
+      setError('Agent 状态修改失败。');
     }
   }
 
@@ -563,8 +652,8 @@ export function SettingsApp() {
         body: JSON.stringify({ projectId: selectedProject.id, tokenId }),
       });
       if (!response.ok) throw new Error('agent');
-      const payload = (await response.json()) as { tokens: AgentToken[] };
-      setAgentTokens(payload.tokens);
+      const payload = (await response.json()) as { agents: AgentSummary[] };
+      setAgents(payload.agents);
     } catch {
       setError('Agent Token 撤销失败。');
     }
@@ -707,7 +796,7 @@ export function SettingsApp() {
                 {[
                   ['project-info', '项目信息'],
                   ['github-integration', 'GitHub 仓库'],
-                  ['agent-access', 'Agent Token'],
+                  ['agent-access', 'Agents'],
                   ['team-members', '团队成员'],
                 ].map(([id, label]) => (
                   <a
@@ -1348,20 +1437,22 @@ export function SettingsApp() {
                 >
                   <div className="flex items-start justify-between gap-4">
                     <div>
-                      <p className="text-xs text-ink-faint">Agent access</p>
+                      <p className="text-xs text-ink-faint">Agents</p>
                       <h2 className="mt-1 text-xl font-semibold">
-                        CLI 与 Coding Agent
+                        项目里的 Agent
                       </h2>
                       <p className="mt-2 max-w-xl text-sm leading-6 text-ink-subtle">
-                        每位成员都可以签发自己的 Token，让 Codex
-                        或脚本领取任务、汇报进度并关联 GitHub PR。
+                        Agent
+                        是项目里的执行者：它领取卡片、推进开发、提交交付。你是它的委托人，负责签发
+                        Token、回答它的问题，并在需要时暂停或退役它。轮换 Token
+                        不会改变 Agent 的身份和它手上的工作。
                       </p>
                     </div>
                     <Bot className="size-5 text-ink-faint" />
                   </div>
                   <form
                     onSubmit={createAgentAccess}
-                    className="mt-5 grid gap-2 sm:grid-cols-[1fr_140px_auto]"
+                    className="mt-5 grid gap-2 sm:grid-cols-[1fr_1.4fr_140px_auto]"
                   >
                     <div className="relative">
                       <KeyRound className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-faint" />
@@ -1369,10 +1460,21 @@ export function SettingsApp() {
                         value={agentName}
                         onChange={(event) => setAgentName(event.target.value)}
                         maxLength={48}
-                        placeholder="Token 名称"
+                        placeholder="Agent 名称"
+                        aria-label="Agent 名称"
                         className="h-11 rounded-xl border-ink/15 pl-9 focus-visible:ring-0"
                       />
                     </div>
+                    <Input
+                      value={agentDescription}
+                      onChange={(event) =>
+                        setAgentDescription(event.target.value)
+                      }
+                      maxLength={500}
+                      placeholder="擅长什么（可选）"
+                      aria-label="Agent 说明"
+                      className="h-11 rounded-xl border-ink/15 focus-visible:ring-0"
+                    />
                     <select
                       value={agentExpiry}
                       onChange={(event) => setAgentExpiry(event.target.value)}
@@ -1393,17 +1495,18 @@ export function SettingsApp() {
                       ) : (
                         <KeyRound />
                       )}
-                      创建 Token
+                      创建 Agent
                     </Button>
                   </form>
                   <p className="mt-2 text-[11px] text-ink-faint">
-                    Token 标识：
-                    <code className="ml-1 font-mono text-ink-subtle">
-                      {user.login}_{agentName.trim() || 'tokenname'}
+                    在卡片上用
+                    <code className="mx-1 font-mono text-ink-subtle">
+                      @{user.login}/{agentName.trim() || 'name'}
                     </code>
+                    呼叫它
                     {selectedProject.role === 'owner'
-                      ? ' · 你可以管理项目内全部 Token'
-                      : ' · 你只能查看和撤销自己的 Token'}
+                      ? ' · 你可以管理项目内全部 Agent'
+                      : ' · 你只能管理自己委托的 Agent'}
                   </p>
                   {generatedToken && (
                     <div className="mt-4 rounded-2xl bg-ink p-4 text-background">
@@ -1440,55 +1543,129 @@ export function SettingsApp() {
                       <div className="grid place-items-center py-8">
                         <LoaderCircle className="size-4 animate-spin text-ink-faint" />
                       </div>
-                    ) : agentTokens.length === 0 ? (
+                    ) : agents.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-ink/15 px-4 py-7 text-center text-sm text-ink-faint">
-                        还没有 Agent Token。
+                        还没有 Agent。
                       </div>
                     ) : (
-                      agentTokens.map((token) => (
-                        <div
-                          key={token.id}
-                          className="flex items-center justify-between gap-3 rounded-2xl border border-ink/10 px-4 py-3"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <p className="truncate text-sm font-semibold">
-                                {token.label}
-                              </p>
-                              {token.revokedAt && (
-                                <Badge
-                                  variant="outline"
-                                  className="rounded-full text-[9px]"
-                                >
-                                  已撤销
-                                </Badge>
+                      agents.map((agent) => {
+                        const live = liveTokens(agent);
+                        return (
+                          <div
+                            key={agent.id}
+                            className={`rounded-2xl border border-ink/10 px-4 py-3 ${agent.status === 'retired' ? 'opacity-60' : ''}`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <Bot className="size-4 shrink-0 text-ink-faint" />
+                                  <p className="truncate text-sm font-semibold">
+                                    {agent.name}
+                                  </p>
+                                  <Badge
+                                    variant="outline"
+                                    className="rounded-full text-[9px]"
+                                  >
+                                    {agent.status === 'active' &&
+                                    live.length === 0
+                                      ? '没有有效 Token'
+                                      : AGENT_STATUS_LABELS[agent.status]}
+                                  </Badge>
+                                </div>
+                                <p className="mt-1 truncate text-[11px] text-ink-faint">
+                                  委托人 {agent.sponsor.name} ·{' '}
+                                  {agent.lastSeenAt
+                                    ? `最近活动 ${new Date(agent.lastSeenAt).toLocaleString()}`
+                                    : '尚未活动'}
+                                </p>
+                                {agent.description && (
+                                  <p className="mt-1 text-xs text-ink-subtle">
+                                    {agent.description}
+                                  </p>
+                                )}
+                              </div>
+                              {agent.status !== 'retired' && (
+                                <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() =>
+                                      void rotateAgentToken(agent.id)
+                                    }
+                                    className="rounded-full text-xs"
+                                  >
+                                    <KeyRound />
+                                    签发 Token
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() =>
+                                      void changeAgentStatus(
+                                        agent,
+                                        agent.status === 'active'
+                                          ? 'paused'
+                                          : 'active',
+                                      )
+                                    }
+                                    className="rounded-full text-xs"
+                                  >
+                                    {agent.status === 'active'
+                                      ? '暂停'
+                                      : '恢复'}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() =>
+                                      void changeAgentStatus(agent, 'retired')
+                                    }
+                                    className="rounded-full text-xs text-ink-faint hover:text-[#9d3026]"
+                                  >
+                                    退役
+                                  </Button>
+                                </div>
                               )}
                             </div>
-                            <p className="mt-1 truncate font-mono text-[11px] text-ink-faint">
-                              {token.prefix}… ·{' '}
-                              {token.lastUsedAt
-                                ? `最近使用 ${new Date(token.lastUsedAt).toLocaleDateString()}`
-                                : '尚未使用'}{' '}
-                              ·{' '}
-                              {token.expiresAt
-                                ? `${new Date(token.expiresAt).toLocaleDateString()} 到期`
-                                : '永不过期'}
-                            </p>
+                            {agent.status !== 'retired' && live.length > 0 && (
+                              <ul className="mt-2 space-y-1 border-t border-ink/5 pt-2">
+                                {live.map((token) => (
+                                  <li
+                                    key={token.id}
+                                    className="flex items-center justify-between gap-2"
+                                  >
+                                    <p className="truncate font-mono text-[11px] text-ink-faint">
+                                      {token.prefix}… ·{' '}
+                                      {token.lastUsedAt
+                                        ? `最近使用 ${new Date(token.lastUsedAt).toLocaleDateString()}`
+                                        : '尚未使用'}{' '}
+                                      ·{' '}
+                                      {token.expiresAt
+                                        ? `${new Date(token.expiresAt).toLocaleDateString()} 到期`
+                                        : '永不过期'}
+                                    </p>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-sm"
+                                      onClick={() =>
+                                        void revokeAgentAccess(token.id)
+                                      }
+                                      className="shrink-0 rounded-full text-ink-faint hover:text-[#9d3026]"
+                                      aria-label={`撤销 ${agent.label} 的 Token ${token.prefix}`}
+                                    >
+                                      <Trash2 />
+                                    </Button>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                           </div>
-                          {token.canRevoke && !token.revokedAt && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              onClick={() => void revokeAgentAccess(token.id)}
-                              className="shrink-0 rounded-full text-ink-faint hover:text-[#9d3026]"
-                              aria-label={`撤销 ${token.label}`}
-                            >
-                              <Trash2 />
-                            </Button>
-                          )}
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </section>
