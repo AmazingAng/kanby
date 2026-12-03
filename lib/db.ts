@@ -1542,13 +1542,12 @@ export async function updateAcceptanceCriterion(
     if (
       verifier === 'human' &&
       pending &&
-      pending.acceptor_user_id !== actor.actorId &&
-      (await getProjectRole(projectId, actor.actorId)) !== 'owner'
+      !(await getProjectRole(projectId, actor.actorId))
     )
       throw new CriterionVerificationError(
         403,
         'requires_designated_acceptor',
-        '请由指定验收人或项目负责人处理',
+        '请由当前项目成员验证',
       );
     if (
       input.evidence !== undefined &&
@@ -1596,7 +1595,7 @@ export async function updateAcceptanceCriterion(
            AND EXISTS (
              SELECT 1 FROM tasks
              WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ?
-           )`,
+           ) ${checking && verifier === 'human' ? 'AND EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)' : ''}`,
       )
       .bind(
         nextBody,
@@ -1616,6 +1615,7 @@ export async function updateAcceptanceCriterion(
         taskId,
         projectId,
         input.expectedTaskUpdatedAt,
+        ...(checking && verifier === 'human' ? [projectId, actor.actorId] : []),
       ),
     db
       .prepare(

@@ -353,11 +353,7 @@ Page({
         task: taskView(result.task),
         reviews: (result.reviews || []).map((review) => ({
           ...review,
-          canReview:
-            review.reviewerId === this.data.user?.id ||
-            this.data.projects.some(
-              (p) => p.id === context.projectId && p.role === 'owner',
-            ),
+          canReview: this.data.projects.some((p) => p.id === context.projectId),
           stateLabel: {
             pending: '待验收',
             stale: '交付已变化，请重新提交',

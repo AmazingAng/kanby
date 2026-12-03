@@ -439,12 +439,12 @@ const mutations = [
     testName: 'rechecks the delivery inside the approval batch',
   },
   {
-    name: 'submission approval is restricted to the reviewer or owner',
+    name: 'ordinary project members can take over approval',
     file: 'lib/task-submissions.ts',
-    from: "(member.role === 'owner' || reviewerUserId === submission.acceptor_user_id)",
-    to: 'true',
-    test: 'tests/task-submissions.test.ts',
-    testName: 'keeps direct human completion available',
+    from: 'return Boolean(member);',
+    to: "return member?.role === 'owner';",
+    test: 'tests/agent-approval.test.ts',
+    testName: 'records a regular member taking over',
   },
 
   {

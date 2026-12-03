@@ -4715,12 +4715,7 @@ export function KanbanApp({
                                 item.verifier === 'ci' ||
                                 (item.verifier === 'human' &&
                                   !item.completed &&
-                                  !(criterionProof[item.id] ?? '').trim()) ||
-                                (item.verifier === 'human' &&
-                                  Boolean(editedTask.submission) &&
-                                  auth?.user?.id !==
-                                    editedTask.submission?.acceptorId &&
-                                  activeProject?.role !== 'owner')
+                                  !(criterionProof[item.id] ?? '').trim())
                               }
                               onCheckedChange={(checked) =>
                                 void updateAcceptanceItem(item, {
@@ -4823,10 +4818,7 @@ export function KanbanApp({
                                 ))}
                               {item.verifier === 'human' &&
                                 !item.completed &&
-                                (!editedTask.submission ||
-                                  auth?.user?.id ===
-                                    editedTask.submission.acceptorId ||
-                                  activeProject?.role === 'owner') && (
+                                activeProject?.role && (
                                   <Input
                                     className="h-7 w-full sm:w-48"
                                     maxLength={1000}
@@ -5389,8 +5381,7 @@ export function KanbanApp({
                           </Button>
                         </output>
                       )}
-                      {(auth?.user?.id === editedTask.submission.acceptorId ||
-                        activeProject?.role === 'owner') &&
+                      {activeProject?.role &&
                         (reviewDecision ? (
                           <div className="space-y-2.5">
                             <Label htmlFor="task-review-text">

@@ -247,7 +247,7 @@ describe('agent submission and human acceptance', () => {
         evidence: approvalEvidence,
       },
     };
-    expect((await human('peer', request)).status).toBe(403);
+    expect((await human('nonmember', request)).status).toBe(403);
     expect(
       (
         await human('reviewer', {
@@ -974,8 +974,7 @@ describe('agent submission and human acceptance', () => {
         }),
       );
     };
-    expect((await verify('peer', review.id)).status).toBe(403);
-    expect((await verify('reviewer', review.id)).status).toBe(200);
+    expect((await verify('peer', review.id)).status).toBe(200);
     expect(
       (
         await human('reviewer', {
@@ -1045,7 +1044,7 @@ describe('agent submission and human acceptance', () => {
       (await agent('submit', { evidence: [evidence], to: '@bob' })).status,
     ).toBe(200);
     expect(task().turn_since).toBe(since);
-    const denied = await human('peer', {
+    const denied = await human('nonmember', {
       action: 'approve',
       updatedAt: task().updated_at,
     });
@@ -1094,7 +1093,7 @@ describe('agent submission and human acceptance', () => {
     ).toMatchObject({ body: 'Add test results' });
   });
 
-  it('keeps direct human completion available and rejects another member through edit and drag', async () => {
+  it('keeps direct human completion available and supports a peer takeover through drag', async () => {
     expect(
       (await agent('submit', { evidence: [evidence], to: '@bob' })).status,
     ).toBe(200);
@@ -1106,14 +1105,12 @@ describe('agent submission and human acceptance', () => {
       status: 'shipped',
       updatedAt: task().updated_at,
     };
-    expect((await human('peer', edit, 'PUT')).status).toBe(403);
+    expect((await human('nonmember', edit, 'PUT')).status).toBe(403);
     const items = [
       { id, status: 'shipped', position: 0, updatedAt: task().updated_at },
     ];
-    expect((await human('peer', { items })).status).toBe(403);
-    expect((await human('user-1', { items, movedTaskId: id })).status).toBe(
-      200,
-    );
+    expect((await human('nonmember', { items })).status).toBe(403);
+    expect((await human('peer', { items, movedTaskId: id })).status).toBe(200);
     expect(task().status).toBe('shipped');
     expect(
       db.sqlite

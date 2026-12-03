@@ -832,18 +832,12 @@ export async function prepareTaskReview(
   if (
     !actor ||
     !reviewerUserId ||
-    !(await mayDecideSubmission(
-      db,
-      projectId,
-      actor,
-      submission,
-      reviewerUserId,
-    ))
+    !(await mayDecideSubmission(db, projectId, actor, reviewerUserId))
   )
     throw new TaskSubmissionError(
       403,
       'requires_designated_acceptor',
-      '请由指定验收人或项目负责人处理',
+      '请由当前项目成员或其有写权限的 Agent 处理',
     );
   const task = await getReviewTask(db, projectId, taskId);
   if (!task) throw notFound();
@@ -881,8 +875,7 @@ export async function prepareTaskReview(
 }
 
 /**
- * Who may decide a pending delivery: its designated acceptor (member or
- * agent), or a project owner. Explicit Agent decisions use their sponsor's
+ * Any current project member may decide a pending delivery. Explicit Agent decisions use their sponsor's
  * member authority in every project mode, while retaining Agent audit identity.
  * Automatic system acceptance remains limited to autonomous projects.
  */
@@ -890,7 +883,6 @@ async function mayDecideSubmission(
   db: D1Database,
   projectId: string,
   actor: TaskActivityActor,
-  submission: SubmissionRow,
   reviewerUserId: string,
 ) {
   if (actor.source === 'system')
@@ -901,10 +893,7 @@ async function mayDecideSubmission(
     )
     .bind(projectId, reviewerUserId)
     .first<{ role: string }>();
-  return Boolean(
-    member &&
-    (member.role === 'owner' || reviewerUserId === submission.acceptor_user_id),
-  );
+  return Boolean(member);
 }
 
 /** Binds reviewerValues(actor, submissionId). */
@@ -913,7 +902,7 @@ function reviewerSql(fresh: boolean) {
     LEFT JOIN project_members pm ON pm.project_id = s.project_id AND pm.user_id = ?
     WHERE s.task_id = tasks.id AND s.id = ? AND s.status = 'pending'
       AND ((? = 'system' AND EXISTS (SELECT 1 FROM projects p WHERE p.id = s.project_id AND p.autonomy = 'autonomous'))
-        OR (? IN ('user','agent') AND pm.user_id IS NOT NULL AND (s.acceptor_user_id = pm.user_id OR pm.role = 'owner')))
+        OR (? IN ('user','agent') AND pm.user_id IS NOT NULL))
       ${fresh ? `AND (${versionMatchesSql}) AND (${checklistCompleteSql})` : ''})`;
 }
 

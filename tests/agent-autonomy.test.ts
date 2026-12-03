@@ -90,8 +90,7 @@ describe('agent autonomy levels', () => {
       turn_reason: 'awaiting_acceptance',
     });
 
-    // An unrelated member's Agent cannot approve this delivery. The reviewer's
-    // own Agent or a project-owner Agent may explicitly approve via CLI.
+    // A peer member can take over the return through their Agent.
     database.exec(
       "INSERT INTO users(id,login,name,created_at,updated_at) VALUES ('peer','peer','Peer',1,1); INSERT INTO project_members VALUES ('project-1','peer','member',1)",
     );
@@ -105,10 +104,7 @@ describe('agent autonomy levels', () => {
     database.sqlite
       .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
       .run('peer', outsiderId);
-    expect((await act(outsider, 'accept')).body.error?.code).toBe(
-      'requires_designated_acceptor',
-    );
-    const returned = await act(reviewer, 'return', {
+    const returned = await act(outsider, 'return', {
       note: 'Add a test for the empty case',
     });
     expect(returned.status).toBe(200);

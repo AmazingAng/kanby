@@ -158,15 +158,33 @@ it('allows an owner agent to explicitly take over approval, including its own su
     reviewerUserId: 'user-1',
   });
 });
-it('denies unrelated member agents and read-only, expired or revoked keys', async () => {
+it('records a regular member taking over through their Agent', async () => {
   await submit();
-  db.sqlite
-    .prepare('UPDATE agent_tokens SET user_id=? WHERE id=?')
-    .run('peer', reviewerKey);
   db.sqlite
     .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
     .run('peer', reviewerKey);
-  expect((await approve()).status).toBe(403);
+  expect((await approve()).status).toBe(200);
+  const row = db.sqlite
+    .prepare(
+      "SELECT actor_id, metadata FROM task_events WHERE kind='submission.accepted'",
+    )
+    .get() as { actor_id: string; metadata: string };
+  expect(row.actor_id).toBe(reviewerKey);
+  expect(JSON.parse(row.metadata)).toMatchObject({
+    takeover: true,
+    reviewerUserId: 'peer',
+    credentialId: reviewerKey,
+  });
+});
+it('denies nonmember agents and read-only, expired or revoked keys', async () => {
+  await submit();
+  db.sqlite
+    .prepare('UPDATE agent_tokens SET user_id=? WHERE id=?')
+    .run('former-member', reviewerKey);
+  db.sqlite
+    .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
+    .run('former-member', reviewerKey);
+  expect((await approve()).status).toBe(401);
   db.sqlite
     .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
     .run('reviewer', reviewerKey);
@@ -286,7 +304,7 @@ it('replays an approved submission once and does not require the developer claim
       .get(),
   ).toEqual({ n: 1 });
 });
-it('stage approval rejects unrelated members, stale revisions and scoped delivery changes', async () => {
+it('peer takeover rejects stale revisions and scoped delivery changes', async () => {
   const id = '33333333-3333-4333-8333-333333333333';
   db.exec(
     "INSERT INTO task_acceptance_items(id,project_id,task_id,body,completed,verifier,position,created_by,created_at,updated_at) VALUES ('c','project-1','task-00000001','C',1,'human',0,'reviewer',1,1)",
@@ -313,16 +331,6 @@ it('stage approval rejects unrelated members, stale revisions and scoped deliver
   db.sqlite
     .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
     .run('peer', reviewerKey);
-  expect(
-    (await stage({ action: 'approve', id, revision: 1, note: 'verified' }))
-      .status,
-  ).toBe(403);
-  db.sqlite
-    .prepare("UPDATE agent_tokens SET user_id='reviewer' WHERE id=?")
-    .run(reviewerKey);
-  db.sqlite
-    .prepare('UPDATE agents SET sponsor_user_id=? WHERE id=?')
-    .run('reviewer', reviewerKey);
   expect(
     (await stage({ action: 'approve', id, revision: 9, note: 'verified' }))
       .status,

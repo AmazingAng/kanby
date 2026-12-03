@@ -130,7 +130,7 @@ it('rejects agent approval without a live scoped token', async () => {
     runStageReview('project-1', agentActor, decision('approve')),
   ).rejects.toMatchObject({ code: 'requires_designated_acceptor' });
 });
-it('limits decisions to reviewer or owner, including after project membership removal', async () => {
+it('allows a current member to take over after the designated reviewer leaves', async () => {
   const peer = member('peer');
   const reviewer = member('reviewer');
   await runStageReview('project-1', actor, {
@@ -138,15 +138,15 @@ it('limits decisions to reviewer or owner, including after project membership re
     ...base,
     reviewerId: 'reviewer',
   });
-  await expect(
-    runStageReview('project-1', peer, decision('approve')),
-  ).rejects.toMatchObject({ status: 403 });
   db.sqlite
     .prepare("DELETE FROM project_members WHERE user_id='reviewer'")
     .run();
   await expect(
     runStageReview('project-1', reviewer, decision('approve')),
   ).rejects.toMatchObject({ status: 403 });
+  expect(
+    (await runStageReview('project-1', peer, decision('approve'))).state,
+  ).toBe('accepted');
 });
 it('isolates snapshots to selected PRs and check contracts and rejects changed delivery', async () => {
   check('c');

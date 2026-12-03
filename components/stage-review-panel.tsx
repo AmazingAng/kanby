@@ -268,6 +268,7 @@ export function StageReviewPanel(props: Props) {
       )}
       {reviews.map((review) => {
         const mayReview = props.owner || props.userId === review.reviewerId;
+        const mayDecide = props.members.some((m) => m.id === props.userId);
         const mayResubmit =
           mayReview ||
           (review.submitterKind === 'human' &&
@@ -327,7 +328,7 @@ export function StageReviewPanel(props: Props) {
               </p>
             )}
             {!props.shipped &&
-              ((mayReview && review.status === 'pending') ||
+              ((mayDecide && review.status === 'pending') ||
                 (mayResubmit &&
                   ['stale', 'returned'].includes(review.state))) && (
                 <>
@@ -341,7 +342,7 @@ export function StageReviewPanel(props: Props) {
                     placeholder="通过／需修改的原因；重新提交时填写当前版本的交付证据"
                   />
                   <div className="flex flex-wrap gap-2">
-                    {mayReview && review.status === 'pending' && (
+                    {mayDecide && review.status === 'pending' && (
                       <>
                         <button
                           type="button"
