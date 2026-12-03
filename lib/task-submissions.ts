@@ -224,6 +224,7 @@ function reviewNotification(
   reasonLabel: string | null,
   note: string | null,
   actorId?: string,
+  receiptFor?: string,
 ): TaskNotification {
   return {
     projectId,
@@ -237,6 +238,7 @@ function reviewNotification(
     kind,
     actorName,
     actorId,
+    receiptFor,
     recipients: [recipient],
     reasonLabel,
     note,
@@ -673,6 +675,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
               '待验收',
               input.note,
               submitter.userId,
+              github ? undefined : submitter.userId,
             ),
           ),
         ]),
@@ -1057,6 +1060,7 @@ export function finalizeTaskReview(
               null,
               returned.reason,
               actor.actorId,
+              review.reviewerUserId,
             ),
           ),
         ]

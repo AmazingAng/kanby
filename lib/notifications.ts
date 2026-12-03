@@ -13,7 +13,8 @@ export type NotificationEventKind =
   | 'turn.rejected'
   | 'submission.stale'
   | 'mention'
-  | 'stage.review';
+  | 'stage.review'
+  | 'handoff.receipt';
 
 export type NotificationChannelRecord = {
   id: string;
@@ -304,6 +305,7 @@ export type TaskNotification = {
   kind: NotificationEventKind;
   actorName: string;
   actorId?: string;
+  receiptFor?: string;
   recipients: { userId: string; name: string }[];
   reasonLabel: string | null;
   note: string | null;
@@ -338,6 +340,8 @@ function notificationHeadline(
   event: TaskNotification,
   recipientNames: string[],
 ) {
+  if (event.kind === 'handoff.receipt')
+    return `${event.taskRef} 交接回执 · ${event.reasonLabel}`;
   const who = recipientNames.join('、');
   return event.kind === 'stage.review'
     ? `${event.taskRef} ${event.reasonLabel ?? '阶段验收更新'}`
@@ -653,9 +657,9 @@ export async function sendTaskNotification(
       `SELECT id, project_id, user_id, kind, webhook_url, secret, enabled, updated_at
        FROM notification_channels
        WHERE project_id = ? AND enabled = 1
-         AND (user_id IS NULL OR user_id IN (SELECT value FROM json_each(?)))`,
+         AND ((user_id IS NULL AND ? <> 'handoff.receipt') OR user_id IN (SELECT value FROM json_each(?)))`,
     )
-    .bind(event.projectId, JSON.stringify(recipientIds))
+    .bind(event.projectId, event.kind, JSON.stringify(recipientIds))
     .all<ChannelRow>()
     .then((result) => openChannels(result.results));
   const decisions = await throttleRecipients(

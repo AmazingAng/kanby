@@ -108,7 +108,8 @@ kanby task handoff <ref> --to @alice --reason awaiting_acceptance --note "看这
 ## 7. 通知
 
 - 触发：轮次交给你（含交给你的 agent）、你被 @、验收被打回（`turn.rejected`）。人自己交给自己不通知；agent 交给主人要通知。
-- 投递：项目群机器人收到所有事件（文本里写被通知人名字）；被通知人若配置了个人机器人，再单独推一份。
+- 投递：项目群机器人收到交接和提及通知（文本里写被通知人名字）；被通知人若配置了个人机器人，再单独推一份。
+- 跨成员交接会给发起人发个人回执。Agent 代为交接时，回执发给它所属的成员。回执记录接收方个人渠道的发送结果，渠道确认发送后仍无法得知对方是否已读。只发到项目群、受到限流或重试失败时，卡片动态也会显示相应结果。
 - 格式：飞书自定义机器人 `{"msg_type":"text","content":{"text":...}}`，配置了签名密钥时带 `timestamp`+`sign`（HmacSHA256，key=`timestamp\nsecret`）；企业微信群机器人 `{"msgtype":"text","text":{"content":...}}`。文本含卡号、标题、原因、交接说明、深链接。
 - 安全：只允许 `https://open.feishu.cn`、`https://open.larksuite.com`、`https://qyapi.weixin.qq.com` 的 webhook（防 SSRF）；webhook 和签名密钥存 D1，只有配置者/owner 可改，API 永不回显完整值，日志不打印 URL；仓库里不放任何真实 webhook。
 - 尽力而为：通过 `cloudflare:workers` 的 `waitUntil` 在响应后发送（不可用时同步发送，超时 4 秒）；失败写 `notification_deliveries` 和 `console.error`，不影响主请求。

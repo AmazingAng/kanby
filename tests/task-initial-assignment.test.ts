@@ -124,7 +124,11 @@ describe('initial task assignment', () => {
     expect(queue).toEqual(
       expect.arrayContaining([expect.objectContaining({ taskId: task.id })]),
     );
-    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveBeenCalledWith(
+      'user-1',
+      expect.stringContaining('交接回执'),
+    );
     expect(sent).toHaveBeenCalledWith(
       primary,
       expect.stringContaining(`${origin}/project-one/board?task=KANBY-1`),
@@ -156,7 +160,11 @@ describe('initial task assignment', () => {
       owner: { id: primary },
       turn: { user: { id: secondary } },
     });
-    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveBeenCalledWith(
+      'user-1',
+      expect.stringContaining('交接回执'),
+    );
     expect(sent).toHaveBeenCalledWith(secondary, expect.any(String));
   });
 
@@ -179,7 +187,11 @@ describe('initial task assignment', () => {
       owner: { id: secondary },
       turn: { user: { id: primary } },
     });
-    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveBeenCalledWith(
+      'user-1',
+      expect.stringContaining('交接回执'),
+    );
   });
 
   it('preserves an explicit clear before the first owner change', async () => {
@@ -323,7 +335,11 @@ describe('initial task assignment', () => {
     expect(completed.status).toBe(200);
     db.exec('UPDATE task_event_outbox SET next_attempt_at = 0');
     await runTaskSubmissionNotifications();
-    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveBeenLastCalledWith(
+      'user-1',
+      expect.stringContaining('已停止投递'),
+    );
     expect(
       db.sqlite.prepare('SELECT COUNT(*) AS n FROM task_event_outbox').get(),
     ).toEqual({ n: 0 });
@@ -366,7 +382,11 @@ describe('initial task assignment', () => {
         turn.turn_since,
       );
     await runTaskSubmissionNotifications();
-    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveBeenLastCalledWith(
+      'user-1',
+      expect.stringContaining('已停止投递'),
+    );
     expect(
       db.sqlite.prepare('SELECT COUNT(*) AS n FROM task_event_outbox').get(),
     ).toEqual({ n: 0 });
@@ -393,7 +413,11 @@ describe('initial task assignment', () => {
       .find((response) => response.ok)!
       .json()) as { task: TaskRecord };
     expect(winner.turn?.user.id).toBe(winner.owner.id);
-    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveBeenCalledWith(
+      'user-1',
+      expect.stringContaining('交接回执'),
+    );
     expect(sent).toHaveBeenCalledWith(winner.owner.id, expect.any(String));
   });
 });

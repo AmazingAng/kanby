@@ -88,6 +88,7 @@ export function prepareTaskInitialTurn(
                 kind,
                 actorName,
                 actorId: actor.userId,
+                receiptFor: actor.userId,
                 recipients: [{ userId: recipient.id, name: recipient.name }],
                 reasonLabel: turn.reasonLabel,
                 note: null,

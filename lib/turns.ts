@@ -408,6 +408,7 @@ export async function setTaskTurn(input: {
             kind,
             actorName,
             actorId: input.actor.userId,
+            receiptFor: input.actor.userId,
             recipients: [{ userId: target.userId, name: targetLabelText }],
             reasonLabel: TURN_REASON_LABELS[reason],
             note,
