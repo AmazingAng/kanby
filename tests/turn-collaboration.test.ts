@@ -12,6 +12,7 @@ import {
 import { POST as commentPOST } from '@/app/api/task-events/route';
 import { POST as turnPOST } from '@/app/api/task-turn/route';
 import { GET as turnsGET } from '@/app/api/turns/route';
+import type { nextRecommendations } from '@/lib/next-recommendations';
 import { GET as nextGET } from '@/app/api/v1/next/route';
 import { GET as tasksGET, PATCH } from '@/app/api/v1/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
@@ -1304,5 +1305,112 @@ describe('unread paging and D1 parameter limits', () => {
         .prepare('SELECT 1')
         .bind(...Array.from({ length: 101 }, () => 1)),
     ).toThrow('at most 100 bound parameters');
+  });
+});
+
+describe('agent next recommendations', () => {
+  const next = async () => {
+    const response = await nextGET(agentGet(aliceToken, '/api/v1/next'));
+    return (
+      await response.json<{
+        data: Awaited<ReturnType<typeof nextRecommendations>>;
+      }>()
+    ).data;
+  };
+  const claim = (id: string, token: string, expires: number) =>
+    database.sqlite
+      .prepare(`INSERT INTO task_agent_claims
+      (task_id, project_id, token_id, agent_name, lease_expires_at, created_at, updated_at)
+      VALUES (?, 'project-1', ?, 'agent', ?, 1, 1)`)
+      .run(id, token, expires);
+
+  it('ranks direct work, own claims and open work globally, with a five-card alternative limit', async () => {
+    for (let n = 2; n <= 111; n++)
+      seedTask(database, { id: 'card-' + n, updatedAt: n });
+    const sql = database.sqlite;
+    sql.exec(`UPDATE tasks SET turn_kind='agent', turn_user_id='user-1', turn_reason='developing', turn_since=created_at WHERE created_at BETWEEN 2 AND 104;
+      UPDATE tasks SET due='2026-12-02' WHERE id IN ('card-103','card-104');
+      UPDATE tasks SET due='2026-01-01' WHERE id='card-105'`);
+    const before = await next();
+    expect(before.recommendation).toMatchObject({
+      taskId: 'card-103',
+      action: 'turn',
+    });
+    expect(
+      before.alternatives.map((x: { taskId: string }) => x.taskId),
+    ).toEqual(['card-104', 'card-2', 'card-3', 'card-4', 'card-5']);
+    sql.exec(
+      'UPDATE tasks SET archived_at=1 WHERE created_at BETWEEN 2 AND 103',
+    );
+    claim('card-106', aliceTokenId, Date.now() + 60000);
+    claim('card-107', aliceTokenId, 1);
+    claim('card-108', bobTokenId, Date.now() + 60000);
+    const mention = sql.prepare(`INSERT INTO task_mentions
+      (id,project_id,task_id,event_id,target_user_id,target_token_id,target_kind,created_by,created_at)
+      VALUES (?, 'project-1','card-104',?,'user-1',?,'agent','user-2',1)`);
+    for (const id of ['one', 'two']) mention.run(id, id, aliceTokenId);
+    const queue = await next();
+    expect(queue.recommendation).toBeTruthy();
+    const choices = [queue.recommendation!, ...queue.alternatives];
+    expect(choices.map((x) => [x.taskId, x.action])).toEqual([
+      ['card-104', 'mention'],
+      ['card-106', 'resume'],
+      ['card-107', 'reclaim'],
+      ['card-105', 'claim'],
+      ['card-109', 'claim'],
+      ['card-110', 'claim'],
+    ]);
+    expect(
+      choices.every(
+        (x) =>
+          x.reason && x.nextAction && x.command.startsWith('kanby task get '),
+      ),
+    ).toBe(true);
+    expect((await next()).alternatives).toEqual(queue.alternatives);
+    expect(
+      sql.prepare('SELECT count(*) AS n FROM task_agent_claims').get(),
+    ).toEqual({ n: 3 });
+    expect(
+      sql.prepare('SELECT count(*) AS n FROM task_read_cursors').get(),
+    ).toEqual({ n: 0 });
+  });
+
+  it('keeps personal requests in the inbox and excludes unavailable cards', async () => {
+    for (const id of [
+      'other-agent',
+      'shipped',
+      'archived',
+      'elsewhere',
+      'claimed',
+    ])
+      seedTask(database, { id });
+    database.sqlite
+      .exec(`UPDATE tasks SET turn_kind='member',turn_user_id='user-1',turn_reason='awaiting_decision' WHERE id='task-00000001';
+      UPDATE tasks SET turn_kind='agent',turn_user_id='user-2',turn_reason='developing' WHERE id='other-agent';
+      UPDATE tasks SET status='shipped' WHERE id='shipped';
+      UPDATE tasks SET archived_at=1 WHERE id='archived';
+      UPDATE tasks SET project_id='project-2' WHERE id='elsewhere'`);
+    claim('claimed', bobTokenId, Date.now() + 60000);
+    expect(await next()).toMatchObject({
+      recommendation: null,
+      alternatives: [],
+      emptyReason: expect.any(String),
+      turns: [{ taskId: 'task-00000001' }],
+    });
+    database.sqlite.exec(
+      "UPDATE tasks SET turn_reason='developing', turn_since=created_at WHERE id='task-00000001'",
+    );
+    expect((await next()).recommendation).toMatchObject({
+      taskId: 'task-00000001',
+      action: 'claim',
+    });
+    database.sqlite
+      .prepare("UPDATE agent_tokens SET scopes='task:read' WHERE id=?")
+      .run(aliceTokenId);
+    expect(await next()).toMatchObject({
+      recommendation: null,
+      alternatives: [],
+      emptyReason: expect.stringContaining('权限'),
+    });
   });
 });

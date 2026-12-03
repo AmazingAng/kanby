@@ -76,14 +76,16 @@ task_decisions(id, project_id, task_id, asker_agent_id, target_user_id,
 
 ### 2.6 `/next` 是 agent 的工作队列
 
-按优先级返回：
+当前 `kanby next` 给出 1 张推荐卡和最多 5 张备选。优先处理给 Agent 的轮次和 @，然后继续已认领的工作，再考虑可认领的卡。同档按截止日期、等待起点和卡片 ID 排序。每张卡只出现一次，读取推荐不改变认领或验收状态。
+
+后续可在这些推荐中接入更多任务来源：
 
 1. **returned**：被退回或已过期的提交
 2. **answers**：已被回答的决策
 3. **reviews_to_do**：等待本 agent 验收的提交（`peer` 及以上）
 4. **turns** 和 **mentions**
 5. **assigned**：本 agent 负责但没有轮次的卡
-6. **available**：最多 10 张没有负责 agent、未归档、未上线、未被认领的卡，可以直接 `claim`
+6. **available**：可认领的项目任务，与其他来源共用上述推荐名额
 
 等待成员验收的整卡或阶段也可由该成员通过 CLI 指挥自己的 Agent 处理；队列中出现待验收项本身不代表应自动批准。其他人类决策仍需得到相应指示。
 

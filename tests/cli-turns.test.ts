@@ -213,6 +213,14 @@ describe('turn-based CLI commands', () => {
     expect(read()).not.toEqual(before);
   });
 
+  it('prints a recommendation with a usable read command and omits an empty alternatives section', async () => {
+    const result = await runCli(['next']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('推荐\nKANBY-7  CLI turn');
+    expect(result.stdout).toContain('kanby task get KANBY-7');
+    expect(result.stdout).not.toContain('备选');
+  });
+
   it('hands off, comments with mentions, and shows the queue with new content', async () => {
     const handoff = await runCli([
       'task',
@@ -264,8 +272,11 @@ describe('turn-based CLI commands', () => {
     const next = await runCli(['next']);
     expect(next.status).toBe(0);
     expect(next.stdout).toContain('Alice 的 codex');
-    expect(next.stdout).toMatch(/KANBY-7\t开发中\tAlice\twaiting \d+m\t1 new/);
-    expect(next.stdout).toContain('Mentions:');
+    expect(next.stdout).toContain('轮次 1');
+    expect(next.stdout).toContain('kanby next --json');
+    const queue = JSON.parse((await runCli(['next', '--json'])).stdout);
+    expect(queue.turns[0]).toMatchObject({ ref: 'KANBY-7', unreadCount: 1 });
+    expect(queue.mentions).toHaveLength(1);
 
     const peek = await runCli(['task', 'get', 'KANBY-7', '--no-mark-read']);
     expect(peek.stdout).toContain('Turn: Alice · 开发中 (developing)');
@@ -316,7 +327,7 @@ it('CLI creates/replays/lists stage requests through the real HTTP boundary and 
   const plain = await runCli(['task', 'context', 'KANBY-7']);
   expect(plain.stdout).toContain('Stage reviews:');
   const next = await runCli(['next']);
-  expect(next.stdout).toContain('阶段验收 C dev');
+  expect(next.stdout).toContain('阶段验收 1');
   writeFileSync(
     planPath,
     JSON.stringify({

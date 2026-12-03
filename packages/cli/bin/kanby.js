@@ -363,6 +363,23 @@ function eventLine(event) {
 
 function nextLines(data) {
   const lines = [`${data.agent.label}`];
+  if ('recommendation' in data) {
+    const describe = (item) => `${item.ref}  ${item.title}
+  ${item.reason}。${item.nextAction}
+  ${item.command}`;
+    lines.push(
+      data.recommendation
+        ? '\n推荐\n' + describe(data.recommendation)
+        : data.emptyReason,
+    );
+    if (data.alternatives.length)
+      lines.push('\n备选', ...data.alternatives.map(describe));
+    if (data.turns.length || data.reviews?.length || data.mentions.length)
+      lines.push(
+        `\n收件箱 · 轮次 ${data.turns.length} · 阶段验收 ${data.reviews?.length ?? 0} · @ ${data.mentions.length}（kanby next --json 查看详情）`,
+      );
+    return lines.join('\n');
+  }
   lines.push(
     data.turns.length ? '\nYour turn:' : '\nYour turn: nothing waiting',
   );

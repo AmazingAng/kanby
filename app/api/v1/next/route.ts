@@ -1,4 +1,5 @@
 import { authenticateAgent } from '@/lib/agent';
+import { nextRecommendations } from '@/lib/next-recommendations';
 import { listTurnQueue, unreadCounts } from '@/lib/turns';
 
 export const dynamic = 'force-dynamic';
@@ -23,11 +24,14 @@ export async function GET(request: Request) {
       },
       { status: 401 },
     );
-  const items = await listTurnQueue({
-    projectId: identity.projectId,
-    userId: identity.userId,
-    tokenId: identity.tokenId,
-  });
+  const [suggestions, items] = await Promise.all([
+    nextRecommendations(identity),
+    listTurnQueue({
+      projectId: identity.projectId,
+      userId: identity.userId,
+      tokenId: identity.tokenId,
+    }),
+  ]);
   const counts = await unreadCounts(
     identity.projectId,
     items.map((item) => item.taskId),
@@ -43,6 +47,7 @@ export async function GET(request: Request) {
     {
       ok: true,
       data: {
+        ...suggestions,
         member: {
           id: identity.userId,
           login: identity.userLogin,

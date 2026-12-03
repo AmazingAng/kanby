@@ -61,7 +61,7 @@ command leaves your unread cursor unchanged.
 CLI 0.7.0+ with a server that provides `/api/v1/next`:
 
 ```bash
-kanby next                         # cards waiting on you or your member, @mentions, new replies
+kanby next                         # one recommended card and up to five alternatives; --json also includes the inbox
 kanby task get <ref>               # turn, thread and what is new since your last read
 kanby task comment <ref> "@alice 迁移要不要拆两步？"
 kanby task mention <ref> @bob/agent "请复核第 3 点"

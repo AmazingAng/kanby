@@ -262,7 +262,7 @@ export async function getTaskTurn(projectId: string, taskId: string) {
   return row ? (mapTurn(row) ?? null) : null;
 }
 
-function taskRef(row: { id: string; task_number: number | null }) {
+export function taskRef(row: { id: string; task_number: number | null }) {
   return row.task_number ? `KANBY-${row.task_number}` : row.id.slice(0, 8);
 }
 
