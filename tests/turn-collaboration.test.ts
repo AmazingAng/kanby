@@ -378,6 +378,140 @@ describe('handoff', () => {
     expect(tasks.data[0]!.turn.user.login).toBe('alice');
   });
 
+  it('privately confirms a cross-member handoff once and retries the sender independently', async () => {
+    vi.spyOn(wechatProvider, 'activeUsers').mockImplementation(
+      async (ids) => new Set(ids),
+    );
+    let failReceipt = true;
+    const wechat = vi
+      .spyOn(wechatProvider, 'send')
+      .mockImplementation(async (user) =>
+        user === 'user-1' && failReceipt ? 'network unavailable' : null,
+      );
+    seedChannel(database, 'group', null, 'feishu', feishuUrl);
+    const transfer = () =>
+      PATCH(
+        agentRequest(
+          aliceToken,
+          {
+            id: 'task-00000001',
+            action: 'handoff',
+            to: '@bob',
+            reason: 'awaiting_review',
+          },
+          'receipt-replay-key',
+        ),
+      );
+    expect((await transfer()).status).toBe(200);
+    expect((await transfer()).status).toBe(200);
+    expect(wechat.mock.calls.map(([user]) => user)).toEqual([
+      'user-2',
+      'user-1',
+    ]);
+    expect(wechat.mock.calls[1]?.[1]).toContain('交接回执 · 已交给 Bob');
+    expect(wechat.mock.calls[1]?.[1]).toContain('个人渠道已接受通知');
+    expect(wechat.mock.calls[1]?.[1]).toContain('/project-one/board?task=');
+    failReceipt = false;
+    database.sqlite.exec('UPDATE task_event_outbox SET next_attempt_at=0');
+    await Promise.all([
+      runTaskSubmissionNotifications(),
+      runTaskSubmissionNotifications(),
+    ]);
+    expect(wechat.mock.calls.map(([user]) => user)).toEqual([
+      'user-2',
+      'user-1',
+      'user-1',
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sentBodies())).not.toContain('交接回执');
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM task_events WHERE kind='handoff.receipt'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+  });
+
+  it('distinguishes group-only delivery from a personal acknowledgement', async () => {
+    seedChannel(database, 'group', null, 'feishu', feishuUrl);
+    seedChannel(database, 'sender', 'user-1', 'wecom', wecomUrl);
+    expect(
+      (
+        await patch(aliceToken, {
+          id: 'task-00000001',
+          action: 'handoff',
+          to: '@bob',
+        })
+      ).status,
+    ).toBe(200);
+    const deliveries = sentBodies();
+    expect(deliveries.map((d) => d.url)).toEqual([feishuUrl, wecomUrl]);
+    expect(JSON.stringify(deliveries[1].body)).toContain(
+      '未确认个人通知发送。项目群通知已发送',
+    );
+  });
+
+  it('reports a failed personal notification only when retries end', async () => {
+    vi.spyOn(wechatProvider, 'activeUsers').mockImplementation(
+      async (ids) => new Set(ids),
+    );
+    const wechat = vi
+      .spyOn(wechatProvider, 'send')
+      .mockImplementation(async (id) =>
+        id === 'user-2' ? 'send failed' : null,
+      );
+    expect(
+      (
+        await patch(aliceToken, {
+          id: 'task-00000001',
+          action: 'handoff',
+          to: '@bob',
+        })
+      ).status,
+    ).toBe(200);
+    expect(wechat.mock.calls.map(([id]) => id)).toEqual(['user-2']);
+    database.sqlite.exec(
+      'UPDATE task_event_outbox SET attempts=7, next_attempt_at=0',
+    );
+    await runTaskSubmissionNotifications();
+    expect(wechat.mock.calls.map(([id]) => id)).toEqual([
+      'user-2',
+      'user-2',
+      'user-1',
+    ]);
+    expect(wechat.mock.calls[2]?.[1]).toContain('个人通知发送失败');
+  });
+
+  it('does not retry a private receipt after its sender leaves the project', async () => {
+    vi.spyOn(wechatProvider, 'activeUsers').mockImplementation(
+      async (ids) => new Set(ids),
+    );
+    const wechat = vi
+      .spyOn(wechatProvider, 'send')
+      .mockImplementation(async (id) => (id === 'user-2' ? 'offline' : null));
+    expect(
+      (
+        await patch(bobToken, {
+          id: 'task-00000001',
+          action: 'handoff',
+          to: '@alice',
+        })
+      ).status,
+    ).toBe(200);
+    expect(wechat.mock.calls.map(([id]) => id)).toEqual(['user-1', 'user-2']);
+    database.sqlite.exec(
+      "DELETE FROM project_members WHERE user_id='user-2'; UPDATE task_event_outbox SET next_attempt_at=0",
+    );
+    await runTaskSubmissionNotifications();
+    expect(wechat).toHaveBeenCalledTimes(2);
+    expect(
+      database.sqlite
+        .prepare('SELECT count(*) AS n FROM task_event_outbox')
+        .get(),
+    ).toEqual({ n: 0 });
+  });
+
   it('retries a failed channel without resending to a successful channel', async () => {
     seedChannel(database, 'alice-bot', 'user-1', 'wecom', wecomUrl);
     seedChannel(database, 'project-bot', null, 'feishu', feishuUrl);
@@ -636,9 +770,14 @@ describe('handoff', () => {
     ).toEqual({ summary: 'Alice 退回了交付' });
     expect(
       database.sqlite
-        .prepare('SELECT status, error FROM notification_deliveries')
+        .prepare(
+          'SELECT event_kind, status, error FROM notification_deliveries ORDER BY event_kind',
+        )
         .all(),
-    ).toEqual([{ status: 'failed', error: 'TypeError' }]);
+    ).toEqual([
+      { event_kind: 'handoff.receipt', status: 'failed', error: 'TypeError' },
+      { event_kind: 'turn.rejected', status: 'failed', error: 'TypeError' },
+    ]);
     expect(
       database.sqlite.prepare('SELECT attempts FROM task_event_outbox').get(),
     ).toEqual({ attempts: 1 });

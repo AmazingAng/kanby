@@ -317,6 +317,22 @@ const mutations = [
     testName: 'keeps edits made during review',
   },
   {
+    name: 'handoff receipt never treats a group send as a personal acknowledgement',
+    file: 'lib/task-event-outbox.ts',
+    from: 'const acknowledged = personal.some(sent);',
+    to: 'const acknowledged = deliveries.results.some(sent);',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'distinguishes group-only delivery',
+  },
+  {
+    name: 'handoff receipt stays out of project channels',
+    file: 'lib/notifications.ts',
+    from: "user_id IS NULL AND ? <> 'handoff.receipt'",
+    to: 'user_id IS NULL AND ? IS NOT NULL',
+    test: 'tests/turn-collaboration.test.ts',
+    testName: 'privately confirms a cross-member handoff',
+  },
+  {
     name: 'outbox caps failed attempts',
     file: 'lib/task-event-outbox.ts',
     from: 'const MAX_ATTEMPTS = 8;',
