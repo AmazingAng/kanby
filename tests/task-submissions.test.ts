@@ -264,7 +264,18 @@ describe('agent submission and human acceptance', () => {
         .get(),
     ).toEqual({ n: 0 });
 
+    db.queries.length = 0;
     const response = await human('reviewer', request);
+    // Populate the returned detail once. Approval itself needs no attachment
+    // list or Agent session history.
+    expect(
+      db.queries.filter((sql) =>
+        sql.includes('FROM task_attachments WHERE task_id'),
+      ),
+    ).toHaveLength(1);
+    expect(
+      db.queries.some((sql) => sql.includes('FROM interaction_sessions')),
+    ).toBe(false);
     expect(response.status).toBe(200);
     expect(task().status).toBe('shipped');
     const activity = db.sqlite

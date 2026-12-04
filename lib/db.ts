@@ -935,6 +935,39 @@ export function getTask(
   return getTaskByKey(projectId, key);
 }
 
+/** Edit fields needed by the existing status transition; hydrate the response after the write. */
+export async function getTaskForApproval(projectId: string, taskId: string) {
+  await ensureSchema();
+  const row = await database()
+    .prepare(`SELECT t.id, t.title, t.note, t.tag, t.due, t.status, t.owner_id,
+    (SELECT json_group_array(user_id) FROM (
+      SELECT ta.user_id FROM task_assignees ta JOIN users u ON u.id = ta.user_id
+      WHERE ta.project_id = t.project_id AND ta.task_id = t.id
+      ORDER BY ta.position, ta.created_at, ta.user_id
+    )) AS owner_ids
+    FROM tasks t WHERE t.project_id = ? AND t.id = ? AND t.archived_at IS NULL`)
+    .bind(projectId, taskId)
+    .first<
+      Pick<
+        TaskRow,
+        'id' | 'title' | 'note' | 'tag' | 'due' | 'status' | 'owner_id'
+      > & { owner_ids: string }
+    >();
+  if (!row) return null;
+  const owners: string[] = JSON.parse(row.owner_ids);
+  const ownerIds = owners.length ? owners : [row.owner_id];
+  return {
+    id: row.id,
+    title: row.title,
+    note: row.note,
+    tag: row.tag,
+    due: row.due ?? undefined,
+    status: row.status,
+    ownerId: ownerIds[0],
+    ownerIds,
+  };
+}
+
 export function getTaskById(
   projectId: string,
   taskId: string,

@@ -11,6 +11,7 @@ import {
   deleteAcceptanceCriterion,
   getProjectRole,
   getTaskById,
+  getTaskForApproval,
   reorderTasks,
   setTaskArchived,
   updateAcceptanceCriterion,
@@ -240,7 +241,7 @@ export async function runTaskCommand(
           'invalid_approval',
           '旧版小程序验收不支持验收记录，请使用提交验收模式',
         );
-      const task = await getTaskById(projectId, input.taskId);
+      const task = await getTaskForApproval(projectId, input.taskId);
       if (!task) return null;
       if (miniLegacy && task.status !== 'building')
         throw new TaskSubmissionError(
@@ -250,8 +251,6 @@ export async function runTaskCommand(
         );
       return updateTask(projectId, {
         ...task,
-        ownerId: task.owner.id,
-        ownerIds: task.owners.map((owner) => owner.id),
         status: 'shipped',
         expectedUpdatedAt: input.expectedUpdatedAt,
         requireSubmission: !miniLegacy,
