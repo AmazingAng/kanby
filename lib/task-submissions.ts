@@ -96,7 +96,8 @@ export const versionMatchesSql = `s.snapshot IS NULL OR (
   )
 )`;
 
-const childrenCompleteSql = `${stageCompleteSql} AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = tasks.id AND child.project_id = tasks.project_id AND child.archived_at IS NULL AND child.status <> 'shipped')`;
+const childTasksCompleteSql = `NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = tasks.id AND child.project_id = tasks.project_id AND child.archived_at IS NULL AND child.status <> 'shipped')`;
+const childrenCompleteSql = `${stageCompleteSql} AND ${childTasksCompleteSql}`;
 
 const checklistCompleteSql = `NOT EXISTS (
   SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
@@ -758,35 +759,41 @@ export async function prepareTaskReview(
   required = false,
   expectedSubmissionId?: string,
 ): Promise<Review | null> {
-  if (
-    decision === 'approve' &&
-    (await db
-      .prepare(
-        "SELECT 1 FROM tasks WHERE parent_task_id = ? AND project_id = ? AND archived_at IS NULL AND status <> 'shipped' LIMIT 1",
-      )
-      .bind(taskId, projectId)
-      .first())
-  )
+  // Read independent blockers together. The write still rechecks them against
+  // the current delivery, reviewer, and revision inside the transaction.
+  const [submission, readiness] = await Promise.all([
+    getSubmission(db, projectId, taskId),
+    decision === 'approve'
+      ? db
+          .prepare(`SELECT
+          NOT (${childTasksCompleteSql}) AS open_children,
+          NOT (${stageCompleteSql}) AS open_stages,
+          NOT (${requiredPullRequestsReviewableSql}) AS inactive_prs,
+          ${uncheckedTypedCriterionSql} AS incomplete_typed,
+          NOT (${checklistCompleteSql}) AS incomplete
+          FROM tasks WHERE id = ? AND project_id = ?`)
+          .bind(taskId, projectId)
+          .first<{
+            open_children: number;
+            open_stages: number;
+            inactive_prs: number;
+            incomplete_typed: number;
+            incomplete: number;
+          }>()
+      : null,
+  ]);
+  if (readiness?.open_children)
     throw new TaskSubmissionError(
       409,
       'subtasks_incomplete',
       '请先完成全部子任务，再验收整张功能卡',
     );
-  if (
-    decision === 'approve' &&
-    (await db
-      .prepare(
-        `SELECT 1 FROM tasks WHERE id = ? AND project_id = ? AND NOT (${stageCompleteSql})`,
-      )
-      .bind(taskId, projectId)
-      .first())
-  )
+  if (readiness?.open_stages)
     throw new TaskSubmissionError(
       409,
       'stage_reviews_incomplete',
       '请先通过全部必需阶段的当前版本，再完成整卡',
     );
-  const submission = await getSubmission(db, projectId, taskId);
   if (expectedSubmissionId && submission?.id !== expectedSubmissionId)
     throw conflict();
   if (submission?.status !== 'pending') {
@@ -802,20 +809,8 @@ export async function prepareTaskReview(
         'no_pending_submission',
         '卡片没有待验收的提交',
       );
-    if (
-      decision === 'approve' &&
-      (await requiredPullRequestStatus(db, projectId, taskId))?.inactive
-    )
-      throw inactivePullRequestsError();
-    if (
-      decision === 'approve' &&
-      (await db
-        .prepare(
-          'SELECT 1 FROM task_acceptance_items WHERE task_id = ? AND project_id = ? AND verifier IS NOT NULL AND completed = 0 LIMIT 1',
-        )
-        .bind(taskId, projectId)
-        .first())
-    )
+    if (readiness?.inactive_prs) throw inactivePullRequestsError();
+    if (readiness?.incomplete_typed)
       throw new TaskSubmissionError(
         409,
         'acceptance_incomplete',
@@ -850,15 +845,8 @@ export async function prepareTaskReview(
       (submission.snapshot !== null && task.snapshot !== submission.snapshot)
     )
       throw staleError();
-    if ((await requiredPullRequestStatus(db, projectId, taskId))?.inactive)
-      throw inactivePullRequestsError();
-    const incomplete = await db
-      .prepare(
-        'SELECT 1 FROM task_acceptance_items WHERE task_id = ? AND completed = 0 LIMIT 1',
-      )
-      .bind(taskId)
-      .first();
-    if (incomplete)
+    if (readiness?.inactive_prs) throw inactivePullRequestsError();
+    if (readiness?.incomplete)
       throw new TaskSubmissionError(
         409,
         'acceptance_incomplete',

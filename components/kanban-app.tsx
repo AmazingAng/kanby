@@ -5456,11 +5456,14 @@ export function KanbanApp({
                                     ? approvalBlocked
                                     : !reviewText.trim())
                                 }
+                                aria-busy={reviewSaving}
                                 onClick={() => void decideTaskSubmission()}
                               >
-                                {reviewDecision.action === 'approve'
-                                  ? '确认通过'
-                                  : '确认退回'}
+                                {reviewSaving
+                                  ? '正在提交验收结果…'
+                                  : reviewDecision.action === 'approve'
+                                    ? '确认通过'
+                                    : '确认退回'}
                               </Button>
                               <Button
                                 type="button"
