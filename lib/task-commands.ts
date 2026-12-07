@@ -28,6 +28,12 @@ import {
 } from '@/lib/task-submissions';
 import { autoAcceptIfEligible } from '@/lib/task-autonomy';
 import {
+  answerByComment,
+  answerDecision,
+  askDecision,
+  DecisionError,
+} from '@/lib/task-decisions';
+import {
   agentCollabActor,
   postTaskComment,
   setTaskTurn,
@@ -68,7 +74,11 @@ type CommandResults = {
   };
   withdraw: Awaited<ReturnType<typeof getTaskById>>;
   'evidence.add': Awaited<ReturnType<typeof addTaskDeliveryEvidence>>;
-  comment: Awaited<ReturnType<typeof postTaskComment>>;
+  comment: Awaited<ReturnType<typeof postTaskComment>> & {
+    turnReturned: boolean;
+  };
+  ask: Awaited<ReturnType<typeof askDecision>>;
+  'decision.answer': Awaited<ReturnType<typeof answerDecision>>;
   handoff: Awaited<ReturnType<typeof setTaskTurn>>;
   'checklist.add': Awaited<ReturnType<typeof createAcceptanceCriterion>>;
   'checklist.update': Awaited<ReturnType<typeof updateAcceptanceCriterion>>;
@@ -129,11 +139,23 @@ export async function runTaskCommand(
         'claimed_by_another_agent',
         'Task is actively claimed by another Agent Token',
       );
+    if (input.type === 'decision.answer')
+      throw new DecisionError(
+        403,
+        'requires_human',
+        'The person asked answers a decision',
+      );
   } else if (input.type === 'submit' || input.type === 'withdraw') {
     throw new TaskSubmissionError(
       403,
       'requires_agent',
       'An agent must submit the delivery',
+    );
+  } else if (input.type === 'ask') {
+    throw new DecisionError(
+      403,
+      'requires_agent',
+      'Only an agent asks for a decision',
     );
   }
 
@@ -291,8 +313,28 @@ export async function runTaskCommand(
         projectId,
         actor: collabActor,
       });
-    case 'comment':
-      return postTaskComment({ ...input, projectId, actor: collabActor });
+    case 'comment': {
+      const result = await postTaskComment({
+        ...input,
+        projectId,
+        actor: collabActor,
+      });
+      // A member replying on a card an agent handed to them for a decision
+      // or an unblock hands it back to that agent.
+      const turnReturned = agent
+        ? false
+        : await answerByComment({
+            projectId,
+            taskId: input.taskId,
+            user,
+            body: input.body,
+          });
+      return { ...result, turnReturned };
+    }
+    case 'ask':
+      return askDecision({ ...input, projectId, actor: collabActor });
+    case 'decision.answer':
+      return answerDecision({ ...input, projectId, user });
     case 'handoff':
       return setTaskTurn({ ...input, projectId, actor: collabActor });
     case 'checklist.add':

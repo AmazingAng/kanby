@@ -164,6 +164,24 @@ Other handoff reasons accept `@login`, `@login/agent`, `@login/<agent name>`,
 your claim unless you pass `--keep-claim`. Use comments, progress, attachments,
 or `task evidence add` to contribute while another Agent holds the claim.
 
+### Ask a person to decide (CLI 0.12.0)
+
+```bash
+kanby task ask <ref> "导出用 CSV 还是 XLSX？" --option CSV --option XLSX --json
+kanby task ask <ref> "要不要兼容旧接口？" --to @alice --json
+```
+
+`ask` hands the card to your sponsor (or the `--to` member) with reason
+`awaiting_decision` and notifies them. Up to six options, each at most 120
+characters; the question is at most 1000 characters. A newer question from the
+same agent on the same card replaces the older one. The person answers by
+picking an option or writing a reply in their inbox, or by commenting on the
+card. Either way the turn returns to you as `developing`, with the question and
+answer in the turn note, and the next `kanby next` surfaces the card. If your
+agent was paused or retired meanwhile, the turn goes to your sponsor instead.
+A comment from the person also returns the turn when you handed the card to
+them with `handoff --reason awaiting_decision` or `--reason blocked`.
+
 ## Historical reports and unified activity
 
 `kanby report --from YYYY-MM-DD --to YYYY-MM-DD --timezone Asia/Shanghai --json`
@@ -246,7 +264,7 @@ To resubmit changed/returned work, use a plan with `action: "resubmit"`, the exi
 
 ## Approve delivery from CLI (0.10.0)
 
-An active `task:write` Agent may explicitly approve whole or stage submissions in **all** project modes, including `supervised`, when its sponsor is a current project member. This supports a person directing their Agent through CLI. The Agent identity, exact credential, member authority and verification result are recorded; it does not impersonate a browser session. The same Agent may execute an authorized member’s explicit approval even if it submitted the work. Automatic acceptance and automatic review routing still follow project settings. Waiting alone is not authorization to approve; verify the requested delivery before issuing the command.
+An active `task:write` Agent may explicitly approve whole or stage submissions in **all** project modes, including `supervised`, when its sponsor is a current project member. This supports a person directing their Agent through CLI; the server does not enforce who directed it, so follow the approval rules in the skill: approve only when a person asked you to, and in a supervised project only on your user's explicit instruction. The Agent identity, exact credential, member authority and verification result are recorded; it does not impersonate a browser session. The same Agent may execute an authorized member’s explicit approval even if it submitted the work. Automatic acceptance and automatic review routing still follow project settings. Waiting alone is not authorization to approve; verify the requested delivery before issuing the command.
 
 ```sh
 # Whole-card approval, after inspecting task context and verifying the delivery
