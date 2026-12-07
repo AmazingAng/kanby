@@ -7,11 +7,13 @@ import {
   ChevronDown,
   ChevronRight,
   Hand,
+  MessageCircleQuestion,
   LoaderCircle,
   UserRound,
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { MAX_DECISION_ANSWER_LENGTH } from '@/lib/task-decision-limits';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
@@ -52,6 +54,12 @@ export type TurnQueueEntry = {
     by: string;
     body: string | null;
   } | null;
+  decision?: {
+    id: string;
+    question: string;
+    options: string[];
+    askedBy: string;
+  } | null;
 };
 
 type Member = { id: string; login: string; name: string; pending?: boolean };
@@ -91,11 +99,15 @@ export function TurnChip({ turn }: { turn: ClientTurn }) {
 export function TurnQueue({
   items,
   currentUserId,
+  projectId,
   onOpen,
+  onAnswered,
 }: {
   items: TurnQueueEntry[];
   currentUserId: string | null;
+  projectId?: string | null;
   onOpen: (taskId: string) => void;
+  onAnswered?: (taskId: string) => void;
 }) {
   if (items.length === 0)
     return (
@@ -146,6 +158,14 @@ export function TurnQueue({
                   currentUserId={currentUserId}
                   onOpen={onOpen}
                 />
+                {card.decision && projectId && onAnswered && (
+                  <DecisionAnswer
+                    projectId={projectId}
+                    taskId={card.taskId}
+                    decision={card.decision}
+                    onAnswered={() => onAnswered(card.taskId)}
+                  />
+                )}
               </li>
             ))}
           </ul>
@@ -201,7 +221,8 @@ function TurnQueueCard({
 }) {
   const mine =
     card.turn?.kind === 'member' && card.turn.user.id === currentUserId;
-  const note = card.turn?.note || card.mention?.body;
+  // A decision's question is shown with its answer controls below.
+  const note = card.decision ? null : card.turn?.note || card.mention?.body;
   const description =
     card.type === 'review'
       ? `阶段验收 · ${card.review?.title ?? ''}`
@@ -250,6 +271,121 @@ function TurnQueueCard({
         className="mt-4 size-4 shrink-0 text-ink-faint"
       />
     </button>
+  );
+}
+
+function DecisionAnswer({
+  projectId,
+  taskId,
+  decision,
+  onAnswered,
+}: {
+  projectId: string;
+  taskId: string;
+  decision: NonNullable<TurnQueueEntry['decision']>;
+  onAnswered: () => void;
+}) {
+  const [reply, setReply] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  async function answer(value: string) {
+    const text = value.trim();
+    if (!text || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const response = await fetch('/api/task-decisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId,
+          taskId,
+          decisionId: decision.id,
+          answer: text,
+        }),
+      });
+      if (response.ok) {
+        onAnswered();
+        return;
+      }
+      const payload = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      setError(
+        response.status === 409
+          ? '这个问题已经被答复或取消，请刷新。'
+          : payload?.error || '答复没有保存，请稍后重试。',
+      );
+    } catch {
+      setError('答复没有保存，请稍后重试。');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="mt-1 space-y-2 rounded-xl border border-[#e7b84a]/40 bg-[#e7b84a]/[0.08] px-3 py-2.5">
+      <p className="flex items-start gap-1.5 text-xs leading-5 text-ink">
+        <MessageCircleQuestion
+          aria-hidden="true"
+          className="mt-0.5 size-3.5 shrink-0 text-[#a97627]"
+        />
+        <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <span className="text-ink-subtle">{decision.askedBy} 问：</span>
+          {decision.question}
+        </span>
+      </p>
+      {decision.options.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {decision.options.map((option) => (
+            <Button
+              key={option}
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={() => void answer(option)}
+              className="h-7 rounded-lg bg-card px-2.5 text-xs"
+            >
+              {option}
+            </Button>
+          ))}
+        </div>
+      )}
+      <form
+        className="flex gap-1.5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void answer(reply);
+        }}
+      >
+        <input
+          aria-label="写一句答复"
+          value={reply}
+          disabled={saving}
+          maxLength={MAX_DECISION_ANSWER_LENGTH}
+          onChange={(event) => setReply(event.target.value)}
+          placeholder={
+            decision.options.length ? '或者写一句答复' : '写一句答复'
+          }
+          className="h-7 min-w-0 flex-1 rounded-lg border border-ink/10 bg-card px-2 text-xs"
+        />
+        <Button
+          type="submit"
+          size="sm"
+          disabled={saving || !reply.trim()}
+          className="h-7 rounded-lg bg-ink px-2.5 text-xs text-background"
+        >
+          {saving ? <LoaderCircle className="animate-spin" /> : '答复'}
+        </Button>
+      </form>
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

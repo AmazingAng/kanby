@@ -15,6 +15,12 @@ import {
   MAX_TURN_NOTE_LENGTH,
   TURN_REASONS,
 } from '@/lib/task-turn';
+import {
+  MAX_DECISION_ANSWER_LENGTH,
+  MAX_DECISION_OPTION_LENGTH,
+  MAX_DECISION_OPTIONS,
+  MAX_DECISION_QUESTION_LENGTH,
+} from '@/lib/task-decision-limits';
 
 const identifier = z.string().min(1);
 const revision = z.number().int().positive();
@@ -169,6 +175,21 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('comment'),
     ...task,
     body: z.string().min(1).max(MAX_COMMENT_LENGTH),
+  }),
+  z.object({
+    type: z.literal('ask'),
+    ...task,
+    targetUserId: identifier.nullable().optional(),
+    question: z.string().trim().min(1).max(MAX_DECISION_QUESTION_LENGTH),
+    options: z
+      .array(z.string().trim().min(1).max(MAX_DECISION_OPTION_LENGTH))
+      .max(MAX_DECISION_OPTIONS),
+  }),
+  z.object({
+    type: z.literal('decision.answer'),
+    ...task,
+    decisionId: identifier,
+    answer: z.string().trim().min(1).max(MAX_DECISION_ANSWER_LENGTH),
   }),
   z.object({
     type: z.literal('handoff'),

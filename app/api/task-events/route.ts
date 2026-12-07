@@ -89,7 +89,7 @@ export async function POST(request: Request) {
     !(await taskBelongsToProject(taskId, projectId))
   )
     return Response.json({ error: 'Forbidden' }, { status: 403 });
-  const { event, mentions } = await runTaskCommand(
+  const { event, mentions, turnReturned } = await runTaskCommand(
     projectId,
     { kind: 'human', user },
     {
@@ -106,6 +106,7 @@ export async function POST(request: Request) {
         login: mention.login,
         userId: mention.userId,
       })),
+      turnReturned,
     },
     { status: 201 },
   );

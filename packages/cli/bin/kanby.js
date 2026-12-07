@@ -464,6 +464,8 @@ Usage:
   kanby task handoff <ref> --to @login|@login/agent|@login/<agent>|owner|self|none
                      [--reason developing|awaiting_acceptance|awaiting_decision|blocked|awaiting_review]
                      [--note <what to check>] [--keep-claim]
+  kanby task ask <ref> <question> [--option <choice> ...] [--to @login]
+                 (hands the card to a person for a decision; their answer hands it back)
   kanby task checklist <ref> [--json]
   kanby task checklist add <ref> <criterion> [--verifier human|agent|ci] [--workflow <id>]
   kanby task checklist edit <ref> <item-number-or-id> <criterion>
@@ -975,6 +977,28 @@ async function main() {
       data,
       (item) =>
         `${item.turn ? `${item.rejected ? 'Rejected acceptance; handed' : 'Handed'} ${item.task.ref} to ${item.turn.label} · ${item.turn.reasonLabel}` : `Cleared the turn on ${item.task.ref}`}${item.released ? ' (claim released)' : ''}${item.deprecated ? ' · Use task submit next time' : ''}`,
+    );
+    return;
+  }
+  if (command === 'ask') {
+    if (!first) throw new Error('Task ref is required');
+    const question = rest.join(' ').trim() || String(option('question', ''));
+    if (!question || question === 'true')
+      throw new Error('ask requires a question');
+    const choices = options('option');
+    if (choices.some((choice) => typeof choice !== 'string'))
+      throw new Error('--option requires text');
+    const to = option('to', undefined);
+    if (to === true) throw new Error('--to requires @login');
+    const data = await mutate(first, 'ask', {
+      question,
+      options: choices,
+      ...(to ? { to } : {}),
+    });
+    out(
+      data,
+      (item) =>
+        `Asked on ${first}; the card waits for an answer (decision ${item.decision.id})`,
     );
     return;
   }
