@@ -53,6 +53,12 @@ import {
   taskCommandSchema,
 } from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
+import {
+  MAX_DECISION_OPTION_LENGTH,
+  MAX_DECISION_OPTIONS,
+  MAX_DECISION_QUESTION_LENGTH,
+  parseDecisionOptions,
+} from '@/lib/task-decisions';
 import { parseTaskDueDate } from '@/lib/task-due';
 import {
   agentTaskThread,
@@ -1074,6 +1080,42 @@ export async function PATCH(request: Request) {
       );
       if (!updated) return reject('not_found', 'Task no longer exists', 404);
       response = { ok: true, data: publicTask(updated) };
+    } else if (action === 'ask') {
+      const question =
+        typeof body.question === 'string' ? body.question.trim() : '';
+      const options = parseDecisionOptions(body.options);
+      if (
+        !question ||
+        question.length > MAX_DECISION_QUESTION_LENGTH ||
+        options === null
+      )
+        return reject(
+          'invalid_decision',
+          `question is required (at most ${MAX_DECISION_QUESTION_LENGTH} characters); options must be at most ${MAX_DECISION_OPTIONS} distinct strings of at most ${MAX_DECISION_OPTION_LENGTH} characters`,
+          400,
+        );
+      let targetUserId: string | null = null;
+      if (body.to !== undefined && body.to !== null) {
+        const parsedTarget =
+          typeof body.to === 'string' ? parseTargetSpec(body.to) : null;
+        const resolved =
+          parsedTarget && !parsedTarget.agent
+            ? await resolveTarget(auth.projectId, parsedTarget)
+            : null;
+        if (!resolved)
+          return reject(
+            'invalid_target',
+            'to must be @login of a project member; it defaults to your sponsor',
+            400,
+          );
+        targetUserId = resolved.userId;
+      }
+      const decision = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        { type: 'ask', taskId: task.id, targetUserId, question, options },
+      );
+      response = { ok: true, data: { decision } };
     } else if (action === 'archive') {
       const reason = body.reason;
       if (reason !== 'cancelled' && reason !== 'duplicate')
@@ -1107,7 +1149,7 @@ export async function PATCH(request: Request) {
     } else {
       return reject(
         'invalid_action',
-        'Action must be approve, update, split, claim, heartbeat, progress, comment, handoff, submit, withdraw, accept, return, archive, evidence.add, release, link, issue.route, or checklist.*',
+        'Action must be approve, update, split, claim, heartbeat, progress, comment, handoff, submit, withdraw, ask, accept, return, archive, evidence.add, release, link, issue.route, or checklist.*',
         400,
       );
     }

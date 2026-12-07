@@ -59,13 +59,14 @@ const AUTONOMY_OPTIONS: Array<{
   {
     value: 'supervised',
     label: '人工把关',
-    detail: '每份交付都由成员验收，归档由成员完成。',
+    detail:
+      '每份交付都要明确验收：成员在网页上验收，或让自己的 Agent 代为验收。只有成员能归档。',
   },
   {
     value: 'peer',
     label: 'Agent 互审',
     detail:
-      'Agent 可以把交付提交给另一个 Agent 验收，也可以取消或合并重复的卡片。成员随时可以接管。',
+      '在人工把关的基础上，Agent 可以把交付指定给另一个 Agent 验收，也可以取消或合并重复的卡片。',
   },
   {
     value: 'autonomous',

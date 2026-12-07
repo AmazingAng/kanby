@@ -3871,7 +3871,15 @@ export function KanbanApp({
               <TurnQueue
                 items={turnQueue}
                 currentUserId={auth.user?.id ?? null}
+                projectId={activeProjectId}
                 onOpen={openTaskById}
+                onAnswered={(taskId) =>
+                  setTurnQueue((current) =>
+                    current.filter(
+                      (item) => item.taskId !== taskId || item.type !== 'turn',
+                    ),
+                  )
+                }
               />
             ) : (
               <>
