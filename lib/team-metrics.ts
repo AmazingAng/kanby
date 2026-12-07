@@ -12,6 +12,7 @@ export type MetricState = {
 export type MetricEvent = {
   sequence: number;
   taskId: string;
+  cycleStartedAt?: number | null;
   at: number;
   kind: string;
   state: MetricState;
@@ -181,6 +182,7 @@ export function calculateTeamMetrics(input: {
     const prev = closing.get(e.taskId);
     closing.set(e.taskId, e.state);
     if (e.at < period.start) opening.set(e.taskId, e.state);
+    if (e.cycleStartedAt != null) started.set(e.taskId, e.cycleStartedAt);
     if (e.kind === 'baseline') continue;
     if (e.state.status === 'building' && prev?.status !== 'building')
       started.set(e.taskId, e.at);

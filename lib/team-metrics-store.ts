@@ -1,3 +1,4 @@
+import { openingStateCtes } from '@/lib/metric-opening-state';
 import { database } from '@/lib/db';
 import {
   calculateTeamMetrics,
@@ -22,29 +23,36 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
   // One SQLite read snapshot for both histories. Never silently truncate a report.
   const result = await db
     .prepare(`
-    SELECT 'task' AS category, sequence, task_id AS entity, occurred_at, kind, state, NULL AS name, NULL AS active
-    FROM task_metric_events WHERE project_id=? AND occurred_at<?
+    WITH RECURSIVE bounds(project,opening,cutoff) AS (VALUES(?,?,?)),
+    ${openingStateCtes}
+    SELECT 'task' AS category,t.first_sequence AS sequence,t.task_id AS entity,t.first_at AS occurred_at,
+      'baseline' AS kind,t.state,NULL AS name,NULL AS active,t.cycle_start AS cycle_start
+    FROM opening_snapshots t
     UNION ALL
-    SELECT 'member' AS category, sequence, user_id AS entity, occurred_at, NULL AS kind, NULL AS state, name, active
-    FROM member_metric_events WHERE project_id=? AND occurred_at<?
+    SELECT 'member',e.sequence,e.user_id,e.occurred_at,NULL,NULL,e.name,e.active,NULL
+    FROM member_keys k JOIN member_metric_events e ON e.sequence=(
+      SELECT sequence FROM member_metric_events WHERE project_id=(SELECT project FROM bounds) AND user_id=k.id AND occurred_at<(SELECT opening FROM bounds)
+      ORDER BY occurred_at DESC,sequence DESC LIMIT 1)
+    UNION ALL
+    SELECT 'task',sequence,task_id,occurred_at,kind,state,NULL,NULL,NULL
+    FROM task_metric_events WHERE project_id=(SELECT project FROM bounds) AND occurred_at>=(SELECT opening FROM bounds) AND occurred_at<(SELECT cutoff FROM bounds)
+    UNION ALL
+    SELECT 'member',sequence,user_id,occurred_at,NULL,NULL,name,active,NULL
+    FROM member_metric_events WHERE project_id=(SELECT project FROM bounds) AND occurred_at>=(SELECT opening FROM bounds) AND occurred_at<(SELECT cutoff FROM bounds)
     UNION ALL
     SELECT 'acceptance' AS category, 0 AS sequence, approved.task_id AS entity, approved.created_at AS occurred_at,
-      NULL AS kind, NULL AS state, NULL AS name, submitted.created_at AS active
+      NULL AS kind, NULL AS state, NULL AS name, submitted.created_at AS active,NULL
     FROM task_events approved JOIN task_events submitted
       ON submitted.id = json_extract(approved.metadata, '$.submissionId')
       AND submitted.project_id = approved.project_id AND submitted.task_id = approved.task_id
-    WHERE approved.project_id=? AND approved.kind='submission.accepted' AND approved.source='user'
-      AND submitted.kind='submission.submitted' AND approved.created_at BETWEEN ? AND ?
+    WHERE approved.project_id=(SELECT project FROM bounds) AND approved.kind='submission.accepted' AND approved.source='user'
+      AND submitted.kind='submission.submitted' AND approved.created_at>=(SELECT opening FROM bounds) AND approved.created_at<(SELECT cutoff FROM bounds)
     ORDER BY occurred_at, sequence LIMIT 50001
   `)
     .bind(
       projectId,
+      Math.min(period.start, now, period.end),
       Math.min(now, period.end),
-      projectId,
-      Math.min(now, period.end),
-      projectId,
-      period.start,
-      Math.min(now, period.end) - 1,
     )
     .all<{
       category: string;
@@ -55,6 +63,7 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
       state: string;
       name: string;
       active: number;
+      cycle_start: number | null;
     }>();
   if (result.results.length > 50000)
     throw new MetricCapacityError(
@@ -70,6 +79,7 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
         taskId: r.entity,
         at: r.occurred_at,
         kind: r.kind,
+        cycleStartedAt: r.cycle_start,
         state: JSON.parse(r.state) as MetricState,
       });
     else if (r.category === 'acceptance')
