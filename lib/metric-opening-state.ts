@@ -31,25 +31,25 @@ export const openingStateCtes = `
     SELECT DISTINCT task_id FROM task_metric_events WHERE project_id=(SELECT project FROM bounds)
     AND occurred_at>=(SELECT opening FROM bounds) AND occurred_at<(SELECT cutoff FROM bounds) AND json_extract(state,'$.status')='shipped'
   ),
-  cycle_bounds AS MATERIALIZED (
-    SELECT c.task_id, previous.occurred_at AS prev_at, previous.sequence AS prev_seq
-    FROM cycle_cards c
-    JOIN task_metric_events last ON last.sequence=(
-      SELECT sequence FROM task_metric_events WHERE project_id=(SELECT project FROM bounds) AND task_id=c.task_id
-      AND occurred_at<(SELECT opening FROM bounds) AND json_extract(state,'$.status') IN ('building','shipped')
-      ORDER BY occurred_at DESC,sequence DESC LIMIT 1)
-    LEFT JOIN task_metric_events previous ON previous.sequence=(
-      SELECT sequence FROM task_metric_events WHERE project_id=(SELECT project FROM bounds) AND task_id=c.task_id
-      AND (occurred_at,sequence)<(last.occurred_at,last.sequence)
-      AND json_extract(state,'$.status') <> 'building'
-      ORDER BY occurred_at DESC,sequence DESC LIMIT 1)
-    WHERE json_extract(last.state,'$.status')='building'
+  opening_cycle_bounds AS MATERIALIZED (
+    SELECT t.*, json_extract(last.state,'$.status') AS clock_status,
+      previous.occurred_at AS prev_at, previous.sequence AS prev_seq
+    FROM opening_tasks t
+    LEFT JOIN task_metric_events last ON last.sequence=CASE WHEN t.task_id IN (SELECT task_id FROM cycle_cards)
+      THEN (SELECT sequence FROM task_metric_events WHERE project_id=(SELECT project FROM bounds) AND task_id=t.task_id
+        AND occurred_at<(SELECT opening FROM bounds) AND json_extract(state,'$.status') IN ('building','shipped')
+        ORDER BY occurred_at DESC,sequence DESC LIMIT 1) END
+    LEFT JOIN task_metric_events previous ON previous.sequence=CASE WHEN json_extract(last.state,'$.status')='building'
+      THEN (SELECT sequence FROM task_metric_events WHERE project_id=(SELECT project FROM bounds) AND task_id=t.task_id
+        AND (occurred_at,sequence)<(last.occurred_at,last.sequence)
+        AND json_extract(state,'$.status') <> 'building'
+        ORDER BY occurred_at DESC,sequence DESC LIMIT 1) END
   ),
-  opening_cycles AS (
-    SELECT c.task_id, first.occurred_at AS started_at FROM cycle_bounds c
-    JOIN task_metric_events first ON first.sequence=(
-      SELECT sequence FROM task_metric_events WHERE project_id=(SELECT project FROM bounds) AND task_id=c.task_id
-      AND (occurred_at,sequence)>(coalesce(c.prev_at,-9223372036854775808),coalesce(c.prev_seq,0))
-      ORDER BY occurred_at,sequence LIMIT 1)
-    WHERE first.kind <> 'baseline'
+  opening_snapshots AS (
+    SELECT c.*, first.occurred_at AS cycle_start FROM opening_cycle_bounds c
+    LEFT JOIN task_metric_events first ON first.sequence=CASE WHEN clock_status='building'
+      THEN (SELECT sequence FROM task_metric_events WHERE project_id=(SELECT project FROM bounds) AND task_id=c.task_id
+        AND (occurred_at,sequence)>(coalesce(c.prev_at,-9223372036854775808),coalesce(c.prev_seq,0))
+        ORDER BY occurred_at,sequence LIMIT 1) END
+      AND first.kind <> 'baseline'
   )`;

@@ -26,8 +26,8 @@ export async function readTeamMetrics(projectId: string, period: MetricPeriod) {
     WITH RECURSIVE bounds(project,opening,cutoff) AS (VALUES(?,?,?)),
     ${openingStateCtes}
     SELECT 'task' AS category,t.first_sequence AS sequence,t.task_id AS entity,t.first_at AS occurred_at,
-      'baseline' AS kind,t.state,NULL AS name,NULL AS active,c.started_at AS cycle_start
-    FROM opening_tasks t LEFT JOIN opening_cycles c ON c.task_id=t.task_id
+      'baseline' AS kind,t.state,NULL AS name,NULL AS active,t.cycle_start AS cycle_start
+    FROM opening_snapshots t
     UNION ALL
     SELECT 'member',e.sequence,e.user_id,e.occurred_at,NULL,NULL,e.name,e.active,NULL
     FROM member_keys k JOIN member_metric_events e ON e.sequence=(
