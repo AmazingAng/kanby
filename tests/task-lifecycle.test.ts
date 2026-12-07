@@ -46,6 +46,30 @@ describe('task archive and permanent deletion', () => {
     database.close();
   });
 
+  it('loads checklist rows only for the requested board or archive', async () => {
+    for (const id of ['active', 'archived']) {
+      seedTask(database, { id });
+      database.sqlite
+        .prepare(`INSERT INTO task_acceptance_items
+        (id,project_id,task_id,body,created_by,created_at,updated_at)
+        VALUES (?, 'project-1', ?, 'check', 'user-1', 1, 1)`)
+        .run(id, id);
+    }
+    database.exec("UPDATE tasks SET archived_at=1 WHERE id='archived'");
+    for (const archived of [false, true]) {
+      database.queries.length = 0;
+      const [visible] = await listTasks('project-1', archived);
+      expect(visible.id).toBe(archived ? 'archived' : 'active');
+      const query = database.queries.find((q) =>
+        q.startsWith('SELECT id, task_id, body'),
+      )!;
+      const rows = database.sqlite
+        .prepare(query)
+        .all(...Array(query.split('?').length - 1).fill('project-1'));
+      expect(rows.map((row) => row.task_id)).toEqual([visible.id]);
+    }
+  });
+
   it('requires an allowed archive reason for unfinished tasks and records it in activity', async () => {
     const task = seedTask(database);
     const session = await createSessionToken(
