@@ -1,5 +1,6 @@
 'use client';
 
+import { workspacePoll } from '@/lib/workspace-poll';
 import { StageReviewPanel } from '@/components/stage-review-panel';
 import { TaskSplitPlanner } from '@/components/task-split-planner';
 import type { SplitChild } from '@/lib/task-split-schema';
@@ -1658,8 +1659,6 @@ export function KanbanApp({
     if (isDemo || !auth?.user || !activeProjectId) return;
     const projectId = activeProjectId;
     let cancelled = false;
-    let inFlight = false;
-    let loadedOnce = false;
     queueMicrotask(() => {
       if (cancelled) return;
       setTasks([]);
@@ -1670,58 +1669,14 @@ export function KanbanApp({
       setGithubAutomation(null);
     });
 
-    async function refreshWorkspace() {
-      if (inFlight) return;
-      inFlight = true;
-      try {
-        void fetch(`/api/turns?projectId=${encodeURIComponent(projectId)}`, {
-          cache: 'no-store',
-        })
-          .then(async (response) => {
-            if (!response.ok || cancelled) return;
-            const payload = (await response.json()) as {
-              items: TurnQueueEntry[];
-            };
-            if (cancelled) return;
-            setTurnQueue(payload.items);
-            setBoardView((current) => {
-              if (current) return current;
-              let saved: string | null = null;
-              try {
-                saved = window.localStorage.getItem('kanby:view');
-              } catch {
-                saved = null;
-              }
-              if (saved === 'board' || saved === 'turns') return saved;
-              return payload.items.length > 0 ? 'turns' : 'board';
-            });
-          })
-          .catch(() => undefined);
-        const [taskResponse, memberResponse, githubResponse] =
-          await Promise.all([
-            fetch(`/api/tasks?projectId=${encodeURIComponent(projectId)}`, {
-              cache: 'no-store',
-            }),
-            fetch(`/api/members?projectId=${encodeURIComponent(projectId)}`, {
-              cache: 'no-store',
-            }),
-            fetch(`/api/github?projectId=${encodeURIComponent(projectId)}`, {
-              cache: 'no-store',
-            }),
-          ]);
-        if (!taskResponse.ok || !memberResponse.ok || !githubResponse.ok)
-          throw new Error('workspace');
-        const [taskPayload, memberPayload, githubPayload] = await Promise.all([
-          taskResponse.json() as Promise<{ tasks: Task[] }>,
-          memberResponse.json() as Promise<{ members: ProjectMember[] }>,
-          githubResponse.json() as Promise<{
-            connection: {
-              events: GitHubActivity[];
-              automation: GitHubAutomation;
-            } | null;
-          }>,
-        ]);
-        if (cancelled) return;
+    const projectQuery = '?projectId=' + encodeURIComponent(projectId);
+    const live = { minMs: 3000, maxMs: 15000, conditional: true };
+    const settings = { minMs: 60000, maxMs: 60000 };
+    let loadedTasks = false;
+    const stopTasks = workspacePoll<{ tasks: Task[] }>(
+      '/api/tasks' + projectQuery,
+      (taskPayload) => {
+        loadedTasks = true;
         if (
           !dragging.current &&
           !mutationInFlight.current &&
@@ -1731,9 +1686,37 @@ export function KanbanApp({
           !attachmentMutation.current
         )
           applyPolledTasks(taskPayload.tasks);
+      },
+      () => {
+        if (!loadedTasks) setSyncError('项目数据加载失败，请刷新后重试。');
+      },
+      live,
+    );
+    const stopTurns = workspacePoll<{ items: TurnQueueEntry[] }>(
+      '/api/turns' + projectQuery,
+      (payload) => {
+        setTurnQueue(payload.items);
+        setBoardView((current) => {
+          if (current) return current;
+          let saved: string | null = null;
+          try {
+            saved = window.localStorage.getItem('kanby:view');
+          } catch {
+            saved = null;
+          }
+          if (saved === 'board' || saved === 'turns') return saved;
+          return payload.items.length > 0 ? 'turns' : 'board';
+        });
+      },
+      () => {},
+      live,
+    );
+    const stopMembers = workspacePoll<{ members: ProjectMember[] }>(
+      '/api/members' + projectQuery,
+      ({ members }) => {
         if (!mutationInFlight.current) {
-          setMembers(memberPayload.members);
-          const memberCount = memberPayload.members.filter(
+          setMembers(members);
+          const memberCount = members.filter(
             (member) => !member.pending,
           ).length;
           setProjects((current) =>
@@ -1742,30 +1725,31 @@ export function KanbanApp({
             ),
           );
         }
-        setGithubConnected(Boolean(githubPayload.connection));
-        setGithubActivity(githubPayload.connection?.events ?? []);
-        setGithubAutomation(githubPayload.connection?.automation ?? null);
-        loadedOnce = true;
-      } catch {
-        if (!cancelled && !loadedOnce)
-          setSyncError('项目数据加载失败，请刷新后重试。');
-      } finally {
-        inFlight = false;
-      }
-    }
-
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') void refreshWorkspace();
-    };
-    void refreshWorkspace();
-    const interval = window.setInterval(refreshWhenVisible, 3000);
-    window.addEventListener('focus', refreshWhenVisible);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
+      },
+      () => {},
+      settings,
+    );
+    const stopGithub = workspacePoll<{
+      connection: {
+        events: GitHubActivity[];
+        automation: GitHubAutomation;
+      } | null;
+    }>(
+      '/api/github' + projectQuery,
+      ({ connection }) => {
+        setGithubConnected(Boolean(connection));
+        setGithubActivity(connection?.events ?? []);
+        setGithubAutomation(connection?.automation ?? null);
+      },
+      () => {},
+      settings,
+    );
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
-      window.removeEventListener('focus', refreshWhenVisible);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
+      stopTasks();
+      stopTurns();
+      stopMembers();
+      stopGithub();
     };
   }, [activeProjectId, auth?.user, isDemo]);
 
@@ -3994,7 +3978,7 @@ export function KanbanApp({
               </p>
               <p>
                 {auth.user
-                  ? `@${auth.user.login} · 3 秒内自动同步`
+                  ? `@${auth.user.login} · 自动同步`
                   : '演示模式 · 可自由编辑，刷新后重置。'}
               </p>
             </footer>
