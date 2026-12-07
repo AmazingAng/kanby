@@ -822,6 +822,8 @@ export async function listTasks(
 ): Promise<TaskRecord[]> {
   await ensureSchema();
   const db = database();
+  const archiveFilter = archived ? 'IS NOT NULL' : 'IS NULL';
+  const visibleIds = `SELECT id FROM tasks WHERE project_id = ? AND archived_at ${archiveFilter}`;
   const [
     result,
     attachmentResult,
@@ -835,43 +837,45 @@ export async function listTasks(
         `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
            ${TURN_ROW_COLUMNS}, ${submissionColumn}
          FROM tasks t ${TURN_ROW_JOINS}
-         WHERE t.project_id = ? AND t.archived_at IS ${archived ? 'NOT NULL' : 'NULL'}
+         WHERE t.project_id = ? AND t.archived_at ${archiveFilter}
          ORDER BY ${archived ? 't.archived_at DESC' : "CASE t.status WHEN 'ideas' THEN 0 WHEN 'building' THEN 1 ELSE 2 END, t.position ASC, t.created_at ASC, t.id ASC"}`,
       )
       .bind(projectId)
       .all<TaskRow>(),
     db
       .prepare(
-        'SELECT id, project_id, task_id, object_key, file_name, content_type, size, created_at FROM task_attachments WHERE project_id = ? ORDER BY created_at ASC',
+        `SELECT id, project_id, task_id, object_key, file_name, content_type, size, created_at FROM task_attachments WHERE project_id = ? AND task_id IN (${visibleIds}) ORDER BY created_at ASC`,
       )
-      .bind(projectId)
+      .bind(projectId, projectId)
       .all<TaskAttachmentRow>(),
     db
       .prepare(
-        'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE project_id = ? ORDER BY task_id, position, created_at, id',
+        `SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE project_id = ? AND task_id IN (${visibleIds}) ORDER BY task_id, position, created_at, id`,
       )
-      .bind(projectId)
+      .bind(projectId, projectId)
       .all<TaskAcceptanceCriterionRow>(),
     db
       .prepare(
         `SELECT ta.task_id, ta.user_id, u.login, u.name, u.avatar_url, ta.position
            FROM task_assignees ta JOIN users u ON u.id = ta.user_id
-           WHERE ta.project_id = ?
+           WHERE ta.project_id = ? AND ta.task_id IN (${visibleIds})
            ORDER BY ta.task_id, ta.position, ta.created_at, ta.user_id`,
       )
-      .bind(projectId)
+      .bind(projectId, projectId)
       .all<TaskAssigneeRow>(),
     db
       .prepare(
         `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, ${linkedGitHubRoleColumns}
-       FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.project_id = ?
+       FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.project_id = ? AND gtl.task_id IN (${visibleIds})
        ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
       )
-      .bind(projectId)
+      .bind(projectId, projectId)
       .all<TaskGitHubLinkRow>(),
     db
-      .prepare('SELECT id, title, archived_at FROM tasks WHERE project_id = ?')
-      .bind(projectId)
+      .prepare(`SELECT id, title, archived_at FROM tasks WHERE project_id = ? AND id IN (
+        SELECT parent_task_id FROM tasks WHERE project_id = ? AND archived_at ${archiveFilter} AND parent_task_id IS NOT NULL
+      )`)
+      .bind(projectId, projectId)
       .all<ParentTaskRow>(),
   ]);
   const attachmentsByTask = new Map<string, TaskAttachmentRecord[]>();

@@ -1,3 +1,4 @@
+import { pollResponse } from '@/lib/poll-response';
 import { getSessionUser } from '@/lib/auth';
 import { getProjectRole } from '@/lib/db';
 import { listTurnQueue } from '@/lib/turns';
@@ -11,8 +12,7 @@ export async function GET(request: Request) {
     new URL(request.url).searchParams.get('projectId')?.trim() ?? '';
   if (!user || !projectId || !(await getProjectRole(projectId, user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
-  return Response.json(
-    { items: await listTurnQueue({ projectId, userId: user.id }) },
-    { headers: { 'Cache-Control': 'no-store' } },
-  );
+  return pollResponse(request, {
+    items: await listTurnQueue({ projectId, userId: user.id }),
+  });
 }
