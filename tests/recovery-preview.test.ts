@@ -187,7 +187,7 @@ it.each(['', '2026-10-01 backup'])(
       writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
       writeFileSync(
         join(dir, 'dist/server/index.js'),
-        'export default { fetch() { return new Response("application"); } };',
+        'export default { async fetch(req) { return new Response(req.method === "POST" ? await req.text() : "application"); } };',
       );
       writeFileSync(join(dir, 'dist/server/wrangler.json'), '{}');
       copyFileSync(
@@ -209,7 +209,9 @@ it.each(['', '2026-10-01 backup'])(
       const config = JSON.parse(
         readFileSync(join(dir, 'dist/server/wrangler.json'), 'utf8'),
       );
-      expect(config.triggers.crons).toEqual(snapshot ? [] : ['*/10 * * * *']);
+      expect(config.triggers.crons).toEqual(
+        snapshot ? [] : ['*/10 * * * *', '* * * * *'],
+      );
       const result = JSON.parse(
         execFileSync(
           process.execPath,
@@ -220,9 +222,9 @@ it.each(['', '2026-10-01 backup'])(
       import app from './dist/server/index.js';
       const waits = [];
       const response = await app.fetch(new Request('https://test/api/tasks', {method:'POST'}), {}, {});
-      app.scheduled(null, {GITHUB_WEBHOOK_SECRET:crypto.randomUUID()}, {waitUntil:p=>waits.push(p)});
-      await Promise.all(waits);
-      console.log(JSON.stringify({status:response.status,jobs:waits.length}));
+      for (const cron of ['*/10 * * * *', '* * * * *']) app.scheduled({cron}, {GITHUB_WEBHOOK_SECRET:crypto.randomUUID()}, {waitUntil:p=>waits.push(p)});
+      const results = await Promise.all(waits);
+      console.log(JSON.stringify({status:response.status,jobs:results.length}));
     `,
           ],
           { cwd: dir, encoding: 'utf8' },
@@ -230,7 +232,7 @@ it.each(['', '2026-10-01 backup'])(
       );
       expect(result).toEqual({
         status: snapshot ? 403 : 200,
-        jobs: snapshot ? 0 : 1,
+        jobs: snapshot ? 0 : 2,
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

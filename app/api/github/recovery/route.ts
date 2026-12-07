@@ -5,7 +5,11 @@ import {
   isSameOriginMutation,
 } from '@/lib/auth';
 import { getProjectRole } from '@/lib/db';
-import { verifyRecoveryRequest } from '@/lib/github';
+import {
+  verifyRecoveryRequest,
+  RECOVERY_SIGNATURE_PREFIX,
+  WEIXIN_BOT_SIGNATURE_PREFIX,
+} from '@/lib/github';
 import {
   backfillGitHubProject,
   diagnoseGitHubProject,
@@ -20,6 +24,7 @@ import {
 import { reconcileTaskEvents } from '@/lib/task-event-reconciliation';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { runWeixinReports } from '@/lib/weixin-reports';
+import { runWeixinBotTick } from '@/lib/weixin';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,12 +47,19 @@ export async function POST(request: Request) {
     if (!secret) return Response.json({ error: 'Forbidden' }, { status: 403 });
     const raw = await readTextBodyWithLimit(request, 128);
     if (!raw.ok) return Response.json({ error: 'Forbidden' }, { status: 403 });
+    const isWeixinBotTick = raw.text.startsWith(WEIXIN_BOT_SIGNATURE_PREFIX);
     const valid = await verifyRecoveryRequest(
       raw.text,
       request.headers.get('x-kanby-signature'),
       secret,
+      Date.now(),
+      isWeixinBotTick ? WEIXIN_BOT_SIGNATURE_PREFIX : RECOVERY_SIGNATURE_PREFIX,
     );
     if (!valid) return Response.json({ error: 'Forbidden' }, { status: 403 });
+    if (isWeixinBotTick) {
+      await runWeixinBotTick();
+      return Response.json({ ok: true });
+    }
     const [github, reports, notifications, reconciliation] =
       await Promise.allSettled([
         runGitHubRecovery(),

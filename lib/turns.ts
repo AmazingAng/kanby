@@ -769,6 +769,7 @@ export async function listTurnQueue(input: {
   projectId: string;
   userId: string;
   tokenId?: string | null;
+  humanOnly?: boolean;
 }): Promise<TurnQueueItem[]> {
   await ensureSchema();
   const db = database();
@@ -780,6 +781,7 @@ export async function listTurnQueue(input: {
          FROM tasks t ${TURN_ROW_JOINS}
          WHERE t.project_id = ? AND t.turn_user_id = ? AND t.archived_at IS NULL AND t.status != 'shipped'
            AND (? IS NULL OR t.turn_kind = 'member' OR t.turn_token_id IS NULL OR t.turn_token_id = ?)
+           ${input.humanOnly ? "AND t.turn_kind='member' AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=t.project_id AND pm.user_id=t.turn_user_id)" : ''}
          ORDER BY t.turn_since ASC, t.id ASC LIMIT 100`,
       )
       .bind(input.projectId, input.userId, tokenId, tokenId)
@@ -803,6 +805,7 @@ export async function listTurnQueue(input: {
          WHERE m.project_id = ? AND m.target_user_id = ? AND m.resolved_at IS NULL
            AND t.archived_at IS NULL AND t.status != 'shipped'
            AND (? IS NULL OR m.target_token_id IS NULL OR m.target_token_id = ?)
+           ${input.humanOnly ? "AND m.target_kind='member' AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=t.project_id AND pm.user_id=m.target_user_id)" : ''}
          ORDER BY m.created_at ASC, m.id ASC LIMIT 100`,
       )
       .bind(input.projectId, input.userId, tokenId, tokenId)
@@ -824,7 +827,9 @@ export async function listTurnQueue(input: {
       }>(),
     db
       .prepare(
-        `SELECT r.id, r.task_id, r.plan, r.submitted_at, CASE WHEN r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR (r.status = 'accepted' AND NOT (${stageChecksCompleteSql})) THEN 'stale' ELSE 'pending' END AS review_state, t.task_number, t.title, t.status FROM task_stage_reviews r JOIN tasks t ON t.id = r.task_id AND t.project_id = r.project_id WHERE r.project_id = ? AND r.reviewer_id = ? AND (r.status = 'pending' OR (r.status = 'accepted' AND (r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR NOT (${stageChecksCompleteSql})))) AND t.archived_at IS NULL AND t.status <> 'shipped' ORDER BY r.submitted_at LIMIT 100`,
+        `SELECT r.id, r.task_id, r.plan, r.submitted_at, CASE WHEN r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR (r.status = 'accepted' AND NOT (${stageChecksCompleteSql})) THEN 'stale' ELSE 'pending' END AS review_state, t.task_number, t.title, t.status FROM task_stage_reviews r JOIN tasks t ON t.id = r.task_id AND t.project_id = r.project_id WHERE r.project_id = ? AND r.reviewer_id = ? AND (r.status = 'pending' OR (r.status = 'accepted' AND (r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR NOT (${stageChecksCompleteSql})))) AND t.archived_at IS NULL AND t.status <> 'shipped'
+         ${input.humanOnly ? 'AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=t.project_id AND pm.user_id=r.reviewer_id)' : ''}
+         ORDER BY r.submitted_at LIMIT 100`,
       )
       .bind(input.projectId, input.userId)
       .all<{

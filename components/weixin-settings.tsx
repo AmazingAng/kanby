@@ -170,6 +170,9 @@ export function WeixinSettings() {
   }
 
   const needsSync = Boolean(account?.lastError);
+  const waitingForMessage =
+    account?.status === 'active' &&
+    account.lastError === 'sendmessage failed (-2)';
 
   return (
     <section
@@ -201,7 +204,9 @@ export function WeixinSettings() {
               <MessageCircle className="size-3.5 text-ink-subtle" />
               <span className="font-medium">
                 {account.status === 'active'
-                  ? '已连接'
+                  ? waitingForMessage
+                    ? '等待你给机器人发消息'
+                    : '已连接'
                   : account.status === 'pending'
                     ? '已绑定，待激活'
                     : '已失效，请重新绑定'}
@@ -215,13 +220,14 @@ export function WeixinSettings() {
           )}
           {account?.status === 'pending' && (
             <p className="leading-5 text-ink-subtle">
-              用微信给刚绑定的机器人随便发一句话（例如「你好」），然后点「我已发送」。
-              微信要求先由你发起对话，Kanby 才能给你发通知。
+              用微信给机器人发「你好」打开菜单，或发 /next 查看待办。Kanby
+              会自动同步。 微信要求先由你发起对话，Kanby 才能给你发通知。
             </p>
           )}
           {account?.status === 'active' && needsSync && (
             <p className="leading-5 text-ink-subtle">
-              先在微信里给已绑定的机器人发一句「你好」，再点「我已发送，重新测试」。
+              在微信里给机器人发一句「你好」或 /next。Kanby
+              收到消息后会更新连接状态。
             </p>
           )}
           {login && (

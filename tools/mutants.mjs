@@ -4,6 +4,30 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'WeChat bot reply deduplication survives a repeated inbox',
+    file: 'lib/weixin.ts',
+    from: 'ON CONFLICT(user_id,message_key) DO NOTHING',
+    to: 'ON CONFLICT(user_id,message_key) DO UPDATE SET claimed_at=NULL',
+    test: 'tests/weixin-bot.test.ts',
+    testName: 'automatically answers commands once',
+  },
+  {
+    name: 'WeChat bot card lookup requires current project membership',
+    file: 'lib/weixin-bot-content.ts',
+    from: 'JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=?',
+    to: 'LEFT JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=?',
+    test: 'tests/weixin-bot.test.ts',
+    testName: 'automatically answers commands once',
+  },
+  {
+    name: 'WeChat bot reminder is attempted once per inactivity window',
+    file: 'lib/weixin.ts',
+    from: 'AND reminded_inbound_at IS NOT last_inbound_at',
+    to: 'AND 1',
+    test: 'tests/weixin-bot.test.ts',
+    testName: 'attempts one 24 hour reminder',
+  },
+  {
     name: 'split rechecks restored submissions even without moving criteria',
     file: 'lib/task-split-allocation.ts',
     from: '!pending ? `AND NOT EXISTS (SELECT 1 FROM task_submissions s',
