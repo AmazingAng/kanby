@@ -309,6 +309,13 @@
       "when": 1796544000001,
       "tag": "0043_report_generation_retry",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1796544000002,
+      "tag": "0044_metric_opening_state",
+      "breakpoints": true
     }
   ]
 }
