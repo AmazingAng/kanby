@@ -313,8 +313,15 @@
     {
       "idx": 44,
       "version": "6",
-      "when": 1796544000002,
-      "tag": "0044_metric_opening_state",
+      "when": 1796630400001,
+      "tag": "0044_weixin_bot",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1796630400002,
+      "tag": "0045_metric_opening_state",
       "breakpoints": true
     }
   ]

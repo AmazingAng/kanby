@@ -1304,21 +1304,49 @@ export const interactionEvents = sqliteTable(
 
 // Hosted WeChat (iLink) bindings. *_enc columns are AES-GCM sealed with the
 // WEIXIN_CREDENTIAL_KEY Worker secret and bound to the member id.
-export const weixinAccounts = sqliteTable('weixin_accounts', {
-  userId: text('user_id').primaryKey(),
-  ilinkBotId: text('ilink_bot_id').notNull(),
-  ilinkUserEnc: text('ilink_user_enc').notNull(),
-  botTokenEnc: text('bot_token_enc').notNull(),
-  contextTokenEnc: text('context_token_enc'),
-  baseUrl: text('base_url').notNull(),
-  updatesBuf: text('updates_buf'),
-  status: text('status').notNull(),
-  lastError: text('last_error'),
-  activatedAt: integer('activated_at'),
-  lastSyncedAt: integer('last_synced_at'),
-  createdAt: integer('created_at').notNull(),
-  updatedAt: integer('updated_at').notNull(),
-});
+export const weixinAccounts = sqliteTable(
+  'weixin_accounts',
+  {
+    userId: text('user_id').primaryKey(),
+    ilinkBotId: text('ilink_bot_id').notNull(),
+    ilinkUserEnc: text('ilink_user_enc').notNull(),
+    botTokenEnc: text('bot_token_enc').notNull(),
+    contextTokenEnc: text('context_token_enc'),
+    baseUrl: text('base_url').notNull(),
+    updatesBuf: text('updates_buf'),
+    status: text('status').notNull(),
+    lastError: text('last_error'),
+    activatedAt: integer('activated_at'),
+    lastSyncedAt: integer('last_synced_at'),
+    lastInboundAt: integer('last_inbound_at'),
+    remindedInboundAt: integer('reminded_inbound_at'),
+    pollAfter: integer('poll_after').notNull().default(0),
+    pollLease: text('poll_lease'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_weixin_poll')
+      .on(table.pollAfter, table.userId)
+      .where(sql`${table.status} <> 'expired'`),
+  ],
+);
+export const weixinBotReplies = sqliteTable(
+  'weixin_bot_replies',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => weixinAccounts.userId, { onDelete: 'cascade' }),
+    messageKey: text('message_key').notNull(),
+    command: text('command').notNull(),
+    createdAt: integer('created_at').notNull(),
+    claimedAt: integer('claimed_at'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.messageKey] }),
+    index('idx_weixin_reply_expiry').on(table.createdAt),
+  ],
+);
 export const weixinReportPreferences = sqliteTable(
   'weixin_report_preferences',
   {

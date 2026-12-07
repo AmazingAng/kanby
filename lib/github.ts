@@ -516,6 +516,7 @@ export async function verifyGitHubWebhook(
 
 /** Scheduled recovery requests sign `kanby-recovery-v2:<unix ms>`. */
 export const RECOVERY_SIGNATURE_PREFIX = 'kanby-recovery-v2:';
+export const WEIXIN_BOT_SIGNATURE_PREFIX = 'kanby-weixin-bot-v1:';
 export const RECOVERY_SIGNATURE_MAX_AGE_MS = 5 * 60 * 1000;
 
 /**
@@ -528,9 +529,10 @@ export async function verifyRecoveryRequest(
   signatureHeader: string | null,
   secret: string,
   now = Date.now(),
+  prefix = RECOVERY_SIGNATURE_PREFIX,
 ) {
-  if (!rawBody.startsWith(RECOVERY_SIGNATURE_PREFIX)) return false;
-  const timestamp = rawBody.slice(RECOVERY_SIGNATURE_PREFIX.length);
+  if (!rawBody.startsWith(prefix)) return false;
+  const timestamp = rawBody.slice(prefix.length);
   if (!/^\d{13}$/.test(timestamp)) return false;
   if (Math.abs(now - Number(timestamp)) > RECOVERY_SIGNATURE_MAX_AGE_MS)
     return false;

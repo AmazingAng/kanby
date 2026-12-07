@@ -90,7 +90,8 @@ The current production schedule `29c4626a-1f34-8eb3-a6c2-231c81936ce0` runs
 `214e237a-2aa0-8b39-a2c3-6cc7658302f1` are paused. `push` can re-enable a preview
 schedule declared by the generated Wrangler config, so inspect schedules after
 each deployment and pause preview recovery for this project. Verify exactly one
-production recovery schedule is enabled and native Cloudflare has none:
+production recovery schedule is enabled and native Cloudflare has none. The
+WeChat bot uses the separate minute schedule documented below:
 
 ```sh
 npx xapi-to@0.2.0 workers schedules list <worker-id>
@@ -99,3 +100,19 @@ npx xapi-to@0.2.0 workers schedules run <worker-id> <production-schedule-id>
 ```
 
 A successful immediate run verifies that invocation, not future cron firing.
+
+### WeChat bot
+
+Apply `0044_weixin_bot.sql` to the target D1 before activating a Worker built
+with the bot. Normal builds also declare `* * * * *`. This schedule calls the
+same signed internal endpoint with a distinct `kanby-weixin-bot-v1:<unix ms>`
+body. It polls one batch of up to four bindings per tick. Larger sets are polled
+in order of eligibility. With up to four active bindings, a response normally
+arrives within one minute plus provider latency.
+
+Verify that production has exactly one enabled schedule for each cron, and that
+preview and legacy HTTP schedules stay paused outside of explicit tests. Pause
+both production schedules during D1 maintenance. Re-enable them after checking
+the database and Worker artifact. Use a test binding in preview to verify
+`/next`, the help menu, and one reminder per 24-hour period of inactivity.
+Rollback may leave the additive tables and columns in place.
