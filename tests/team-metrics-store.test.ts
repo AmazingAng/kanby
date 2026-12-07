@@ -1,5 +1,3 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
 import * as activityStore from '@/lib/task-activity';
 import { metricsResponse } from '@/lib/team-metrics-response';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,8 +20,17 @@ import { applyGitHubCompletion } from '@/lib/github-completion';
 import { updateLinkedTasksFromGitHub } from '@/lib/github-db';
 import { appendTaskActivity } from '@/lib/task-activity';
 import { readTeamMetrics, MetricCapacityError } from '@/lib/team-metrics-store';
-import { metricPeriod } from '@/lib/team-metrics';
-import { createMigratedDatabase, TestD1Database } from './support/d1';
+import {
+  calculateTeamMetrics,
+  metricPeriod,
+  type MetricEvent,
+} from '@/lib/team-metrics';
+import {
+  applyMigrations,
+  applyMigrationFile,
+  createMigratedDatabase,
+  TestD1Database,
+} from './support/d1';
 import {
   seedProject,
   seedAgentToken,
@@ -478,10 +485,75 @@ describe('transactional metric collection and read boundaries', () => {
     ).json()) as { data: { events: { summary: string }[] } };
     expect(all.data.events.some((e) => e.summary === 'Foreign')).toBe(false);
   });
+  it('matches full replay for opening states, cycles, tied timestamps and historical baselines', async () => {
+    const events: MetricEvent[] = [];
+    const start = period().start;
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Math.max(now, period().end));
+    const states = ['ideas', 'building', 'shipped'] as const;
+    for (let n = 0; n < 81; n++) {
+      for (let i = 0; i < 5; i++) {
+        const status =
+          i === 4 ? 'shipped' : states[Math.floor(n / 3 ** i) % 3]!;
+        const at = start + [-5, -4, -4, -1, 1][i]!;
+        const taskId = 't' + n;
+        const state = {
+          status,
+          owners: ['a'],
+          due: '2026-09-02',
+          parentId: null,
+          archived: false,
+          deleted: false,
+          criteria: 0,
+          checked: 0,
+          openChildren: 0,
+        };
+        const kind = i === 0 && n % 2 === 0 ? 'baseline' : 'change';
+        const row = db.sqlite
+          .prepare(
+            'INSERT INTO task_metric_events(project_id,task_id,occurred_at,kind,state) VALUES (?,?,?,?,?)',
+          )
+          .run('project-1', taskId, at, kind, JSON.stringify(state));
+        events.push({
+          taskId,
+          state,
+          kind,
+          at,
+          sequence: Number(row.lastInsertRowid),
+        });
+      }
+    }
+    const actual = await readTeamMetrics('project-1', period());
+    const expected = calculateTeamMetrics({
+      period: period(),
+      events,
+      members: [],
+      acceptances: [],
+      coverageFrom: actual.coverage.from,
+      now: Date.now(),
+    });
+    expect(actual.tasks).toEqual(expected.tasks);
+    expect(actual.quality).toEqual(expected.quality);
+    expect(actual.team).toMatchObject({
+      medianCycleHours: expected.team.medianCycleHours,
+      cycleSampleSize: expected.team.cycleSampleSize,
+      reopened: expected.team.reopened,
+    });
+  });
   it('fails visibly instead of returning a truncated history or guessing a missing baseline', async () => {
     db.sqlite.exec(
       "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<50001) INSERT INTO member_metric_events (project_id,user_id,name,occurred_at,active) SELECT 'project-1','a','A',x,1 FROM n;",
     );
+    // Only the last pre-period membership state is needed.
+    expect(
+      (await readTeamMetrics('project-1', period())).people,
+    ).toContainEqual(expect.objectContaining({ id: 'a', memberEquivalent: 1 }));
+    db.sqlite
+      .prepare(
+        'UPDATE member_metric_events SET occurred_at=occurred_at+? WHERE user_id=?',
+      )
+      .run(period().start, 'a');
     await expect(readTeamMetrics('project-1', period())).rejects.toBeInstanceOf(
       MetricCapacityError,
     );
@@ -556,22 +628,12 @@ describe('transactional metric collection and read boundaries', () => {
   it('baselines an existing shipped card without fabricating its earlier completion', () => {
     const legacy = new TestD1Database();
     try {
-      for (const file of readdirSync('drizzle')
-        .filter((f) => /^\d{4}_.+\.sql$/.test(f) && !f.startsWith('0015_'))
-        .sort()) {
-        for (const sql of readFileSync(join('drizzle', file), 'utf8')
-          .split('--> statement-breakpoint')
-          .filter((s) => s.trim()))
-          legacy.exec(sql);
-      }
+      applyMigrations(legacy, 14);
       seedProject(legacy);
       legacy.sqlite.exec(
         "INSERT INTO tasks(id,project_id,title,note,tag,owner_id,owner_login,owner_name,due,status,position,created_at,updated_at,created_by) VALUES ('old-task','project-1','Old title','','产品','user-1','alice','Alice','2026-09-01','shipped',0,1,2,'user-1')",
       );
-      for (const sql of readFileSync('drizzle/0015_team_metrics.sql', 'utf8')
-        .split('--> statement-breakpoint')
-        .filter((s) => s.trim()))
-        legacy.exec(sql);
+      applyMigrationFile(legacy, '0015_team_metrics.sql');
       const row = legacy.sqlite
         .prepare('SELECT kind,state,occurred_at FROM task_metric_events')
         .get()!;

@@ -1199,6 +1199,20 @@ export const taskMetricEvents = sqliteTable(
       table.occurredAt,
       table.sequence,
     ),
+    index('idx_task_metric_asof').on(
+      table.projectId,
+      table.taskId,
+      table.occurredAt,
+      table.sequence,
+    ),
+    index('idx_task_metric_cycle_state')
+      .on(table.projectId, table.taskId, table.occurredAt, table.sequence)
+      .where(
+        sql`json_extract(${table.state},'$.status') IN ('building','shipped')`,
+      ),
+    index('idx_task_metric_nonbuilding')
+      .on(table.projectId, table.taskId, table.occurredAt, table.sequence)
+      .where(sql`json_extract(${table.state},'$.status') <> 'building'`),
     index('idx_task_metrics_task_sequence').on(
       table.projectId,
       table.taskId,
@@ -1217,6 +1231,12 @@ export const memberMetricEvents = sqliteTable(
     active: integer('active').notNull(),
   },
   (table) => [
+    index('idx_member_metric_asof').on(
+      table.projectId,
+      table.userId,
+      table.occurredAt,
+      table.sequence,
+    ),
     index('idx_member_metrics_project_time').on(
       table.projectId,
       table.occurredAt,
