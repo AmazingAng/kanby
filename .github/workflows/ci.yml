@@ -51,4 +51,4 @@ jobs:
         run: npm ci
 
       - name: Verify SQLite acceptance and migration compatibility
-        run: npx vitest run tests/task-submissions.test.ts tests/task-activity.test.ts tests/github-automation.test.ts tests/task-event-reconciliation.test.ts tests/task-split-allocation.test.ts tests/task-subtasks.test.ts tests/stage-reviews.test.ts tests/agent-approval.test.ts
+        run: npx vitest run tests/task-submissions.test.ts tests/task-activity.test.ts tests/github-automation.test.ts tests/task-event-reconciliation.test.ts tests/task-split-allocation.test.ts tests/task-subtasks.test.ts tests/stage-reviews.test.ts tests/agent-approval.test.ts tests/weixin-bot.test.ts

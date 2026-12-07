@@ -13,4 +13,9 @@ if (!entry.includes('/api/github/recovery'))
   throw new Error('Scheduled handler does not invoke GitHub recovery');
 if (!config.triggers?.crons?.includes('*/10 * * * *'))
   throw new Error('Generated Worker is missing the GitHub recovery cron');
-console.log('Worker recovery schedule verified');
+if (
+  !config.triggers?.crons?.includes('* * * * *') ||
+  !entry.includes('kanby-weixin-bot-v1:')
+)
+  throw new Error('Generated Worker is missing the WeChat bot cron');
+console.log('Worker recovery and WeChat bot schedules verified');

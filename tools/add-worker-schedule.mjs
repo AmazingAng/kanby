@@ -49,7 +49,9 @@ export default {
   scheduled(_controller, env, context) {
     ${recovery ? 'return;' : ''}
     // Timestamped so a captured signature expires (checked by the route).
-    const body = 'kanby-recovery-v2:' + Date.now();
+    const isWeixinBot = _controller?.cron === '* * * * *';
+    if (isWeixinBot && ${Boolean(migration)}) return;
+    const body = (isWeixinBot ? 'kanby-weixin-bot-v1:' : 'kanby-recovery-v2:') + Date.now();
     context.waitUntil((async () => {
       if (!env.GITHUB_WEBHOOK_SECRET) return;
       const request = new Request('https://kanby.internal/api/github/recovery', {
@@ -62,7 +64,7 @@ export default {
         body,
       });
       const response = await application.fetch(request, env, context);
-      if (!response.ok) throw new Error('GitHub recovery cron failed: ' + response.status);
+      if (!response.ok) throw new Error((isWeixinBot ? 'WeChat bot' : 'GitHub recovery') + ' cron failed: ' + response.status);
     })());
   },
 };
@@ -72,6 +74,10 @@ export default {
 const config = JSON.parse(await readFile(configPath, 'utf8'));
 config.triggers = {
   ...config.triggers,
-  crons: recovery ? [] : ['*/10 * * * *'],
+  crons: recovery
+    ? []
+    : migration
+      ? ['*/10 * * * *']
+      : ['*/10 * * * *', '* * * * *'],
 };
 await writeFile(configPath, `${JSON.stringify(config)}\n`);

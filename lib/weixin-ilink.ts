@@ -186,8 +186,28 @@ export type ILinkInbound = {
   fromUserId: string;
   contextToken: string | null;
   text: string;
-  createdAt: number;
+  createdAt: number | null;
+  messageId: string | null;
 };
+
+function iLinkMessageId(message: {
+  message_id?: number | string;
+  seq?: number | string;
+  client_id?: string;
+}) {
+  for (const [prefix, id] of [
+    ['message', message.message_id],
+    ['seq', message.seq],
+    ['client', message.client_id],
+  ] as const) {
+    if (
+      (typeof id === 'string' && id.length > 0 && id.length <= 128) ||
+      (typeof id === 'number' && Number.isSafeInteger(id) && id > 0)
+    )
+      return `${prefix}:${id}`;
+  }
+  return null;
+}
 
 export async function getUpdates(input: {
   baseUrl: string;
@@ -202,6 +222,10 @@ export async function getUpdates(input: {
     get_updates_buf?: string;
     msgs?: Array<{
       from_user_id?: string;
+      client_id?: string;
+      message_id?: number | string;
+      seq?: number | string;
+      group_id?: string;
       context_token?: string;
       message_type?: number;
       create_time_ms?: number;
@@ -230,7 +254,12 @@ export async function getUpdates(input: {
     cursor: response.get_updates_buf ?? input.cursor,
     messages: (response.msgs ?? [])
       // message_type 1 = sent by the WeChat user, 2 = sent by the bot.
-      .filter((message) => message.message_type !== 2 && message.from_user_id)
+      .filter(
+        (message) =>
+          message.message_type !== 2 &&
+          !message.group_id &&
+          message.from_user_id,
+      )
       .map(
         (message): ILinkInbound => ({
           fromUserId: message.from_user_id!,
@@ -241,7 +270,12 @@ export async function getUpdates(input: {
             )
             .join('')
             .trim(),
-          createdAt: Number(message.create_time_ms ?? Date.now()),
+          createdAt:
+            Number.isSafeInteger(message.create_time_ms) &&
+            Number(message.create_time_ms) > 0
+              ? Number(message.create_time_ms)
+              : null,
+          messageId: iLinkMessageId(message),
         }),
       ),
   };
