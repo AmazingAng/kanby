@@ -47,18 +47,20 @@ agent_tokens.agent_id → agents.id
 
 | 值           | 验收                                                                                                           | 归档                                   |
 | ------------ | -------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| `supervised` | 任一当前项目成员可接管并明确验收，可在网页操作，也可指挥自己的 Agent 通过 CLI 执行                             | 只有人                                 |
-| `peer`       | 提交可以交给另一个 agent 验收；明确的 CLI 验收使用委托人的验收权限；成员始终可以接管                           | agent 可以把未上线的卡归档为取消或重复 |
+| `supervised` | 不自动通过；任一当前项目成员或其 Agent 可明确验收                                                              | 只有人                                 |
+| `peer`       | 同 `supervised`；提交可以指定另一个 agent 作为验收人                                                           | agent 可以把未上线的卡归档为取消或重复 |
 | `autonomous` | 同 `peer`；另外，当所有验收项都由 agent 或 CI 带证据勾选、所需 PR 都已合并、且没有人类验收项时，提交即自动通过 | 同 `peer`                              |
 
-- 旧项目迁移后为 `supervised`，新项目默认 `peer`。三档都允许具备验收权限的成员通过 CLI 指挥 Agent 明确批准；只有自动通过受自治程度限制。
+- 旧项目迁移后为 `supervised`，新项目默认 `peer`。
+- **明确验收不受自治程度限制。** 任一当前项目成员都可以接管并决定一份待验收的交付（通过或退回），成员的 `task:write` Agent 以委托人的成员权限同样可以，包括提交它的那个 Agent。审计记录真实 Agent、所用凭证和委托人。自治程度只管两件事：系统是否自动通过，以及 Agent 能否归档。
+- “是人让 Agent 验收的”服务端无法验证，因此不在代码里限制，而写进 Agent 的 skill：Agent 只在有人要求时验收；`supervised` 项目里只在用户明确指示时验收；没有用户对这份交付的明确指示，不验收自己提交的交付。
 - 只有项目 owner 能修改自治程度。
 - 人类验收项（`verifier = human`）始终需要人勾选，任何自治程度都不能绕过。
 
 ### 2.4 Agent 能做的新动作
 
 - `withdraw`：撤回自己的待验收提交，卡片回到 `developing`，轮次回到自己。
-- CLI `task approve`（所有自治程度）：明确批准当前整卡提交；加 `--review <id>` 只批准阶段。API `accept` / `return` 同样按委托人的验收人或项目负责人权限执行，记录真实 Agent、凭证及委托人身份。
+- CLI `task approve`（所有自治程度）：明确批准当前整卡提交；加 `--review <id>` 只批准阶段。API `accept` / `return` 同样适用：委托人是当前项目成员即可，记录真实 Agent、凭证及委托人身份。
 - `ask`：向人提出结构化决策，见 2.5。
 - `archive`（`peer` 及以上）：把未上线的卡归档为 `cancelled` 或 `duplicate`，必须写理由。
 
@@ -70,9 +72,10 @@ task_decisions(id, project_id, task_id, asker_agent_id, target_user_id,
                answer, answered_by, created_at, answered_at)
 ```
 
-- Agent `ask`：轮次交给目标成员（默认委托人），原因为 `awaiting_decision`，同时发通知。
-- 人在收件箱或卡片里点选项或写一句话回答，系统写入 `decision.answered` 事件，并**自动把轮次交还**给提问的 agent，回答作为轮次备注。
-- 交接也记录来源（`tasks.turn_from_agent_id`）：当 agent 把轮次交给人，人在卡片上评论时，轮次自动回到那个 agent。
+- Agent `ask`（API `action: "ask"`，CLI `task ask`）：轮次交给目标成员（默认委托人），原因为 `awaiting_decision`，写入 `decision.asked` 事件并发通知。同一 agent 在同一张卡上的新问题会取消旧问题。卡片有待验收的交付时不能提问，需先撤回。
+- 人在「需要你」收件箱里点选项或写一句话回答（`POST /api/task-decisions`），系统写入 `decision.answered` 事件，并**自动把轮次交还**给提问的 agent（原因 `developing`），问题和回答作为轮次备注。被询问的成员或项目 owner 可以回答。
+- 人在卡片上评论也算回答：当轮次是 agent 以 `awaiting_decision` 或 `blocked` 交给这位成员的，评论会回答他在这张卡上的待决策问题，并把轮次交还给那个 agent。交接来源取自轮次开始时刻的 agent 事件，不需要新增 `turn_from_agent_id` 列。
+- Agent 若已停用、退役或失去有效 token，轮次交还给它的委托人。卡片上线或归档时，未回答的问题自动取消。
 
 ### 2.6 `/next` 是 agent 的工作队列
 
@@ -98,7 +101,7 @@ task_decisions(id, project_id, task_id, asker_agent_id, target_user_id,
 
 1. Agent 身份：`agents` 表，token 指向 agent，所有身份查询改为查 agent；设置页改为 Agents。
 2. 自治程度与 agent 验收：`projects.autonomy`，`withdraw`、agent `accept`/`return`、自动通过、agent 归档。
-3. 结构化决策与轮次自动交还：`task_decisions`，`ask`，人回答，`turn_from_agent_id`，“需要你”收件箱。
+3. 结构化决策与轮次自动交还：`task_decisions`，`ask`，人回答（收件箱或评论），轮次自动交还。
 4. 负责 agent 与工作队列：`tasks.agent_id`，claim 即负责，看板显示，`/next` 新结构。
 5. CLI、skill、Agent API 文档同步。
 

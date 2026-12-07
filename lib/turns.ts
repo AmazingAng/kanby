@@ -107,6 +107,8 @@ const CONVERSATION_KINDS = [
   'submission.stale',
   'submission.withdrawn',
   'comment.created',
+  'decision.asked',
+  'decision.answered',
   'turn.changed',
   'turn.rejected',
   'agent.progress',
@@ -757,7 +759,16 @@ export type TurnQueueItem = {
     body: string | null;
     eventId: string;
   } | null;
+  /** The open question an agent asked this member on the card. */
+  decision?: QueueDecision | null;
   unreadCount?: number;
+};
+
+export type QueueDecision = {
+  id: string;
+  question: string;
+  options: string[];
+  askedBy: string;
 };
 
 /**
@@ -774,7 +785,7 @@ export async function listTurnQueue(input: {
   await ensureSchema();
   const db = database();
   const tokenId = input.tokenId ?? null;
-  const [turns, mentions, reviews] = await Promise.all([
+  const [turns, mentions, reviews, decisions] = await Promise.all([
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.status, ${TURN_ROW_COLUMNS}
@@ -842,7 +853,46 @@ export async function listTurnQueue(input: {
         title: string;
         status: string;
       }>(),
+    // Decisions are answered by the person asked, so only the member's own
+    // view carries them; the newest question on a card leads.
+    tokenId
+      ? Promise.resolve({ results: [] })
+      : db
+          .prepare(
+            `SELECT d.id, d.task_id, d.question, d.options, a.name AS agent_name, u.name AS sponsor_name
+             FROM task_decisions d
+             LEFT JOIN agents a ON a.id = d.asker_agent_id
+             LEFT JOIN users u ON u.id = a.sponsor_user_id
+             WHERE d.project_id = ? AND d.target_user_id = ? AND d.status = 'open'
+             ORDER BY d.created_at ASC, d.id ASC LIMIT 200`,
+          )
+          .bind(input.projectId, input.userId)
+          .all<{
+            id: string;
+            task_id: string;
+            question: string;
+            options: string;
+            agent_name: string | null;
+            sponsor_name: string | null;
+          }>(),
   ]);
+  const decisionByTask = new Map<string, QueueDecision>();
+  for (const row of decisions.results) {
+    let options: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.options);
+      if (Array.isArray(parsed))
+        options = parsed.filter((value) => typeof value === 'string');
+    } catch {
+      options = [];
+    }
+    decisionByTask.set(row.task_id, {
+      id: row.id,
+      question: row.question,
+      options,
+      askedBy: agentLabel(row.sponsor_name ?? '', row.agent_name ?? 'Agent'),
+    });
+  }
   const items: TurnQueueItem[] = [
     ...reviews.results.map((row) => ({
       type: 'review' as const,
@@ -868,6 +918,10 @@ export async function listTurnQueue(input: {
       since: Number(row.turn_since ?? 0),
       turn: mapTurn(row) ?? null,
       mention: null,
+      decision:
+        row.turn_kind === 'member'
+          ? (decisionByTask.get(row.id) ?? null)
+          : null,
     })),
     ...mentions.results.map((row) => ({
       type: 'mention' as const,

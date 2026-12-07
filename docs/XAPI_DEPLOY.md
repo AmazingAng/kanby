@@ -103,7 +103,7 @@ A successful immediate run verifies that invocation, not future cron firing.
 
 ### WeChat bot
 
-Apply `0042_weixin_bot.sql` to the target D1 before activating a Worker built
+Apply `0043_weixin_bot.sql` to the target D1 before activating a Worker built
 with the bot. Normal builds also declare `* * * * *`. This schedule calls the
 same signed internal endpoint with a distinct `kanby-weixin-bot-v1:<unix ms>`
 body. It polls one batch of up to four bindings per tick. Larger sets are polled
