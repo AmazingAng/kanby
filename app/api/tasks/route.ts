@@ -1,3 +1,4 @@
+import { pollResponse } from '@/lib/poll-response';
 import {
   getAuthConfig,
   getSessionUser,
@@ -68,15 +69,12 @@ export async function GET(request: Request) {
   const projectId = new URL(request.url).searchParams.get('projectId');
   if (!projectId || !(await getProjectRole(projectId, user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
-  return Response.json(
-    {
-      tasks: await listTasks(
-        projectId,
-        new URL(request.url).searchParams.get('archived') === '1',
-      ),
-    },
-    { headers: { 'Cache-Control': 'no-store' } },
-  );
+  return pollResponse(request, {
+    tasks: await listTasks(
+      projectId,
+      new URL(request.url).searchParams.get('archived') === '1',
+    ),
+  });
 }
 
 export async function POST(request: Request) {

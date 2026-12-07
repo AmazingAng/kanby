@@ -1338,6 +1338,7 @@ export const weixinReportPreferences = sqliteTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     daily: integer('daily', { mode: 'boolean' }).notNull(),
     weekly: integer('weekly', { mode: 'boolean' }).notNull(),
+    retryAt: integer('retry_at').notNull().default(0),
     lastDay: text('last_day'),
     lastStatus: text('last_status', { enum: ['sending', 'sent', 'failed'] }),
   },

@@ -1173,8 +1173,8 @@ const mutations = [
   {
     name: 'active versus archived task selection',
     file: 'lib/db.ts',
-    from: "archived ? 'NOT NULL' : 'NULL'",
-    to: "archived ? 'NULL' : 'NOT NULL'",
+    from: "archived ? 'IS NOT NULL' : 'IS NULL'",
+    to: "archived ? 'IS NULL' : 'IS NOT NULL'",
     test: 'tests/task-lifecycle.test.ts',
   },
   {
