@@ -417,12 +417,18 @@ function remoteFieldText(task: Task, field: DraftField) {
   return task[field];
 }
 
+const staleDeliveryMessage = '交付已变化，需要重新提交后再验收。';
+
 // Every Web control that moves a card into or out of Shipped asks first when
 // that has consequences beyond the column: reopening needs a new submission,
 // completing a pending delivery approves it without a review note, and
 // completing an agent's claimed card skips acceptance and ends its claim. A
 // card just approved by a drag still carries its submission until the next poll.
-function confirmStatusChange(task: Task | null | undefined, status: ColumnId) {
+function confirmStatusChange(
+  task: Task | null | undefined,
+  status: ColumnId,
+  reportError: (message: string) => void,
+) {
   if (!task || task.status === status) return true;
   if (task.status === 'shipped')
     return (
@@ -432,6 +438,10 @@ function confirmStatusChange(task: Task | null | undefined, status: ColumnId) {
       )
     );
   if (status !== 'shipped') return true;
+  if (task.submission?.state === 'stale') {
+    reportError(staleDeliveryMessage);
+    return false;
+  }
   if (task.submission)
     return window.confirm(
       `直接完成“${task.title}”会通过当前交付的验收，且不记录验收备注。确认通过？`,
@@ -1344,6 +1354,7 @@ export function KanbanApp({
   const mutationInFlight = useRef(false);
   const taskSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const queuedTaskSaves = useRef(new Map<string, Promise<boolean>>());
+  const taskSaveGeneration = useRef(0);
   const reorderQueue = useRef(new ReorderQueue());
   const reviewInFlight = useRef(false);
   const lastSavedTask = useRef('');
@@ -1445,7 +1456,7 @@ export function KanbanApp({
       : draftConflict !== null
         ? '卡片存在编辑冲突，请先处理冲突。'
         : editedTask.submission?.state === 'stale'
-          ? '交付已变化，需要重新提交后再验收。'
+          ? staleDeliveryMessage
           : editedSubtasks.some((child) => child.status !== 'shipped')
             ? '还有子卡未完成，请先分别验收子卡。'
             : editedTask.acceptanceCriteria?.some((item) => !item.completed)
@@ -1900,7 +1911,8 @@ export function KanbanApp({
     );
     const before = snapshot.find((task) => task.id === active.id);
     const after = nextTasks.find((task) => task.id === active.id);
-    const confirmed = !after || confirmStatusChange(before, after.status);
+    const confirmed =
+      !after || confirmStatusChange(before, after.status, setSyncError);
     // The dialog can outlast the suppression, and the drag's click comes after it.
     suppressTaskOpenUntil.current = taskOpenSuppressionEnd();
     if (!confirmed) {
@@ -2620,7 +2632,7 @@ export function KanbanApp({
   async function toggleSubtaskStatus(task: Task) {
     if (subtaskStatusSaving) return;
     const status: ColumnId = task.status === 'shipped' ? 'ideas' : 'shipped';
-    if (!confirmStatusChange(task, status)) return;
+    if (!confirmStatusChange(task, status, setSyncError)) return;
     setSubtaskStatusSaving(task.id);
     mutationInFlight.current = true;
     try {
@@ -3213,7 +3225,9 @@ export function KanbanApp({
         setSyncError('这张卡片有冲突，请先选择保留哪一份内容。');
       return Promise.resolve(false);
     }
-    const saveKey = `${draft.id}:${fingerprint}`;
+    const editSessionId = taskEditSessionId.current;
+    const generation = taskSaveGeneration.current;
+    const saveKey = `${editSessionId}:${generation}:${fingerprint}`;
     const queued = queuedTaskSaves.current.get(saveKey);
     if (queued) return queued;
 
@@ -3224,6 +3238,11 @@ export function KanbanApp({
     const save = taskSaveQueue.current
       .catch(() => undefined)
       .then(async () => {
+        if (
+          editSessionId !== taskEditSessionId.current ||
+          generation !== taskSaveGeneration.current
+        )
+          return false;
         if (isDemo) {
           setTasks((current) =>
             current.map((task) => {
@@ -3259,26 +3278,52 @@ export function KanbanApp({
         }
 
         if (!activeProjectId) throw new Error('project');
+        const updatedAt =
+          latestTaskRevision.current.get(draft.id) ?? draft.updatedAt;
         const response = await fetch('/api/tasks', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             projectId: activeProjectId,
             ...draft,
-            editSessionId: taskEditSessionId.current,
-            updatedAt:
-              latestTaskRevision.current.get(draft.id) ?? draft.updatedAt,
+            editSessionId,
+            updatedAt,
           }),
         });
         if (!response.ok) {
-          // A rule violation (pending acceptance, open subtasks, …) carries
-          // its own code and message; only a bare 409 is a revision conflict.
+          // Rule violations have a code. A conflict at the same revision can
+          // also mean a delivery guard changed after the server read the card.
           const failure = (await response.json().catch(() => null)) as {
             error?: string;
             code?: string;
+            currentUpdatedAt?: number;
           } | null;
-          if (failure?.code && failure.error)
-            throw new TaskSaveRuleError(failure.error);
+          const ruleMessage = failure?.code ? failure.error : undefined;
+          const savedDraft = draftBase.current;
+          if (
+            savedDraft?.id === draft.id &&
+            savedDraft.status !== draft.status &&
+            editSessionId === taskEditSessionId.current &&
+            (ruleMessage || failure?.currentUpdatedAt === updatedAt)
+          ) {
+            // Drop queued copies of the rejected status. Autosave will pick up
+            // the latest draft with the saved status and any remaining edits.
+            taskSaveGeneration.current += 1;
+            setTaskDraft((current) =>
+              current?.id === draft.id
+                ? {
+                    ...current,
+                    status:
+                      current.status === draft.status
+                        ? savedDraft.status
+                        : current.status,
+                  }
+                : current,
+            );
+            setSyncError(ruleMessage ?? '卡片或交付已更新，请核对后重试。');
+            return false;
+          }
+          if (ruleMessage) throw new TaskSaveRuleError(ruleMessage);
           throw new Error(response.status === 409 ? 'conflict' : 'update');
         }
         const payload = (await response.json()) as { task: Task };
@@ -4460,7 +4505,11 @@ export function KanbanApp({
                       onValueChange={(value) => {
                         if (
                           !value ||
-                          !confirmStatusChange(editedTask, value as ColumnId)
+                          !confirmStatusChange(
+                            editedTask,
+                            value as ColumnId,
+                            setSyncError,
+                          )
                         )
                           return;
                         setTaskDraft((current) =>
