@@ -1447,3 +1447,39 @@ export const taskStageReviews = sqliteTable(
     check('stage_plan', sql`json_valid(${table.plan})`),
   ],
 );
+
+// A question an agent asks a person on a card; answering returns the turn.
+export const taskDecisions = sqliteTable(
+  'task_decisions',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    askerAgentId: text('asker_agent_id').notNull(),
+    targetUserId: text('target_user_id').notNull(),
+    question: text('question').notNull(),
+    options: text('options').notNull().default('[]'),
+    status: text('status').notNull().default('open'),
+    answer: text('answer'),
+    answeredBy: text('answered_by'),
+    createdAt: integer('created_at').notNull(),
+    answeredAt: integer('answered_at'),
+  },
+  (table) => [
+    index('idx_task_decisions_target').on(
+      table.projectId,
+      table.targetUserId,
+      table.status,
+    ),
+    index('idx_task_decisions_task').on(table.taskId, table.status),
+    check(
+      'decision_status',
+      sql`${table.status} IN ('open', 'answered', 'cancelled')`,
+    ),
+    check('decision_options', sql`json_valid(${table.options})`),
+  ],
+);
