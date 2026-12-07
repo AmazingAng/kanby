@@ -56,7 +56,7 @@ export async function setWeixinReportPreferences(
 ) {
   await database()
     .prepare(`INSERT INTO weixin_report_preferences (project_id,user_id,daily,weekly)
-    VALUES (?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET daily=excluded.daily, weekly=excluded.weekly`)
+    VALUES (?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET daily=excluded.daily, weekly=excluded.weekly, retry_at=0`)
     .bind(projectId, userId, Number(prefs.daily), Number(prefs.weekly))
     .run();
   return getWeixinReportPreferences(projectId, userId);
@@ -126,9 +126,9 @@ export async function runWeixinReports(now = Date.now()) {
   const { results } = await db
     .prepare(`SELECT p.project_id,p.user_id,p.daily,p.weekly,j.name,j.slug
     FROM weixin_report_preferences p JOIN projects j ON j.id=p.project_id
-    WHERE (p.daily=1 OR p.weekly=1) AND COALESCE(p.last_day,'') < ? AND ${availableRecipient}
-    ORDER BY p.project_id,p.user_id LIMIT 3`)
-    .bind(day)
+    WHERE (p.daily=1 OR p.weekly=1) AND COALESCE(p.last_day,'') < ? AND p.retry_at<=? AND ${availableRecipient}
+    ORDER BY p.retry_at,p.project_id,p.user_id LIMIT 3`)
+    .bind(day, now)
     .all<Recipient>();
 
   const sections = new Map<string, Promise<string | null>>();
@@ -152,9 +152,16 @@ export async function runWeixinReports(now = Date.now()) {
         ...(daily ? [section(projectId, false)] : []),
         ...(weekly ? [section(projectId, true)] : []),
       ]);
-      if (reports.every((report) => report === null)) return;
+      if (reports.every((report) => report === null)) {
+        await db
+          .prepare(`UPDATE weixin_report_preferences SET retry_at=?
+          WHERE project_id=? AND user_id=? AND daily=? AND weekly=? AND COALESCE(last_day,'') < ? AND retry_at<=?`)
+          .bind(now + 30 * 60_000, projectId, userId, daily, weekly, day, now)
+          .run();
+        return;
+      }
       const claim = await db
-        .prepare(`UPDATE weixin_report_preferences AS p SET last_day=?,last_status='sending'
+        .prepare(`UPDATE weixin_report_preferences AS p SET last_day=?,last_status='sending',retry_at=0
       WHERE p.project_id=? AND p.user_id=? AND p.daily=? AND p.weekly=? AND COALESCE(p.last_day,'') < ? AND ${availableRecipient}`)
         .bind(day, projectId, userId, daily, weekly, day)
         .run();

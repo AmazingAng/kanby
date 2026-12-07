@@ -127,3 +127,58 @@ it('delivers through the signed Worker tick and records external failure without
   await runWeixinReports(morning + 86_400_000);
   expect(send).toHaveBeenCalledTimes(2);
 });
+
+it('continues past generation failures and retries them after the cooldown', async () => {
+  const metrics = await import('@/lib/team-metrics-store');
+  const sessions = await import('@/lib/interaction-sessions-report');
+  const readMetrics = metrics.readTeamMetrics,
+    readSessions = sessions.sessionReport;
+  const metricSpy = vi
+    .spyOn(metrics, 'readTeamMetrics')
+    .mockImplementation((id, p) =>
+      id === 'project-4'
+        ? readMetrics(id, p)
+        : Promise.reject(new Error('capacity')),
+    );
+  const sessionSpy = vi
+    .spyOn(sessions, 'sessionReport')
+    .mockImplementation((id, p) =>
+      id === 'project-4'
+        ? readSessions(id, p)
+        : Promise.reject(new Error('capacity')),
+    );
+  try {
+    for (let i = 1; i <= 4; i++) {
+      const id = 'project-' + i;
+      if (i > 1) {
+        db.sqlite
+          .prepare(
+            "INSERT INTO projects(id,name,slug,owner_id,created_at,updated_at) VALUES (?,?,?,'user-1',1,1)",
+          )
+          .run(id, id, id);
+        db.sqlite
+          .prepare(
+            "INSERT INTO project_members(project_id,user_id,role,created_at) VALUES (?,'user-1','owner',1)",
+          )
+          .run(id);
+      }
+      db.sqlite
+        .prepare(
+          "INSERT INTO weixin_report_preferences(project_id,user_id,daily,weekly) VALUES (?,'user-1',1,0)",
+        )
+        .run(id);
+    }
+    await runWeixinReports(morning);
+    expect(send).not.toHaveBeenCalled();
+    await runWeixinReports(morning + 600000);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1]).toContain('project-4');
+    metricSpy.mockImplementation(readMetrics);
+    sessionSpy.mockImplementation(readSessions);
+    await runWeixinReports(morning + 1800000);
+    expect(send).toHaveBeenCalledTimes(4);
+  } finally {
+    metricSpy.mockRestore();
+    sessionSpy.mockRestore();
+  }
+});
