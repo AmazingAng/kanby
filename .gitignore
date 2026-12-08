@@ -48,3 +48,6 @@ next-env.d.ts
 
 # WeChat developer tool local state
 miniprogram/project.private.config.json
+
+# xapi-release.mjs resume state (removed after each run)
+/.xapi-migrate-resume.json

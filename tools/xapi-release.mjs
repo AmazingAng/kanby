@@ -9,7 +9,15 @@
 // Migrations run before code (expand first). Keep each migration additive so
 // the code that is still live keeps working while it runs; see docs/XAPI_DEPLOY.md.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -157,6 +165,7 @@ function run(command, args, options = {}) {
     maxBuffer: 64 * 1024 * 1024,
     stdio: options.inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
     input: options.input,
+    env: options.env ? { ...process.env, ...options.env } : process.env,
   });
   if (options.inherit) {
     if (result.status !== 0)
@@ -168,34 +177,137 @@ function run(command, args, options = {}) {
 
 function xapi(args, { allowFailure = false } = {}) {
   const { status, output } = run('npx', ['-y', XAPI_CLI, 'workers', ...args]);
-  const json = lastJson(output);
+  let json;
+  try {
+    json = lastJson(output);
+  } catch {
+    // Network failures can print plain text; keep it for the retry decision.
+    json = { error: output.trim().slice(-500) || `exit ${status}` };
+  }
   if (status !== 0 && !allowFailure)
     throw new Error(
       `xapi-to workers ${args[0]} failed: ${JSON.stringify(json).slice(0, 800)}`,
     );
-  return { ok: status === 0, json };
+  return { ok: status === 0 && !json.error, json };
 }
 
-export function migrate(env) {
-  for (let attempt = 1; ; attempt++) {
-    const { ok, json } = xapi(
-      ['d1', 'migrations', 'apply', '--binding', 'DB', '--env', env],
-      { allowFailure: true },
-    );
-    const result = ok ? json : { ...json.detail, error: json.error };
-    if (ok) {
-      const { applied, already } = summarizeMigrations(result);
+const RESUME_CONFIG = '.xapi-migrate-resume.json';
+const RESUME_WRANGLER = 'dist/server/wrangler.resume.json';
+const RESUME_DIR = 'dist/xapi-resume-migrations';
+
+/** Files still without a remote receipt, in apply order. */
+export function remainingMigrations(files, confirmed) {
+  const done = new Set(confirmed);
+  return files.filter((file) => !done.has(file)).sort();
+}
+
+/** Wait before retry `attempt` (1-based): 2s, 4s, 8s … capped at 30s. */
+export function retryDelayMs(attempt) {
+  return Math.min(2000 * 2 ** (attempt - 1), 30000);
+}
+
+/**
+ * Configs that point `d1 migrations apply` at a directory holding only the
+ * remaining files. xapi-to treats the config's directory as the project root
+ * and resolves migrations next to the Wrangler file, so both stay in place.
+ */
+export function resumeConfigs(project, wrangler) {
+  return {
+    project: { ...project, wrangler: RESUME_WRANGLER },
+    wrangler: {
+      ...wrangler,
+      d1_databases: (wrangler.d1_databases ?? []).map((database) => ({
+        ...database,
+        migrations_dir: '../xapi-resume-migrations',
+      })),
+    },
+  };
+}
+
+function ensureBuild() {
+  if (existsSync(join(process.cwd(), 'dist/server/wrangler.json'))) return;
+  log('building once to read the Wrangler migration settings');
+  run('npm', ['run', 'build'], {
+    inherit: true,
+    env: { KANBY_XAPI: '1', KANBY_PUBLIC_ORIGIN: HOSTS.production },
+  });
+}
+
+export function writeResume(files) {
+  const root = process.cwd();
+  const { project, wrangler } = resumeConfigs(
+    JSON.parse(readFileSync(join(root, 'xapi.worker.json'), 'utf8')),
+    JSON.parse(readFileSync(join(root, 'dist/server/wrangler.json'), 'utf8')),
+  );
+  rmSync(join(root, RESUME_DIR), { recursive: true, force: true });
+  mkdirSync(join(root, RESUME_DIR), { recursive: true });
+  for (const file of files)
+    copyFileSync(join(root, 'drizzle', file), join(root, RESUME_DIR, file));
+  writeFileSync(join(root, RESUME_WRANGLER), JSON.stringify(wrangler));
+  writeFileSync(join(root, RESUME_CONFIG), JSON.stringify(project));
+}
+
+export function clearResume() {
+  const root = process.cwd();
+  for (const path of [RESUME_CONFIG, RESUME_WRANGLER, RESUME_DIR])
+    rmSync(join(root, path), { recursive: true, force: true });
+}
+
+/**
+ * `wrangler d1 migrations apply --remote` for xAPI. A transport error resumes
+ * after the last file with a remote receipt instead of starting over.
+ */
+export async function migrate(env, { attempts = 8 } = {}) {
+  ensureBuild();
+  const files = readdirSync(join(process.cwd(), 'drizzle'))
+    .filter((file) => file.endsWith('.sql'))
+    .sort();
+  const applied = [];
+  const already = [];
+  try {
+    for (let attempt = 1; ; attempt++) {
+      const remaining = remainingMigrations(files, [...applied, ...already]);
+      if (!remaining.length) break;
+      const resuming = remaining.length < files.length;
+      if (resuming) writeResume(remaining);
+      const { ok, json } = xapi(
+        [
+          'd1',
+          'migrations',
+          'apply',
+          '--binding',
+          'DB',
+          '--env',
+          env,
+          ...(resuming ? ['--config', RESUME_CONFIG] : []),
+        ],
+        { allowFailure: true },
+      );
+      const result = ok ? json : { ...json.detail, error: json.error };
+      // Receipts already returned stay valid whether or not the run finished.
+      const progress = summarizeMigrations({
+        completed: result.completed ?? [],
+      });
+      applied.push(...progress.applied);
+      already.push(...progress.already);
+      if (ok) break;
+      if (!isRetryableFailure(result) || attempt >= attempts)
+        throw new Error(
+          `${env} migration stopped at ${result.failedMigration}: ${result.error}. Inspect before retrying.`,
+        );
+      const wait = retryDelayMs(attempt);
       log(
-        `${env}: ${applied.length ? `applied ${applied.join(', ')}` : 'no pending migrations'} (${already.length} already applied)`,
+        `${env}: transport error at ${result.failedMigration}; resuming in ${wait / 1000}s (${applied.length + already.length}/${files.length} confirmed)`,
       );
-      return applied;
+      await new Promise((resolve) => setTimeout(resolve, wait));
     }
-    if (!isRetryableFailure(result) || attempt >= 4)
-      throw new Error(
-        `${env} migration stopped at ${result.failedMigration}: ${result.error}. Inspect before retrying.`,
-      );
-    log(`${env}: transport error at ${result.failedMigration}; retrying`);
+  } finally {
+    clearResume();
   }
+  log(
+    `${env}: ${applied.length ? `applied ${applied.join(', ')}` : 'no pending migrations'} (${already.length} already applied)`,
+  );
+  return applied;
 }
 
 function workerCrons() {
@@ -266,7 +378,7 @@ async function deploy({ production, skipGauntlet }) {
   const source = preflight();
   log(`releasing ${source}`);
   if (!skipGauntlet) run('npm', ['run', 'gauntlet'], { inherit: true });
-  migrate('preview');
+  await migrate('preview');
   const pushed = xapi(['push', '--env', 'preview', '--non-interactive']).json;
   const artifact = pushed.artifact?.id;
   if (!artifact) throw new Error('push returned no artifact');
@@ -277,7 +389,7 @@ async function deploy({ production, skipGauntlet }) {
     log(`preview verified. Promote with: npm run deploy:xapi -- --production`);
     return;
   }
-  migrate('production');
+  await migrate('production');
   const promoted = xapi([
     'promote',
     '--to',
@@ -296,7 +408,7 @@ async function deploy({ production, skipGauntlet }) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (args.command === 'migrate') migrate(args.env);
+  if (args.command === 'migrate') await migrate(args.env);
   else if (args.command === 'check') {
     fixSchedules();
     await smoke(args.env, { attempts: 1 });
