@@ -89,18 +89,19 @@ cp .env.example .dev.vars
 At minimum, configure a GitHub OAuth App with this callback for the local origin you use:
 
 ```text
-http://localhost:5173/api/auth/github/callback
+http://localhost:3000/api/auth/github/callback
 ```
 
-Set `PUBLIC_APP_ORIGIN` to that exact origin. Generate a local session secret with `openssl rand -base64 32`. Never reuse production credentials in development.
+Set `PUBLIC_APP_ORIGIN` to that exact origin. The development server uses port 3000; if that port is taken it silently moves to the next one, which then fails the same-origin check, so pin it with `npm run dev -- --port <port> --strictPort` and use that port in both places. Generate a local session secret with `openssl rand -base64 32`. Never reuse production credentials in development.
 
 Build the Worker once and initialize its local D1 database:
 
 ```bash
 npm run build
-npx wrangler d1 migrations apply DB --local \
-  --config dist/server/wrangler.json
+npm run db:migrate:local
 ```
+
+`db:migrate:local` writes to `.wrangler/state`, the database `npm run dev` reads. Running `wrangler d1 migrations apply --local` with only `--config dist/server/wrangler.json` writes to `dist/server/.wrangler` instead, and the development server starts with an empty database.
 
 Start the development server:
 
@@ -137,7 +138,14 @@ The GitHub App needs read-only access to Contents, Issues, Pull requests, Action
 
 Kanby targets Cloudflare Workers with a `DB` D1 binding and an `ATTACHMENTS` R2 binding. The generated Worker configuration is intentionally excluded from Git because account IDs and custom-domain settings belong to each deployment.
 
-The temporary recovery service uses native Cloudflare Workers. Follow [docs/CLOUDFLARE_DEPLOY.md](docs/CLOUDFLARE_DEPLOY.md) for native resources, migrations, secrets and deployment, including the recovery safeguards. The previous [xAPI deployment](docs/XAPI_DEPLOY.md) and `xapi.worker.json` are retained for historical reference. Never commit a generated PEM private key or paste credentials into an issue, pull request, build log, or support discussion.
+Production (`https://kanby.dev`) runs on xAPI Workers. From a clean checkout of `origin/main`, the release is two commands, the managed counterparts of `wrangler d1 migrations apply --remote` and `wrangler deploy`:
+
+```bash
+npm run deploy:xapi                  # gauntlet, migrate + push preview, schedules, smoke checks
+npm run deploy:xapi -- --production  # the same, then migrate production and promote that artifact
+```
+
+`npm run db:migrate:xapi -- --env preview|production` applies pending migrations alone, and `npm run xapi:check -- --env …` checks schedules and anonymous smoke responses. See [docs/XAPI_DEPLOY.md](docs/XAPI_DEPLOY.md). Self-hosting on your own Cloudflare account follows [docs/CLOUDFLARE_DEPLOY.md](docs/CLOUDFLARE_DEPLOY.md). Never commit a generated PEM private key or paste credentials into an issue, pull request, build log, or support discussion.
 
 ## Kanby CLI and Agent skill
 
