@@ -54,9 +54,11 @@ escaped newlines in the GitHub PEM first. Keep recovery and migration flags
 `npm run db:migrate:xapi -- --env preview|production` is the counterpart of
 `wrangler d1 migrations apply --remote`. xAPI applies each file in `drizzle/`
 that is missing from the remote `d1_migrations` ledger and records its SHA-256,
-so it never edits a file that is already applied. Transport errors are
-retried; a file that committed comes back as `ALREADY_APPLIED`. SQL errors stop
-the run for inspection.
+so it never edits a file that is already applied. A transport error resumes
+after the last file with a remote receipt (up to eight attempts, backing off
+from 2 to 30 seconds) instead of starting over; a file that committed comes
+back as `ALREADY_APPLIED`. SQL errors stop the run for inspection. The command
+builds once first when `dist/server/wrangler.json` is missing.
 
 Migrations run before the new code. Old code keeps serving while they run, so
 each migration must keep it working: add tables, columns, indexes and triggers;

@@ -5,6 +5,9 @@ import {
   lastJson,
   parseArgs,
   preflightProblems,
+  remainingMigrations,
+  resumeConfigs,
+  retryDelayMs,
   reviewSchedules,
   summarizeMigrations,
 } from '../tools/xapi-release.mjs';
@@ -124,5 +127,52 @@ describe('xapi release tooling', () => {
       'HEAD is not origin/main',
       'remove local env files before building: .env',
     ]);
+  });
+});
+
+describe('resumable xapi migrations', () => {
+  it('resumes after the last file with a remote receipt', () => {
+    const files = ['0002.sql', '0000.sql', '0001.sql', '0003.sql'];
+    expect(remainingMigrations(files, [])).toEqual([
+      '0000.sql',
+      '0001.sql',
+      '0002.sql',
+      '0003.sql',
+    ]);
+    expect(remainingMigrations(files, ['0000.sql', '0001.sql'])).toEqual([
+      '0002.sql',
+      '0003.sql',
+    ]);
+    expect(remainingMigrations(files, files)).toEqual([]);
+  });
+
+  it('backs off between attempts up to thirty seconds', () => {
+    expect([1, 2, 3, 4, 5, 6].map(retryDelayMs)).toEqual([
+      2000, 4000, 8000, 16000, 30000, 30000,
+    ]);
+  });
+
+  it('points apply at the remaining files without moving the project root', () => {
+    const { project, wrangler } = resumeConfigs(
+      { workerId: 'w', wrangler: 'dist/server/wrangler.json', build: {} },
+      {
+        main: 'index.js',
+        d1_databases: [{ binding: 'DB', migrations_dir: '../../drizzle' }],
+        triggers: { crons: ['* * * * *'] },
+      },
+    );
+    expect(project).toEqual({
+      workerId: 'w',
+      wrangler: 'dist/server/wrangler.resume.json',
+      build: {},
+    });
+    expect(wrangler).toEqual({
+      main: 'index.js',
+      d1_databases: [
+        { binding: 'DB', migrations_dir: '../xapi-resume-migrations' },
+      ],
+      triggers: { crons: ['* * * * *'] },
+    });
+    expect(resumeConfigs({}, {}).wrangler.d1_databases).toEqual([]);
   });
 });
