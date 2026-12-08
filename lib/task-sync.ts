@@ -32,6 +32,7 @@ export function shouldCloseTaskEditor(input: {
 type LiveFields = {
   updatedAt: number;
   acceptanceCriteria?: unknown;
+  agent?: unknown;
   agentState?: unknown;
   agentPresence?: unknown;
   githubLink?: unknown;
@@ -48,6 +49,7 @@ export function mergeLiveFields<T extends LiveFields>(local: T, remote: T): T {
   return {
     ...local,
     acceptanceCriteria: remote.acceptanceCriteria,
+    agent: remote.agent,
     agentState: remote.agentState,
     agentPresence: remote.agentPresence,
     githubLink: remote.githubLink,

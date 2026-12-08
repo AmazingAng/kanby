@@ -260,6 +260,7 @@ describe('task archive and permanent deletion', () => {
       database.exec(readFileSync(`drizzle/${file}`, 'utf8'));
     applyMigrationFile(database, '0040_agents.sql');
     applyMigrationFile(database, '0041_project_autonomy.sql');
+    applyMigrationFile(database, '0046_task_agent_owner.sql');
     expect((await listTasks('project-1'))[0]).toMatchObject({
       id: active.id,
       status: 'ideas',

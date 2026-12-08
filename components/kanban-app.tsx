@@ -128,6 +128,11 @@ import type { GitHubDeliveryRole } from '@/lib/github-link-role';
 import type { TaskGitHubLinkRecord } from '@/lib/db';
 import { TaskMarkdown } from '@/components/task-markdown';
 import {
+  AgentOwnerEditor,
+  agentOwnerHint,
+} from '@/components/agent-owner-editor';
+import type { TaskAgentOwner } from '@/lib/task-agent-owner';
+import {
   TurnChip,
   TurnEditor,
   TurnQueue,
@@ -214,6 +219,8 @@ type Task = {
   submission?: TaskSubmission;
   reopenRequiresSubmission?: boolean;
   agentPresence?: TaskAgentPresence[];
+  /** The agent responsible for the card over time. */
+  agent?: TaskAgentOwner;
   agentState?: {
     agentName: string;
     agentLabel?: string;
@@ -879,6 +886,17 @@ function TaskCardBody({
             />
           </div>
         </div>
+      )}
+      {task.agent && task.status !== 'shipped' && !task.agentState && (
+        <p className="mt-3 flex items-center gap-1.5 truncate text-[11px] font-medium text-ink-subtle">
+          <Bot aria-hidden="true" className="size-3 shrink-0" />
+          <span className="truncate">
+            {task.agent.label} 负责
+            {agentOwnerHint(task.agent)
+              ? ` · ${agentOwnerHint(task.agent)}`
+              : ''}
+          </span>
+        </p>
       )}
       {task.turn && task.status !== 'shipped' && <TurnChip turn={task.turn} />}
       <AgentPresenceList sessions={task.agentPresence} />
@@ -5559,6 +5577,23 @@ export function KanbanApp({
                           </>
                         ))}
                     </div>
+                  )}
+                  {!isDemo && editedTask && editedTask.status !== 'shipped' && (
+                    <AgentOwnerEditor
+                      key={`${editedTask.id}:owner`}
+                      projectId={activeProjectId}
+                      taskId={editedTask.id}
+                      agent={editedTask.agent}
+                      onChanged={(agent) => {
+                        setTasks((current) =>
+                          current.map((task) =>
+                            task.id === editedTask.id
+                              ? { ...task, agent: agent ?? undefined }
+                              : task,
+                          ),
+                        );
+                      }}
+                    />
                   )}
                   {!isDemo && editedTask && !editedTask.submission && (
                     <TurnEditor

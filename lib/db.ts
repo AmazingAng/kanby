@@ -14,6 +14,13 @@ import { env } from 'cloudflare:workers';
 import type { AuthUser } from '@/lib/auth';
 import type { TaskAgentState } from '@/lib/task-activity';
 import {
+  AGENT_OWNER_COLUMNS,
+  AGENT_OWNER_JOINS,
+  mapAgentOwner,
+  type AgentOwnerRow,
+  type TaskAgentOwner,
+} from '@/lib/task-agent-owner';
+import {
   pendingSubmissionSql,
   submissionColumn,
   submissionPendingError,
@@ -82,6 +89,8 @@ export type TaskRecord = {
   agentState?: Omit<TaskAgentState, 'taskId'>;
   agentPresence?: TaskAgentPresence[];
   turn?: TaskTurn;
+  /** The agent responsible for the card; see lib/task-agent-owner.ts. */
+  agent?: TaskAgentOwner;
   submission?: TaskSubmission;
   reopenRequiresSubmission?: boolean;
 };
@@ -147,28 +156,29 @@ export type ProjectMemberRecord = {
   pending?: boolean;
 };
 
-type TaskRow = Partial<TurnRow> & {
-  submission_json?: string | null;
-  reopen_requires_submission?: number;
-  id: string;
-  task_number: number | null;
-  title: string;
-  note: string;
-  tag: TaskTag;
-  owner_id: string;
-  owner_login: string;
-  owner_name: string;
-  owner_avatar_url: string | null;
-  due: string | null;
-  status: ColumnId;
-  position: number;
-  updated_at: number;
-  archived_at: number | null;
-  archive_reason?: StoredArchiveReason | null;
-  reviewer_id?: string | null;
-  delivery_evidence_json?: string | null;
-  parent_task_id: string | null;
-};
+type TaskRow = Partial<TurnRow> &
+  AgentOwnerRow & {
+    submission_json?: string | null;
+    reopen_requires_submission?: number;
+    id: string;
+    task_number: number | null;
+    title: string;
+    note: string;
+    tag: TaskTag;
+    owner_id: string;
+    owner_login: string;
+    owner_name: string;
+    owner_avatar_url: string | null;
+    due: string | null;
+    status: ColumnId;
+    position: number;
+    updated_at: number;
+    archived_at: number | null;
+    archive_reason?: StoredArchiveReason | null;
+    reviewer_id?: string | null;
+    delivery_evidence_json?: string | null;
+    parent_task_id: string | null;
+  };
 
 type ParentTaskRow = {
   id: string;
@@ -346,6 +356,7 @@ function mapTask(
     githubLink: githubLinks?.[0],
     githubLinks,
     agentState,
+    agent: mapAgentOwner(row),
     ...(row.submission_json
       ? { submission: JSON.parse(row.submission_json) as TaskSubmission }
       : {}),
@@ -835,8 +846,8 @@ export async function listTasks(
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-           ${TURN_ROW_COLUMNS}, ${submissionColumn}
-         FROM tasks t ${TURN_ROW_JOINS}
+           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}
+         FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS}
          WHERE t.project_id = ? AND t.archived_at ${archiveFilter}
          ORDER BY ${archived ? 't.archived_at DESC' : "CASE t.status WHEN 'ideas' THEN 0 WHEN 'building' THEN 1 ELSE 2 END, t.position ASC, t.created_at ASC, t.id ASC"}`,
       )
@@ -990,8 +1001,8 @@ async function getTaskByKey(
   const task = await db
     .prepare(
       `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-         ${TURN_ROW_COLUMNS}, ${submissionColumn}
-       FROM tasks t ${TURN_ROW_JOINS}
+         ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}
+       FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS}
        WHERE t.project_id = ? ${includeArchived ? '' : 'AND t.archived_at IS NULL'}
          AND ${typeof key === 'number' ? 't.task_number' : 't.id'} = ?`,
     )
@@ -2359,8 +2370,8 @@ export async function updateTask(
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-           ${TURN_ROW_COLUMNS}, ${submissionColumn}
-         FROM tasks t ${TURN_ROW_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.assignee_revision = ?`,
+           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}
+         FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.assignee_revision = ?`,
       )
       .bind(input.id, projectId, assigneeRevision),
   );

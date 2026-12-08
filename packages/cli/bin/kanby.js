@@ -352,6 +352,17 @@ function turnLine(turn) {
   return `Turn: ${turn.label} · ${turn.reasonLabel} (${turn.reason}) since ${date(turn.since)}${turn.note ? `\n  ${turn.note}` : ''}`;
 }
 
+function agentOwnerLine(agent) {
+  if (!agent) return 'Agent: nobody (claiming makes you responsible)';
+  const state =
+    agent.status === 'paused'
+      ? ' · paused'
+      : agent.available
+        ? ''
+        : ' · unavailable';
+  return `Agent: ${agent.label}${state}`;
+}
+
 function eventLine(event) {
   const who =
     event.source === 'agent' && event.actor?.login
@@ -682,6 +693,7 @@ async function main() {
         item.project?.name,
         taskLine(task),
         turnLine(task.turn),
+        agentOwnerLine(task.agent),
         task.note,
         task.submission
           ? `\nDelivery: ${task.submission.state}\n${task.submission.evidence.map((entry) => `- ${entry}`).join('\n')}`
@@ -730,6 +742,7 @@ async function main() {
       [
         taskLine(item),
         turnLine(item.turn),
+        agentOwnerLine(item.agent),
         item.unread?.length
           ? `\nNew since your last read (${item.unread.length}${item.unreadHasMore ? ', more remain' : ''}):\n${item.unread.map(eventLine).join('\n')}`
           : '\nNo new conversation since your last read',
@@ -935,7 +948,7 @@ async function main() {
     out(
       data,
       (item) =>
-        `${command === 'claim' ? 'Claimed' : 'Renewed'} ${item.task.ref} until ${date(item.claim.leaseExpiresAt)}`,
+        `${command === 'claim' ? 'Claimed' : 'Renewed'} ${item.task.ref} until ${date(item.claim.leaseExpiresAt)}${item.claim.owned ? '\nYou are now the responsible agent for this card.' : ''}`,
     );
     return;
   }
