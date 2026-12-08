@@ -49,6 +49,14 @@ Retention-v3 uses environment reserves and manual recovery. Cleanup can begin at
 
 ## Database migration
 
+Do not use `xapi-to workers d1 migrations apply` on this project yet. It
+applies every file missing from the remote `d1_migrations` ledger, and earlier
+imports through the migration endpoint did not always record that ledger: on
+2026-12-08 preview had only 26 of its 42 applied migrations recorded, so the
+command would re-run old migrations (including the `0041` autonomy reset).
+Keep using the endpoint below, and add an `INSERT INTO d1_migrations (name)`
+statement to each migration's batch so the ledger stays complete.
+
 Normal builds contain no SQL import route. A temporary maintenance build is enabled only when both `KANBY_XAPI=1` and `KANBY_MIGRATION=1` are set. It serves `/demo` for deployment health and denies ordinary application traffic with 503.
 
 The temporary `/__kanby_migration` endpoint requires a randomly generated runtime `KANBY_MIGRATION_TOKEN` of at least 64 characters and `KANBY_MIGRATION_EXPIRES` as a future Unix timestamp in milliseconds. Use a short expiry, send the bearer token only to the intended environment's HTTPS hostname and keep exports/credentials in a private directory outside Git.
