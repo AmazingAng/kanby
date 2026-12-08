@@ -106,7 +106,13 @@ export async function processGitHubWebhook(
                 itemNumber,
               ).catch(() => [])
             : [];
+        // Bots (release back-syncs, dependency updates) copy trailers from
+        // the commits they carry; their PRs are context, not the delivery.
+        const author = object(item.user);
+        const authorIsBot =
+          text(author.type) === 'Bot' || text(author.login).endsWith('[bot]');
         await autoLinkPullRequest({
+          authorIsBot,
           projectIds: projects,
           repositoryId,
           number: itemNumber,

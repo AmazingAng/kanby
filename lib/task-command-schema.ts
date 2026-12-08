@@ -29,6 +29,8 @@ const title = z.string().min(1).max(160);
 const due = z.string().max(40).optional();
 const evidence = z.string().min(1).max(maxDeliveryEvidenceLength);
 const task = { taskId: identifier };
+// The exact current delivery a reviewer accepts when it changed after submission.
+const deliveryVersion = z.string().regex(/^[0-9a-z]{8,40}$/);
 const check = {
   ...task,
   id: identifier,
@@ -112,6 +114,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     status: status.optional(),
     expectedUpdatedAt: revision,
     editSessionId: z.string().optional(),
+    acceptCurrentVersion: deliveryVersion.optional(),
   }),
   z.object({
     type: z.literal('reorder'),
@@ -147,6 +150,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     expectedUpdatedAt: revision,
     expectedSubmissionId: identifier.max(120).optional(),
     approval: approvalDetailsSchema.optional(),
+    acceptCurrentVersion: deliveryVersion.optional(),
     mode: z.enum(['submission', 'mini_legacy']),
   }),
   z.object({

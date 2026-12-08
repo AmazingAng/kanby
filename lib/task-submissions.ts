@@ -1,3 +1,7 @@
+import {
+  deliveryVersion,
+  describeDeliveryChanges,
+} from '@/lib/delivery-changes';
 import { approvalPrincipal, approvalActorGuard } from '@/lib/review-actor';
 import { agentsMayDecide, getProjectAutonomy } from '@/lib/project-autonomy';
 import { agentActiveSql } from '@/lib/agent-availability';
@@ -73,7 +77,32 @@ export type TaskSubmission = {
   historical: boolean;
   evidence: string[];
   submittedAt: number;
+  /** For a stale delivery: what changed since it was submitted. */
+  changes?: string[];
+  /**
+   * For a stale delivery: the exact current version. A reviewer who checked
+   * the card as it is now passes it to accept that version directly.
+   */
+  currentVersion?: string;
 };
+
+/** Maps the submission column, describing what made a stale delivery stale. */
+export function mapSubmission(json: string): TaskSubmission {
+  const {
+    submittedSnapshot = null,
+    currentSnapshot = null,
+    ...submission
+  } = JSON.parse(json) as TaskSubmission & {
+    submittedSnapshot?: string | null;
+    currentSnapshot?: string | null;
+  };
+  if (submission.state !== 'stale') return submission;
+  return {
+    ...submission,
+    changes: describeDeliveryChanges(submittedSnapshot, currentSnapshot),
+    currentVersion: deliveryVersion(currentSnapshot),
+  };
+}
 
 /** Reviewer if still a project member, otherwise the owner. */
 export const defaultAcceptorSql = (alias: string) =>
@@ -203,7 +232,9 @@ export const submissionColumn = `CASE WHEN t.turn_reason = 'awaiting_acceptance'
       SELECT value FROM json_each(s.evidence)
       UNION SELECT value FROM json_each(json_extract(s.snapshot, '$.evidence'))
       ORDER BY value
-    ))), 'submittedAt', s.submitted_at)
+    ))), 'submittedAt', s.submitted_at,
+    'submittedSnapshot', s.snapshot,
+    'currentSnapshot', (SELECT snapshot FROM task_delivery_inputs WHERE task_id = t.id))
   FROM task_submissions s WHERE s.task_id = t.id AND s.status = 'pending'
 ) END AS submission_json,
   (t.status = 'shipped' AND EXISTS (
@@ -748,6 +779,11 @@ type Review = {
   actor: TaskActivityActor;
   takeover: boolean;
   reviewerUserId: string;
+  /**
+   * The reviewer accepts a stale delivery as it is now: the submission's
+   * snapshot moves to `to` in the same write, only if it is still `from`.
+   */
+  refresh?: { from: string | null; to: string; changes: string[] };
 };
 
 export async function prepareTaskReview(
@@ -758,6 +794,7 @@ export async function prepareTaskReview(
   decision: 'approve' | 'request_changes',
   required = false,
   expectedSubmissionId?: string,
+  acceptCurrentVersion?: string,
 ): Promise<Review | null> {
   // Read independent blockers together. The write still rechecks them against
   // the current delivery, reviewer, and revision inside the transaction.
@@ -839,12 +876,27 @@ export async function prepareTaskReview(
     );
   const task = await getReviewTask(db, projectId, taskId);
   if (!task) throw notFound();
+  let refresh: Review['refresh'];
   if (decision === 'approve') {
     if (
       !submission.version_matches ||
       (submission.snapshot !== null && task.snapshot !== submission.snapshot)
-    )
-      throw staleError();
+    ) {
+      // Only a changed snapshot can be accepted as it is now; the reviewer
+      // must have seen exactly this version. An issue-only change still
+      // needs a new submission.
+      if (
+        !acceptCurrentVersion ||
+        submission.snapshot === task.snapshot ||
+        deliveryVersion(task.snapshot) !== acceptCurrentVersion
+      )
+        throw staleError();
+      refresh = {
+        from: submission.snapshot,
+        to: task.snapshot,
+        changes: describeDeliveryChanges(submission.snapshot, task.snapshot),
+      };
+    }
     if (readiness?.inactive_prs) throw inactivePullRequestsError();
     if (readiness?.incomplete)
       throw new TaskSubmissionError(
@@ -862,6 +914,40 @@ export async function prepareTaskReview(
       actor.source !== 'system' &&
       reviewerUserId !== submission.acceptor_user_id &&
       actor.actorId !== submission.acceptor_agent_id,
+    ...(refresh ? { refresh } : {}),
+  };
+}
+
+/**
+ * Brackets an approval of a stale delivery accepted as it is now. The first
+ * statement moves the submission to the version the reviewer saw (only if it
+ * is unchanged on both sides); the last restores it if the approval did not
+ * go through, so a failed attempt never quietly refreshes a delivery.
+ */
+export function refreshStatements(db: D1Database, review: Review) {
+  const { refresh, submission, task } = review;
+  if (!refresh) return null;
+  return {
+    before: db
+      .prepare(
+        `UPDATE task_submissions SET snapshot = ?
+         WHERE task_id = ? AND id = ? AND status = 'pending' AND snapshot IS ?
+           AND (SELECT snapshot FROM task_delivery_inputs WHERE task_id = ?) = ?`,
+      )
+      .bind(
+        refresh.to,
+        task.id,
+        submission.id,
+        refresh.from,
+        task.id,
+        refresh.to,
+      ),
+    after: db
+      .prepare(
+        `UPDATE task_submissions SET snapshot = ?
+         WHERE task_id = ? AND id = ? AND status = 'pending' AND snapshot IS ?`,
+      )
+      .bind(refresh.from, task.id, submission.id, refresh.to),
   };
 }
 
@@ -985,8 +1071,13 @@ export function finalizeTaskReview(
         source: 'user',
         ...actor,
         kind: returned ? 'submission.changes_requested' : 'submission.accepted',
-        summary: `${actor.actorName} ${takeover ? '接管验收并' : ''}${returned ? '退回了交付' : '通过了验收'}`,
-        body: returned ? reason : approval?.note || null,
+        summary: `${actor.actorName} ${takeover ? '接管验收并' : ''}${returned ? '退回了交付' : review.refresh ? '按当前内容通过了验收' : '通过了验收'}`,
+        body: returned
+          ? reason
+          : approval?.note ||
+            (review.refresh
+              ? `交付在提交后有变化：${review.refresh.changes.join('；')}`
+              : null),
         metadata: {
           submissionId: submission.id,
           takeover,
@@ -997,6 +1088,12 @@ export function finalizeTaskReview(
           ...(returned ? { returnedToUserId: returned.recipient.userId } : {}),
           ...(!returned && approval?.evidence?.length
             ? { approvalEvidence: approval.evidence }
+            : {}),
+          ...(!returned && review.refresh
+            ? {
+                acceptedCurrentVersion: true,
+                deliveryChanges: review.refresh.changes,
+              }
             : {}),
         },
         createdAt: now,

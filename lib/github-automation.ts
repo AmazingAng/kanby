@@ -423,6 +423,8 @@ export async function importGitHubIssueTask(
 }
 
 export async function autoLinkPullRequest(input: {
+  /** A GitHub App bot opened the PR; it is linked for reference only. */
+  authorIsBot?: boolean;
   projectIds?: string[];
   repositoryId: string;
   number: number;
@@ -512,7 +514,7 @@ export async function autoLinkPullRequest(input: {
         input.title,
         input.state,
         now,
-        found.delivers ? 'required' : 'reference',
+        found.delivers && !input.authorIsBot ? 'required' : 'reference',
         input.updatedAt ?? null,
         input.updatedAt ?? null,
       ),
@@ -536,7 +538,9 @@ export async function autoLinkPullRequest(input: {
         actorName: input.actorLogin,
         actorLogin: input.actorLogin,
         actorAvatarUrl: input.actorAvatarUrl,
-        summary: `${input.actorLogin} 创建的 PR 已自动关联`,
+        summary: input.authorIsBot
+          ? `${input.actorLogin} 创建的 PR 已自动关联为参考`
+          : `${input.actorLogin} 创建的 PR 已自动关联`,
         body: `${input.title} · #${input.number}`,
         metadata: { url: input.url, branch: input.branch },
         dedupeKey: `github:${input.deliveryId}:${task.id}:auto-link`,

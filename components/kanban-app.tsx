@@ -446,7 +446,10 @@ function confirmStatusChange(
     );
   if (status !== 'shipped') return true;
   if (task.submission?.state === 'stale') {
-    reportError(staleDeliveryMessage);
+    // Accepting a changed delivery needs a look at what changed first.
+    reportError(
+      `「${task.title}」提交后交付有变化（${(task.submission.changes ?? ['内容有变化']).join('；')}）。请打开卡片，在验收区核对后按当前内容验收。`,
+    );
     return false;
   }
   if (task.submission)
@@ -1311,6 +1314,8 @@ export function KanbanApp({
   const [reviewDecision, setReviewDecision] = useState<{
     action: TaskReviewAction;
     submissionId: string;
+    /** Set when approving a changed delivery as it is now. */
+    currentVersion?: string;
   } | null>(null);
   const [reviewText, setReviewText] = useState('');
   const [reviewEvidence, setReviewEvidence] = useState('');
@@ -1473,7 +1478,8 @@ export function KanbanApp({
       ? '卡片有新的变更，请先查看后再验收。'
       : draftConflict !== null
         ? '卡片存在编辑冲突，请先处理冲突。'
-        : editedTask.submission?.state === 'stale'
+        : editedTask.submission?.state === 'stale' &&
+            !editedTask.submission.currentVersion
           ? staleDeliveryMessage
           : editedSubtasks.some((child) => child.status !== 'shipped')
             ? '还有子卡未完成，请先分别验收子卡。'
@@ -1493,7 +1499,12 @@ export function KanbanApp({
   const approvalBlocked = approvalBlockedReason !== null;
   const reviewVersionChanged =
     reviewDecision !== null &&
-    reviewDecision.submissionId !== editedTask?.submission?.id;
+    (reviewDecision.submissionId !== editedTask?.submission?.id ||
+      (reviewDecision.action === 'approve' &&
+        reviewDecision.currentVersion !==
+          (editedTask?.submission?.state === 'stale'
+            ? editedTask.submission.currentVersion
+            : undefined)));
   const editedParent = useMemo(
     () =>
       editedTask?.parent
@@ -2175,9 +2186,13 @@ export function KanbanApp({
     setReviewError('');
   }
 
-  function openTaskReview(action: TaskReviewAction, submissionId: string) {
+  function openTaskReview(
+    action: TaskReviewAction,
+    submissionId: string,
+    currentVersion?: string,
+  ) {
     resetTaskReview();
-    setReviewDecision({ action, submissionId });
+    setReviewDecision({ action, submissionId, currentVersion });
   }
 
   function openTask(task: Task) {
@@ -2764,7 +2779,10 @@ export function KanbanApp({
           updatedAt:
             latestTaskRevision.current.get(taskDraft.id) ?? taskDraft.updatedAt,
           ...(action === 'approve'
-            ? { approval: { note: text, evidence } }
+            ? {
+                approval: { note: text, evidence },
+                acceptCurrentVersion: reviewDecision.currentVersion,
+              }
             : { reason: text }),
         }),
       });
@@ -5394,9 +5412,25 @@ export function KanbanApp({
                         </span>
                       </div>
                       {editedTask.submission.state === 'stale' && (
-                        <p className="text-xs text-ink-subtle">
-                          请提交交付的 Agent 更新后重新提交。
-                        </p>
+                        <div className="space-y-1.5 rounded-xl bg-card px-3 py-2 text-xs text-ink-subtle">
+                          <p className="font-medium text-ink">
+                            提交后，交付有这些变化：
+                          </p>
+                          <ul className="list-disc space-y-0.5 pl-4">
+                            {(
+                              editedTask.submission.changes ?? [
+                                '交付内容有变化',
+                              ]
+                            ).map((change) => (
+                              <li key={change}>{change}</li>
+                            ))}
+                          </ul>
+                          <p>
+                            {editedTask.submission.currentVersion
+                              ? '核对后可以按当前内容通过验收；如果不该包含这些变化，就退回让 Agent 处理。'
+                              : '请让提交交付的 Agent 更新后重新提交。'}
+                          </p>
+                        </div>
                       )}
                       {editedTask.turn?.note && (
                         <p className="whitespace-pre-wrap break-words text-sm">
@@ -5521,7 +5555,9 @@ export function KanbanApp({
                                 {reviewSaving
                                   ? '正在提交验收结果…'
                                   : reviewDecision.action === 'approve'
-                                    ? '确认通过'
+                                    ? reviewDecision.currentVersion
+                                      ? '确认按当前内容通过'
+                                      : '确认通过'
                                     : '确认退回'}
                               </Button>
                               <Button
@@ -5551,13 +5587,18 @@ export function KanbanApp({
                                   openTaskReview(
                                     'approve',
                                     editedTask.submission!.id,
+                                    editedTask.submission!.state === 'stale'
+                                      ? editedTask.submission!.currentVersion
+                                      : undefined,
                                   )
                                 }
                               >
-                                {auth?.user?.id ===
-                                editedTask.submission.acceptorId
-                                  ? '通过整卡验收'
-                                  : '接管并通过'}
+                                {editedTask.submission.state === 'stale'
+                                  ? '按当前内容验收'
+                                  : auth?.user?.id ===
+                                      editedTask.submission.acceptorId
+                                    ? '通过整卡验收'
+                                    : '接管并通过'}
                               </Button>
                               <Button
                                 type="button"

@@ -155,6 +155,7 @@ export async function PUT(request: Request) {
     typeof body.tag === 'string' && tags.has(body.tag as TaskTag)
       ? (body.tag as TaskTag)
       : null;
+  const acceptCurrentVersion = deliveryVersionParam(body.acceptCurrentVersion);
   if (
     !projectId ||
     !id ||
@@ -170,7 +171,8 @@ export async function PUT(request: Request) {
     !status ||
     !tag ||
     !Number.isSafeInteger(expectedUpdatedAt) ||
-    expectedUpdatedAt < 1
+    expectedUpdatedAt < 1 ||
+    acceptCurrentVersion === null
   ) {
     return Response.json({ error: 'Invalid task' }, { status: 400 });
   }
@@ -192,6 +194,7 @@ export async function PUT(request: Request) {
         tag,
         expectedUpdatedAt,
         editSessionId,
+        acceptCurrentVersion,
       },
     );
   } catch (error) {
@@ -212,6 +215,14 @@ export async function PUT(request: Request) {
   return Response.json({ task });
 }
 
+/** undefined when absent, null when malformed. */
+function deliveryVersionParam(value: unknown) {
+  if (value === undefined) return undefined;
+  return typeof value === 'string' && /^[0-9a-z]{8,40}$/.test(value)
+    ? value
+    : null;
+}
+
 export async function PATCH(request: Request) {
   const config = getAuthConfig();
   const user = await getSessionUser(request);
@@ -229,6 +240,9 @@ export async function PATCH(request: Request) {
     const submissionId =
       typeof body.submissionId === 'string' ? body.submissionId : undefined;
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    const acceptCurrentVersion = deliveryVersionParam(
+      body.acceptCurrentVersion,
+    );
     const approval = approvalDetailsSchema
       .optional()
       .safeParse(body.action === 'approve' ? body.approval : undefined);
@@ -241,7 +255,9 @@ export async function PATCH(request: Request) {
       updatedAt < 1 ||
       (body.submissionId !== undefined &&
         (!submissionId || submissionId.length > 120)) ||
-      (body.action === 'request_changes' && (!reason || reason.length > 1000))
+      (body.action === 'request_changes' &&
+        (!reason || reason.length > 1000)) ||
+      acceptCurrentVersion === null
     )
       return Response.json({ error: '无效的验收操作' }, { status: 400 });
     try {
@@ -263,6 +279,7 @@ export async function PATCH(request: Request) {
               expectedSubmissionId: submissionId,
               mode: 'submission',
               approval: approval.data,
+              acceptCurrentVersion,
             },
       );
       if (!task) return Response.json({ error: '卡片不存在' }, { status: 404 });
