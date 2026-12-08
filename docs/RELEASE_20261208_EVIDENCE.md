@@ -28,7 +28,7 @@ batch with import ID `release-e0a2191:<file>` (identical replay verified):
 
 Production after migration: 205 tasks, 11,373 task events, 6 attachment
 records, 3 users and 18 agents, identical to the snapshot. No R2 objects were
-modified. Exports remain in private storage outside Git.
+modified. Exports were kept on the operator's machine outside Git.
 
 ## Activated artifacts
 
