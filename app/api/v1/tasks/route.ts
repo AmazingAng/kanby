@@ -489,6 +489,7 @@ export async function PATCH(request: Request) {
         expectedUpdatedAt: body.updatedAt,
         expectedSubmissionId: body.submissionId,
         approval: body.approval,
+        acceptCurrentVersion: body.acceptCurrentVersion,
         mode: 'submission',
       });
       if (

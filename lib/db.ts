@@ -23,6 +23,7 @@ import {
 import {
   pendingSubmissionSql,
   submissionColumn,
+  mapSubmission,
   submissionPendingError,
   type TaskSubmission,
 } from '@/lib/task-submissions';
@@ -358,7 +359,7 @@ function mapTask(
     agentState,
     agent: mapAgentOwner(row),
     ...(row.submission_json
-      ? { submission: JSON.parse(row.submission_json) as TaskSubmission }
+      ? { submission: mapSubmission(row.submission_json) }
       : {}),
     ...(row.reopen_requires_submission
       ? { reopenRequiresSubmission: true }
@@ -2098,6 +2099,8 @@ export async function updateTask(
     agentTokenId?: string;
     requireSubmission?: boolean;
     expectedSubmissionId?: string;
+    /** Accept a stale delivery as this exact current version. */
+    acceptCurrentVersion?: string;
     approval?: TaskApprovalDetails;
     requireCompleteChecklist?: boolean;
     assignmentActor?: CollabActor;
@@ -2129,6 +2132,7 @@ export async function updateTask(
   const {
     finalizeTaskReview,
     prepareTaskReview,
+    refreshStatements,
     statusReviewGuard,
     TaskSubmissionError,
   } = await import('@/lib/task-submissions');
@@ -2167,6 +2171,7 @@ export async function updateTask(
           'approve',
           input.requireSubmission,
           input.expectedSubmissionId,
+          input.acceptCurrentVersion,
         )
       : null;
   if (input.requireSubmission && !review)
@@ -2271,7 +2276,9 @@ export async function updateTask(
       Date.now(),
       agentTokenId,
     );
+  const refresh = review ? refreshStatements(db, review) : null;
   const statements: D1PreparedStatement[] = [
+    ...(refresh ? [refresh.before] : []),
     updateStatement,
     ...(review
       ? finalizeTaskReview(db, review, now, { approval: input.approval })
@@ -2365,6 +2372,7 @@ export async function updateTask(
         })
       : null;
   if (initialTurn) statements.push(...initialTurn.statements);
+  if (refresh) statements.push(refresh.after);
   // Keep the returned task revision and its editable fields on the same write.
   statements.push(
     db
@@ -2376,7 +2384,15 @@ export async function updateTask(
       .bind(input.id, projectId, assigneeRevision),
   );
   const results = await db.batch<TaskRow>(statements);
-  if (Number(results[0]?.meta.changes ?? 0) === 0) {
+  const updateIndex = refresh ? 1 : 0;
+  if (Number(results[updateIndex]?.meta.changes ?? 0) === 0) {
+    // The delivery changed again after the reviewer looked at it.
+    if (refresh && Number(results[0]?.meta.changes ?? 0) === 0)
+      throw new TaskSubmissionError(
+        409,
+        'submission_stale',
+        '交付刚刚又有变化，请查看最新内容后再验收',
+      );
     const current = await db
       .prepare('SELECT updated_at FROM tasks WHERE id = ? AND project_id = ?')
       .bind(input.id, projectId)

@@ -286,6 +286,7 @@ export async function runTaskCommand(
         expectedUpdatedAt: input.expectedUpdatedAt,
         requireSubmission: !miniLegacy,
         expectedSubmissionId: input.expectedSubmissionId,
+        acceptCurrentVersion: input.acceptCurrentVersion,
         approval: input.approval,
         requireCompleteChecklist: miniLegacy,
         activity: { actor: activityActor },
