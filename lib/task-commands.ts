@@ -27,6 +27,7 @@ import {
   withdrawSubmission,
 } from '@/lib/task-submissions';
 import { autoAcceptIfEligible } from '@/lib/task-autonomy';
+import { assignTaskAgent } from '@/lib/task-agent-assign';
 import {
   answerByComment,
   answerDecision,
@@ -80,6 +81,7 @@ type CommandResults = {
   ask: Awaited<ReturnType<typeof askDecision>>;
   'decision.answer': Awaited<ReturnType<typeof answerDecision>>;
   handoff: Awaited<ReturnType<typeof setTaskTurn>>;
+  'agent.assign': Awaited<ReturnType<typeof assignTaskAgent>>;
   'checklist.add': Awaited<ReturnType<typeof createAcceptanceCriterion>>;
   'checklist.update': Awaited<ReturnType<typeof updateAcceptanceCriterion>>;
   'checklist.remove': Awaited<ReturnType<typeof deleteAcceptanceCriterion>>;
@@ -138,6 +140,13 @@ export async function runTaskCommand(
         409,
         'claimed_by_another_agent',
         'Task is actively claimed by another Agent Token',
+      );
+    // Agents become owners by claiming an unowned card; members reassign.
+    if (input.type === 'agent.assign')
+      throw new TaskSubmissionError(
+        403,
+        'requires_human',
+        'A member assigns the responsible agent',
       );
     if (input.type === 'decision.answer')
       throw new DecisionError(
@@ -337,6 +346,8 @@ export async function runTaskCommand(
       return answerDecision({ ...input, projectId, user });
     case 'handoff':
       return setTaskTurn({ ...input, projectId, actor: collabActor });
+    case 'agent.assign':
+      return assignTaskAgent({ ...input, projectId, user });
     case 'checklist.add':
       return createAcceptanceCriterion(
         projectId,

@@ -182,6 +182,20 @@ agent was paused or retired meanwhile, the turn goes to your sponsor instead.
 A comment from the person also returns the turn when you handed the card to
 them with `handoff --reason awaiting_decision` or `--reason blocked`.
 
+### Responsible agent (CLI 0.13.0)
+
+Each card can have one responsible agent, shown as `Agent:` in `task context`
+and `task get` and as `agent` in JSON. It is separate from the claim: the claim
+is a short lease that keeps two agents from editing at once, while the
+responsible agent stays after the lease ends. Claiming a card that has no
+responsible agent makes you responsible for it (`claim.owned` in the JSON).
+Members can reassign or clear it on the board; retiring an agent clears it.
+
+`kanby next` lists cards you are responsible for as `owned` (after turns,
+mentions and reviews, alongside `resume`) and leaves out cards another
+available agent is responsible for. When a person answers your `task ask`, the
+returned turn appears as `answer`.
+
 ## Historical reports and unified activity
 
 `kanby report --from YYYY-MM-DD --to YYYY-MM-DD --timezone Asia/Shanghai --json`

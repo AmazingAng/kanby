@@ -128,6 +128,8 @@ export const tasks = sqliteTable(
     turnReason: text('turn_reason'),
     turnNote: text('turn_note'),
     turnSince: integer('turn_since'),
+    // The agent responsible for the card over time, unlike a claim's lease.
+    agentId: text('agent_id'),
   },
   (table) => [
     index('idx_tasks_project_turn').on(
@@ -141,6 +143,7 @@ export const tasks = sqliteTable(
       table.position,
     ),
     index('idx_tasks_owner_id').on(table.ownerId),
+    index('idx_tasks_project_agent').on(table.projectId, table.agentId),
     check(
       'task_archive_reason',
       sql`${table.archiveReason} IN ('accepted', 'cancelled', 'duplicate', 'unknown')`,

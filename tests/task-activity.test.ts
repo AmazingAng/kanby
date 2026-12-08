@@ -540,6 +540,8 @@ describe('unified task activity', () => {
       'agent.heartbeat',
       'agent.progress',
       'submission.submitted',
+      // Claiming an unowned card makes the agent responsible for it.
+      'task.agent_assigned',
     ]);
     expect(events.find((event) => event.kind === 'agent.progress')?.body).toBe(
       '正在实现任务时间线',

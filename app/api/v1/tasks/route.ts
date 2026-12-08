@@ -53,6 +53,7 @@ import {
   taskCommandSchema,
 } from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
+import { takeOwnershipOnClaim } from '@/lib/task-agent-assign';
 import {
   MAX_DECISION_OPTION_LENGTH,
   MAX_DECISION_OPTIONS,
@@ -526,7 +527,15 @@ export async function PATCH(request: Request) {
         'claimed',
         `Claimed for ${Number(body.leaseMinutes) || 15} minutes`,
       );
-      response = { ok: true, data: { task: publicTask(task), claim: result } };
+      // Claiming a card nobody owns makes this agent responsible for it.
+      const owned = await takeOwnershipOnClaim(auth, task.id);
+      const claimed = owned
+        ? ((await getTaskById(auth.projectId, task.id)) ?? task)
+        : task;
+      response = {
+        ok: true,
+        data: { task: publicTask(claimed), claim: { ...result, owned } },
+      };
     } else if (action === 'heartbeat') {
       const claim = await heartbeatTask(
         auth,

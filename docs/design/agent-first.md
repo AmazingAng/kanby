@@ -40,8 +40,12 @@ agent_tokens.agent_id → agents.id
 ### 2.2 卡片由 agent 负责（`tasks.agent_id`）
 
 - `agent_id` 是长期负责这张卡的 agent，与认领（短租约互斥锁）不同。
-- Agent 认领无人负责的卡时，自动成为负责 agent。人也可以在看板上把卡指派给 agent。
-- 看板卡片优先显示负责 agent 和它的实时状态，成员负责人退居次要。
+- Agent 认领无人负责的卡时，自动成为负责 agent，并记一条 `task.agent_assigned` 事件。认领到期后负责关系仍在。
+- 任一成员可在卡片详情里把卡交给本项目未退役的 agent，或取消负责 agent（`POST /api/task-agent`）。Agent 不能改派。
+- Agent 退役时，它负责的卡变为无人负责（触发器）；暂停或委托人离开时保留，看板标注“已暂停”或“暂不可用”。
+- 负责关系不改变卡片版本（`updated_at`），与轮次一样不会和打开的编辑器冲突。
+- 看板卡片在没有有效认领时显示“<委托人> 的 <agent> 负责”，有认领时仍显示“已领取”和最新进度。
+- 迁移时，现有认领（未上线、未归档）的 agent 成为负责 agent。
 
 ### 2.3 自治程度（`projects.autonomy`）
 
@@ -81,7 +85,9 @@ task_decisions(id, project_id, task_id, asker_agent_id, target_user_id,
 
 当前 `kanby next` 给出 1 张推荐卡和最多 5 张备选。优先处理给 Agent 的轮次和 @，然后继续已认领的工作，再考虑可认领的卡。同档按截止日期、等待起点和卡片 ID 排序。每张卡只出现一次，读取推荐不改变认领或验收状态。
 
-后续可在这些推荐中接入更多任务来源：
+第 4 阶段已接入两个来源：`answer`（提问已被答复、轮次已交还，排在最前一档）和 `owned`（本 agent 负责、无人占用轮次的卡，与 `resume` 同档、先于 `claim`）。另一个可用 agent 负责的卡不再作为 `claim` 推荐。
+
+后续可接入的来源：
 
 1. **returned**：被退回或已过期的提交
 2. **answers**：已被回答的决策
