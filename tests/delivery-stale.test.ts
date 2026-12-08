@@ -116,7 +116,10 @@ describe('accepting a changed delivery as it is now', () => {
       submission: string;
       snapshot: string;
     };
-  async function human(body: Record<string, unknown>, method = 'PATCH') {
+  async function human(
+    body: Record<string, unknown>,
+    method: 'PATCH' | 'PUT' = 'PATCH',
+  ) {
     const session = await createSessionToken(
       { id: 'reviewer', login: 'bob', name: 'Bob', avatarUrl: null },
       sessionSecret,
