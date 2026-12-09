@@ -3,7 +3,11 @@ import { createHmac } from 'node:crypto';
 import { POST as scheduled } from '@/app/api/github/recovery/route';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { runWeixinBotTick, syncWeixin } from '@/lib/weixin';
+import {
+  runWeixinBotTick,
+  syncWeixin,
+  WEIXIN_WINDOW_REMINDER,
+} from '@/lib/weixin';
 import { sealCredential } from '@/lib/weixin-crypto';
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import {
@@ -13,7 +17,7 @@ import {
 } from './support/fixtures';
 
 const now = Date.parse('2026-12-07T10:00:00Z');
-const day = 86_400_000;
+const hour = 3_600_000;
 let db: TestD1Database;
 let inbound: Record<string, unknown>[];
 let sent: string[];
@@ -132,20 +136,38 @@ it('automatically answers commands once and limits task access to the bound memb
   expect(sent).toHaveLength(4);
 });
 
-it('attempts one 24 hour reminder, preserves a failure through empty polls, and recovers on a new message', async () => {
+it('reminds the member once before the 24 hour send window closes', async () => {
   await runWeixinBotTick();
   expect(sent).toEqual([]);
   inbound = [message('background', '/next', now)];
   await nextTick();
   expect(sent).toHaveLength(1);
   inbound = [];
-  vi.setSystemTime(now + day - 1);
+  vi.setSystemTime(now + 22 * hour - 1);
   await runWeixinBotTick();
   expect(sent).toHaveLength(1);
-  sendCode = -2;
+  await nextTick();
+  expect(sent).toEqual([sent[0], WEIXIN_WINDOW_REMINDER]);
   await nextTick();
   expect(sent).toHaveLength(2);
-  expect(sent[1]).toContain('24 小时');
+  inbound = [message('renewed', '好的', Date.now())];
+  await nextTick();
+  expect(sent).toHaveLength(3);
+  inbound = [];
+  vi.setSystemTime(Date.now() + 22 * hour);
+  await runWeixinBotTick();
+  expect(sent.at(-1)).toBe(WEIXIN_WINDOW_REMINDER);
+});
+
+it('preserves a failed reminder through empty polls and recovers on a new message', async () => {
+  inbound = [message('background', '/next', now)];
+  await runWeixinBotTick();
+  expect(sent).toHaveLength(1);
+  inbound = [];
+  sendCode = -2;
+  vi.setSystemTime(now + 22 * hour);
+  await runWeixinBotTick();
+  expect(sent).toHaveLength(2);
   await nextTick();
   expect(sent).toHaveLength(2);
   expect(

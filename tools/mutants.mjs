@@ -25,7 +25,7 @@ const mutations = [
     from: 'AND reminded_inbound_at IS NOT last_inbound_at',
     to: 'AND 1',
     test: 'tests/weixin-bot.test.ts',
-    testName: 'attempts one 24 hour reminder',
+    testName: 'reminds the member once before the 24 hour send window closes',
   },
   {
     name: 'split rechecks restored submissions even without moving criteria',
