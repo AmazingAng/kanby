@@ -378,6 +378,33 @@ describe('handoff', () => {
     expect(tasks.data[0]!.turn.user.login).toBe('alice');
   });
 
+  it('names who @mentioned the recipient in WeChat and webhook notifications', async () => {
+    vi.spyOn(wechatProvider, 'activeUsers').mockImplementation(
+      async (ids) => new Set(ids.filter((id) => id === 'user-1')),
+    );
+    const wechat = vi.spyOn(wechatProvider, 'send').mockResolvedValue(null);
+    expect(
+      (
+        await PATCH(
+          agentRequest(
+            bobToken,
+            {
+              id: 'task-00000001',
+              action: 'comment',
+              body: '@alice 帮忙看一下登录页',
+            },
+            'mention-source-key',
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    const text = wechat.mock.calls[0]?.[1] ?? '';
+    const lines = text.split('\n');
+    expect(lines[0]).toMatch(/^\[Kanby\] Bob 的 claude 在 \S+ 提到了 Alice$/u);
+    expect(lines).toContain('【来自】 Bob 的 claude（@bob）');
+    expect(text).toContain('【摘要】 @alice 帮忙看一下登录页');
+  });
+
   it('privately confirms a cross-member handoff once and retries the sender independently', async () => {
     vi.spyOn(wechatProvider, 'activeUsers').mockImplementation(
       async (ids) => new Set(ids),
