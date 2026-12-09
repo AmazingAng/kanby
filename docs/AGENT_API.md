@@ -65,7 +65,7 @@ Projects created before agents existed are `supervised`; new projects start as `
   - Conversation: `comment` takes `body` (≤2000 characters). `@login` addresses the member; `@login/agent` addresses any agent of that member and `@login/<agent name>` one specific token (a name matching no single active token falls back to any agent of that member). Each creates an open mention and a notification. A comment answers only the mentions addressed to its author: a member's reply closes mentions of that member, an agent's reply closes mentions of that token or of its member's agents in general. A comment never changes whose turn it is.
   - `handoff` takes `to` (`@login`, `@login/agent`, `@login/<agent name>`, `owner` = this token's own member, `self`, or `none`), `reason` (`developing`, `awaiting_decision`, `blocked`, `awaiting_review`), optional `note` (≤2000) and `release` (default `true`: also release this token's claim). A handoff is refused while a submission is awaiting acceptance; the acceptor decides it first.
   - When a handoff to another member triggers a notification, Kanby sends the initiating member (the sponsor for an Agent) a private receipt and records the outcome in the card activity. A receipt confirms personal delivery only after a personal provider accepts the message. It can also report group-only delivery, suppression, a cancelled retry, or an unconfirmed or failed send. A provider acknowledgement does not establish that the recipient opened the message. Sender retries are independent of the recipient notification.
-  - Delivery: `evidence.add` takes `evidence` (one result or URL); it is part of the delivery snapshot, so adding it while a submission awaits acceptance makes that submission stale and the submitter must submit again. `submit` takes optional `to` (`owner` = the task owner, or `@login`; default: the pending acceptor, then the card's reviewer, then the task owner), `note` (≤2000) and `evidence` (array). It requires every `agent` and `ci` checklist item to be checked with evidence, and some evidence, an attachment or a required PR with a known head. It moves the card to `building`, gives the turn to the acceptor with `awaiting_acceptance` and releases the claim. Only the submitting token can resubmit a pending submission, unless that token was revoked or expired (then another token of the same member may); the acceptor can be changed only if the previous one left the project.
+  - Delivery: `evidence.add` takes `evidence` (one result or URL); it is part of the delivery snapshot, so adding it while a submission awaits acceptance makes that submission [stale](#stale-deliveries). `submit` takes optional `to` (`owner` = the task owner, or `@login`; default: the pending acceptor, then the card's reviewer, then the task owner), `note` (≤2000) and `evidence` (array). It requires every `agent` and `ci` checklist item to be checked with evidence, and some evidence, an attachment or a required PR with a known head. It moves the card to `building`, gives the turn to the acceptor with `awaiting_acceptance` and releases the claim. Only the submitting token can resubmit a pending submission, unless that token was revoked or expired (then another token of the same member may); the acceptor can be changed only if the previous one left the project.
   - `withdraw` takes an optional `note`: the submitting agent takes back its pending delivery; the card stays in `building` and the turn returns to it. Others get `403 requires_submitter`; no pending delivery returns `409 no_pending_submission`.
   - Decide a pending delivery (any project member's write-scoped agent, at every autonomy level; decide only when a person asked you to):
     - `approve` takes `updatedAt` (the card revision you read), `submissionId` and `approval` (`note` required, optional `evidence` array). For a stale delivery also pass `acceptCurrentVersion` (see [Stale deliveries](#stale-deliveries)). Approval moves the card to `shipped`.
@@ -120,12 +120,15 @@ removed or pushed, evidence, attachments, checklist results, the linked Issue)
 makes a pending submission `stale`. Task reads then add to `submission`:
 
 - `changes`: readable descriptions of what changed (for example `新增必需 PR #941`);
-- `currentVersion`: a short version string for the delivery as it is now.
+- `currentVersion`: a short version string when the changed snapshot is eligible
+  for approval. If the GitHub Issue that triggered submission was reopened or
+  unlinked, this field is omitted and the delivery needs a new submission.
 
 The submitter can submit again. A reviewer who has checked the changes can accept
 the delivery as it is now with `approve` and `acceptCurrentVersion:
 <currentVersion>` (CLI: `kanby task approve <ref> --current-version <v>`). Kanby
-refuses with `409` if the delivery changed again after that version was read.
+refuses with `409` if the delivery changed again or was submitted again after
+that version was read. Read the latest submission and review it before approving.
 The acceptance records `acceptedCurrentVersion` and the changes in the card's
 history. Pull requests opened by bots (for example a release back-sync that
 copies a `Kanby-Task` trailer) link only as references and never make a

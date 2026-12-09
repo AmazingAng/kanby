@@ -494,6 +494,121 @@ it('CLI shows what changed in a stale delivery and accepts it only with the curr
     .get() as { metadata: string };
   expect(JSON.parse(event.metadata).acceptedCurrentVersion).toBe(true);
 });
+it.each([false, true])(
+  'CLI refuses an old --current-version after resubmission (old snapshot returns: %s)',
+  async (restoreReviewedSnapshot) => {
+    const reviewer = seedAgentToken(
+      database,
+      '44444444-4444-4444-8444-444444444444',
+      'r'.repeat(48),
+      'reviewer',
+    );
+    const submit = (evidence: string) =>
+      runCli([
+        'task',
+        'submit',
+        'KANBY-7',
+        '--to',
+        'owner',
+        '--evidence',
+        evidence,
+      ]);
+    const context = async () =>
+      JSON.parse(
+        (await runCli(['task', 'context', 'KANBY-7', '--json'])).stdout,
+      ).task;
+
+    expect((await submit('original proof')).status).toBe(0);
+    expect(
+      (await runCli(['task', 'evidence', 'add', 'KANBY-7', 'reviewed proof']))
+        .status,
+    ).toBe(0);
+    const stale = (await context()).submission;
+    expect(stale.state).toBe('stale');
+    expect(stale.currentVersion).toMatch(/^[0-9a-z]{8,40}$/);
+
+    expect(
+      (await runCli(['task', 'evidence', 'add', 'KANBY-7', 'unreviewed proof']))
+        .status,
+    ).toBe(0);
+    expect((await submit('replacement proof')).status).toBe(0);
+    const replacement = (await context()).submission;
+    expect(replacement.state).toBe('pending');
+    expect(replacement.id).not.toBe(stale.id);
+    if (restoreReviewedSnapshot) {
+      database.sqlite
+        .prepare(
+          'DELETE FROM task_delivery_evidence WHERE task_id = ? AND value = ?',
+        )
+        .run('task-cli-0001', 'unreviewed proof');
+      expect((await context()).submission.state).toBe('stale');
+    }
+
+    token = reviewer;
+    const result = await runCli([
+      'task',
+      'approve',
+      'KANBY-7',
+      '--note',
+      'Verified reviewed proof',
+      '--current-version',
+      stale.currentVersion,
+      '--json',
+    ]);
+    expect({ exit: result.status, status: (await context()).status }).toEqual({
+      exit: 3,
+      status: 'building',
+    });
+  },
+);
+
+it('CLI asks for a new submission when the GitHub Issue is reopened', async () => {
+  expect(
+    (
+      await runCli([
+        'task',
+        'submit',
+        'KANBY-7',
+        '--to',
+        'owner',
+        '--evidence',
+        'proof',
+      ])
+    ).status,
+  ).toBe(0);
+  database.exec(`INSERT INTO github_repositories
+    (id, installation_id, name, full_name, html_url, default_branch, private, active, updated_at) VALUES
+    ('repo-cli', 'install-cli', 'cli', 'team/cli', 'https://github.com/team/cli', 'main', 0, 1, 1);
+    INSERT INTO github_task_links (task_id, project_id, repository_id, kind, item_number, url, title, state, ci_status, updated_at, delivery_role) VALUES
+    ('task-cli-0001', 'project-1', 'repo-cli', 'issue', 31, 'https://github.com/team/cli/issues/31', 'Issue', 'closed', 'pending', 1, 'reference');
+    UPDATE task_events SET source = 'github', metadata = '{"github":{"kind":"issue","repositoryId":"repo-cli","number":31}}'
+    WHERE kind = 'submission.submitted';`);
+  const context = () => runCli(['task', 'context', 'KANBY-7']);
+  expect((await context()).stdout).toContain('Delivery: pending');
+
+  database.exec(
+    "UPDATE github_task_links SET state = 'open' WHERE kind = 'issue'",
+  );
+  const reopened = await context();
+  expect(reopened.stdout).toContain('Delivery: stale');
+  expect(reopened.stdout).toContain('关联的 Issue 状态有变化');
+  expect(reopened.stdout).not.toContain('--current-version');
+  expect(reopened.stdout).toContain('Ask the submitter to submit again');
+
+  expect(
+    (await runCli(['task', 'evidence', 'add', 'KANBY-7', 'new proof'])).status,
+  ).toBe(0);
+  const changed = await context();
+  expect(changed.stdout).toContain('新增证据：new proof');
+  expect(changed.stdout).toContain('关联的 Issue 状态有变化');
+  expect(changed.stdout).not.toContain('--current-version');
+
+  database.exec(
+    "UPDATE github_task_links SET state = 'closed' WHERE kind = 'issue'",
+  );
+  expect((await context()).stdout).toContain('--current-version');
+});
+
 it('CLI approves a selected stage or an explicit approval plan without completing the whole card', async () => {
   setAutonomy(database, 'supervised');
   const builderToken = token;

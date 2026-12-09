@@ -394,6 +394,7 @@ function deliveryLines(submission) {
       lines.push(
         `Check the changes, then accept it as it is now with --current-version ${submission.currentVersion}, or ask the submitter to submit again.`,
       );
+    else lines.push('Ask the submitter to submit again before approval.');
   }
   return lines.join('\n');
 }

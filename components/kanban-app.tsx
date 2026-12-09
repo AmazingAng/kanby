@@ -446,9 +446,11 @@ function confirmStatusChange(
     );
   if (status !== 'shipped') return true;
   if (task.submission?.state === 'stale') {
-    // Accepting a changed delivery needs a look at what changed first.
+    const nextStep = task.submission.currentVersion
+      ? '请打开卡片，在验收区核对后按当前内容验收。'
+      : '请重新提交后再验收。';
     reportError(
-      `「${task.title}」提交后交付有变化（${(task.submission.changes ?? ['内容有变化']).join('；')}）。请打开卡片，在验收区核对后按当前内容验收。`,
+      `「${task.title}」提交后交付有变化（${(task.submission.changes ?? ['内容有变化']).join('；')}）。${nextStep}`,
     );
     return false;
   }
