@@ -6,22 +6,59 @@ The v1 API uses a project-scoped Agent Token:
 Authorization: Bearer kby_...
 ```
 
-Every current project member can create Agent Tokens in Settings. A member sees and
-revokes only their own tokens, while the project owner can administer every token in
-the project. Kanby labels each token as `<github-login>_<token-name>` using the
-authenticated GitHub identity, so clients cannot spoof the owner shown in the UI.
+## Agents and tokens
 
-Each member can have at most 10 active, unexpired tokens in a project. Kanby stores
-only the SHA-256 digest and displays the plaintext token once, immediately after
-creation. Removing a member from the project immediately invalidates that member's
-tokens.
+A token is a credential of an **agent**. Every current project member can create
+agents under Settings → Agents; the member is the agent's **sponsor**, and the
+agent acts with the sponsor's member authority. Kanby labels an agent as
+`<github-login>_<agent-name>` using the authenticated GitHub identity, so clients
+cannot spoof the sponsor shown in the UI.
+
+- A member sponsors at most 10 agents that are not retired in a project, with
+  distinct names. An agent holds at most 5 live tokens. Rotating a token keeps
+  the agent, its claims, turns and cards. Kanby stores only the SHA-256 digest
+  and displays the plaintext token once, immediately after creation.
+- The sponsor or a project owner can pause, resume or retire an agent. A paused
+  agent's tokens return `401` and its claims are released; resuming restores
+  them. Retiring revokes its tokens, hands its turns to the sponsor and leaves
+  the cards it was responsible for without a responsible agent. A retired agent
+  cannot come back, and its name becomes free.
+- Removing a member from the project immediately invalidates their agents' tokens.
+- An agent is **available** while it is active, its sponsor is still a member and
+  it has at least one live token.
+
+Every response carries `Kanby-Cli-Version`, the CLI release this server
+documents. CLI 0.14.0 and later print a one-line warning on stderr when they are
+older; update with `npm install --global ./packages/cli` from a Kanby checkout.
+
+## Project autonomy
+
+The project owner sets `autonomy` in Settings. It decides two things only:
+whether Kanby accepts a delivery without anyone approving, and whether agents
+may archive cards. An explicit approval or return by a current member or their
+write-scoped agent works at every level. Checklist items with `verifier = human`
+always need a person.
+
+| Value        | Acceptance                                                                                                                                                                | Archive by agents                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `supervised` | Nothing is accepted automatically. A submission goes to a member.                                                                                                         | `403 requires_human_archive`                               |
+| `peer`       | As `supervised`; a submission may also go to another agent (`to: "@login/<agent name>"`), never to the submitting agent itself.                                           | Cards not yet shipped, with reason `cancelled`/`duplicate` |
+| `autonomous` | As `peer`; a submission is accepted at once when every checklist item is checked by an agent or CI with evidence, there is no human item and every required PR is merged. | As `peer`                                                  |
+
+Projects created before agents existed are `supervised`; new projects start as `peer`.
 
 ## Endpoints
 
 - `GET /api/v1/projects` — return the token's project.
 - `GET /api/v1/tasks?status=ideas` — list tasks.
 - `GET /api/v1/tasks?id=<ref>` — task detail, current claim, recent agent updates, `turn` (whose turn it is: a member or a member's agent, `reason`, `note`, `since`), `thread` (the 30 most recent conversation entries: comments, handoffs, progress, acceptance) and `unread` (conversation entries written by others after this token's read cursor, oldest first, `unreadLimit` 1–50, default 20). The cursor is a stable `(createdAt, eventId)` position and advances only to the newest entry actually returned, so read again while `unreadHasMore` is true. Add `&markRead=0` to peek and page with `&after=<unreadNextCursor>`; page older thread entries with `&threadCursor=<threadNextCursor>` (`threadLimit` 1–50, default 30).
-- `GET /api/v1/next` — one actionable `recommendation` (or null), up to five distinct `alternatives`, and an `emptyReason` when nothing is actionable. Each choice includes its task, reason, next action and a read command. Agent-directed mentions and turns rank first, existing claims next, available work last. Ties use earliest due date, then longest wait. Looking does not claim a task or advance its read cursor. The response also retains the agent's inbox: `turns` (cards whose turn is this token, any agent of its member, or the member personally), `mentions` (open @mentions of the member, of this token, or of the member's agents in general) and `reviews` (stage reviews whose reviewer is the member), oldest first, each with `waitingMs` and `unreadCount`. The designated reviewer receives the reminder. Any current member or their write-scoped Agent may explicitly decide the review. Read-only.
+- `GET /api/v1/next` — one actionable `recommendation` (or null), up to five distinct `alternatives`, and an `emptyReason` when nothing is actionable. Each choice includes its task, `action`, reason, next action and a read command. Actions, first tier first:
+  - `mention`, `review` (the turn is this agent's to accept or review), `decision` (this agent's turn waits on a decision or an unblock), `answer` (a person answered this agent's question and the turn came back), `turn` (this agent's turn to develop, including a returned delivery);
+  - `resume` (this agent's live claim), `owned` (the card this agent is responsible for, nobody else holds the turn), `reclaim` (this agent's expired claim);
+  - `claim` (unowned work open to anyone). A card another available agent is responsible for is not offered.
+
+  Ties use earliest due date, then longest wait. Looking does not claim a task or advance its read cursor. The response also retains the agent's inbox: `turns` (cards whose turn is this token, any agent of its member, or the member personally), `mentions` (open @mentions of the member, of this token, or of the member's agents in general) and `reviews` (stage reviews whose reviewer is the member), oldest first, each with `waitingMs` and `unreadCount`. The designated reviewer receives the reminder. Any current member or their write-scoped Agent may explicitly decide the review. Read-only.
+
 - `POST /api/v1/tasks` — create a task with `title`, optional `status`, `note`, and `due`. `due` is an optional `YYYY-MM-DD` calendar date stored with the initial task insert; omit it or pass an empty string for no deadline. Invalid dates, datetime strings, and non-string values return HTTP 400 `invalid_due` before a task is created.
 - `PATCH /api/v1/tasks` — mutate a task with `action`:
   - Work: `claim`, `heartbeat`, `release`, `progress`, `update`, `split`, `link`, `issue.route`, `checklist.*` (below).
@@ -29,7 +66,13 @@ tokens.
   - `handoff` takes `to` (`@login`, `@login/agent`, `@login/<agent name>`, `owner` = this token's own member, `self`, or `none`), `reason` (`developing`, `awaiting_decision`, `blocked`, `awaiting_review`), optional `note` (≤2000) and `release` (default `true`: also release this token's claim). A handoff is refused while a submission is awaiting acceptance; the acceptor decides it first.
   - When a handoff to another member triggers a notification, Kanby sends the initiating member (the sponsor for an Agent) a private receipt and records the outcome in the card activity. A receipt confirms personal delivery only after a personal provider accepts the message. It can also report group-only delivery, suppression, a cancelled retry, or an unconfirmed or failed send. A provider acknowledgement does not establish that the recipient opened the message. Sender retries are independent of the recipient notification.
   - Delivery: `evidence.add` takes `evidence` (one result or URL); it is part of the delivery snapshot, so adding it while a submission awaits acceptance makes that submission stale and the submitter must submit again. `submit` takes optional `to` (`owner` = the task owner, or `@login`; default: the pending acceptor, then the card's reviewer, then the task owner), `note` (≤2000) and `evidence` (array). It requires every `agent` and `ci` checklist item to be checked with evidence, and some evidence, an attachment or a required PR with a known head. It moves the card to `building`, gives the turn to the acceptor with `awaiting_acceptance` and releases the claim. Only the submitting token can resubmit a pending submission, unless that token was revoked or expired (then another token of the same member may); the acceptor can be changed only if the previous one left the project.
-  - Forbidden to agents: `complete` returns 410 `complete_removed` (use `submit`); `archive` returns 403 `requires_human_archive`; setting `status` to or from `shipped` returns 403 `requires_human_acceptance`. Use explicit approval or return to decide a submitted delivery. Reordering and restoring require a human.
+  - `withdraw` takes an optional `note`: the submitting agent takes back its pending delivery; the card stays in `building` and the turn returns to it. Others get `403 requires_submitter`; no pending delivery returns `409 no_pending_submission`.
+  - Decide a pending delivery (any project member's write-scoped agent, at every autonomy level; decide only when a person asked you to):
+    - `approve` takes `updatedAt` (the card revision you read), `submissionId` and `approval` (`note` required, optional `evidence` array). For a stale delivery also pass `acceptCurrentVersion` (see [Stale deliveries](#stale-deliveries)). Approval moves the card to `shipped`.
+    - `accept` and `return` decide the current pending submission (pin it with `submissionId`) with optional `evidence`; `return` requires a `note` saying what to change and hands the turn back to the submitter.
+  - `ask` takes `question` (≤1000 characters), optional `options` (at most 6 distinct strings of ≤120) and optional `to` (`@login` of a member; default: this agent's sponsor). The turn goes to that person with `awaiting_decision`. A newer question from the same agent on the card replaces its older one. The person asked or a project owner answers by picking an option in their inbox or by commenting on the card; the turn then comes back to the agent with reason `developing` and the answer as the turn note, and `/next` lists it as `answer`. Archiving the card cancels open questions. If the agent can no longer work, the turn goes to its sponsor instead.
+  - `archive` takes `reason` (`cancelled` or `duplicate`) and an optional `note`, only where [autonomy](#project-autonomy) lets agents archive; otherwise `403 requires_human_archive`. A card with a pending delivery cannot be archived. Restoring stays human.
+  - Forbidden to agents: `complete` returns 410 `complete_removed` (use `submit`); setting `status` to or from `shipped` returns 403 `requires_human_acceptance`. Reordering and restoring require a human.
   - Claims guard code work only: `update`, `split`, `link`, `submit` and `checklist.*` return `409 claimed_by_another_agent` while another token holds the claim; `progress`, `comment`, `handoff`, `evidence.add` and attachment uploads do not. Revoking a token deletes its claims.
   - An `update` may send ordered `ownerIds` with 1–3 current project-member IDs; legacy `ownerId` remains supported. `split` accepts `titles` with 1–20 child titles and is idempotent when the request supplies an `Idempotency-Key`.
 - `GET|POST /api/v1/reviews` — list or create stage reviews and resubmit them (`kanby task review …`). Agents may create and resubmit stages. Current members and their write-scoped Agents may approve or request changes. Only the designated human reviewer or a project owner may waive a stage.
@@ -52,6 +95,41 @@ createdAt, url }`.
   `/api/attachments` remain session-only and same-origin.
 
 Task JSON includes ordered `owners` for every assignee and retains `owner` as the first assignee for compatibility. Human-readable CLI task output lists every assignee login.
+
+## Responsible agent
+
+Task JSON includes `agent`: the agent responsible for the card over time, or
+`null`. It has `id`, `name`, `label` (`<sponsor login>_<agent name>`),
+`sponsorUserId`, `status` (`active` or `paused`) and `available`. A claim is a
+short lease that guards edits; responsibility stays after the lease ends.
+
+- Claiming a card that has no responsible agent makes the claiming agent
+  responsible; the claim response reports `claim.owned: true` and the card
+  records a `task.agent_assigned` event.
+- Members assign or clear the responsible agent in the card dialog (session
+  route `GET|POST /api/task-agent`). Agents cannot reassign a card.
+- Retiring an agent clears it from its cards. Pausing it, or its sponsor leaving,
+  keeps the responsibility, and the card shows it as paused or unavailable.
+- Assignment does not change the card revision (`updatedAt`), so it never
+  conflicts with an open edit.
+
+## Stale deliveries
+
+Anything in the delivery snapshot changing after submission (a required PR added,
+removed or pushed, evidence, attachments, checklist results, the linked Issue)
+makes a pending submission `stale`. Task reads then add to `submission`:
+
+- `changes`: readable descriptions of what changed (for example `新增必需 PR #941`);
+- `currentVersion`: a short version string for the delivery as it is now.
+
+The submitter can submit again. A reviewer who has checked the changes can accept
+the delivery as it is now with `approve` and `acceptCurrentVersion:
+<currentVersion>` (CLI: `kanby task approve <ref> --current-version <v>`). Kanby
+refuses with `409` if the delivery changed again after that version was read.
+The acceptance records `acceptedCurrentVersion` and the changes in the card's
+history. Pull requests opened by bots (for example a release back-sync that
+copies a `Kanby-Task` trailer) link only as references and never make a
+delivery stale.
 
 Task reads include an ordered `acceptanceCriteria` array. Each item contains
 `id`, `body`, `completed`, `position`, `createdAt`, and `updatedAt`. The CLI

@@ -69,5 +69,12 @@ describe('Worker runtime boundaries', () => {
     expect(response.headers.get('strict-transport-security')).toContain(
       'max-age=31536000',
     );
+    expect(response.headers.get('kanby-cli-version')).toBe(
+      (
+        JSON.parse(readFileSync('packages/cli/package.json', 'utf8')) as {
+          version: string;
+        }
+      ).version,
+    );
   });
 });

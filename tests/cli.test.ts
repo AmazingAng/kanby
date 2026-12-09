@@ -54,6 +54,50 @@ describe('Kanby CLI credential contract', () => {
     expect(result.stdout.trim()).toBe(cliPackage.version);
   });
 
+  it('warns once on stderr when the server documents a newer CLI', async () => {
+    const seen: string[] = [];
+    let server: Server | undefined;
+    let latest = '99.0.0';
+    const port = await new Promise<number>((resolve) => {
+      server = createServer((request, response) => {
+        seen.push(request.url ?? '');
+        response.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Kanby-Cli-Version': latest,
+        });
+        response.end(JSON.stringify({ ok: true, data: [] }));
+      }).listen(0, '127.0.0.1', () => {
+        const address = server!.address();
+        resolve(typeof address === 'object' && address ? address.port : 0);
+      });
+    });
+    const environment = {
+      ...process.env,
+      XDG_CONFIG_HOME: temporaryConfigRoot(),
+      KANBY_TOKEN: `kby_${'v'.repeat(48)}`,
+      KANBY_URL: `http://127.0.0.1:${port}`,
+    };
+    try {
+      const outdated = await runCli(['task', 'list', '--json'], environment);
+      expect(outdated.status).toBe(0);
+      expect(JSON.parse(outdated.stdout)).toEqual([]);
+      expect(outdated.stderr.match(/server documents 99\.0\.0/g)).toHaveLength(
+        1,
+      );
+      expect(outdated.stderr).toContain('npm install --global ./packages/cli');
+
+      for (const value of [cliPackage.version, '0.1.0', 'not-a-version']) {
+        latest = value;
+        const quiet = await runCli(['task', 'list', '--json'], environment);
+        expect(quiet.status).toBe(0);
+        expect(quiet.stderr).toBe('');
+      }
+    } finally {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    expect(seen.length).toBeGreaterThan(0);
+  });
+
   it('documents the accepted task tags', () => {
     const result = spawnSync(process.execPath, [cli, '--help'], {
       encoding: 'utf8',

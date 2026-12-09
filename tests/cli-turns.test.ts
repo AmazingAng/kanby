@@ -415,6 +415,85 @@ it('CLI approves a whole submission with revision, note and evidence as the actu
     'review report',
   ]);
 });
+it('CLI shows what changed in a stale delivery and accepts it only with the current version', async () => {
+  setAutonomy(database, 'supervised');
+  const reviewerToken = seedAgentToken(
+    database,
+    '44444444-4444-4444-8444-444444444444',
+    'r'.repeat(48),
+    'reviewer',
+  );
+  expect(
+    (
+      await runCli([
+        'task',
+        'submit',
+        'KANBY-7',
+        '--to',
+        'owner',
+        '--evidence',
+        'delivery proof',
+      ])
+    ).status,
+  ).toBe(0);
+  expect(
+    (await runCli(['task', 'evidence', 'add', 'KANBY-7', 'late proof'])).status,
+  ).toBe(0);
+  token = reviewerToken;
+  const context = await runCli(['task', 'context', 'KANBY-7']);
+  expect(context.stdout).toContain('Delivery: stale');
+  expect(context.stdout).toContain('新增证据');
+  const version = /--current-version ([0-9a-z]+)/.exec(context.stdout)?.[1];
+  expect(version).toBeTruthy();
+
+  const refused = await runCli([
+    'task',
+    'approve',
+    'KANBY-7',
+    '--note',
+    'Verified',
+  ]);
+  expect(refused.status).toBe(3);
+  expect(refused.stderr).toContain('nothing was approved');
+  expect(refused.stderr).toContain(`--current-version ${version}`);
+  expect(
+    (
+      await runCli([
+        'task',
+        'approve',
+        'KANBY-7',
+        '--note',
+        'Verified',
+        '--current-version',
+        'NOT-A-VERSION',
+      ])
+    ).status,
+  ).toBe(1);
+  expect(
+    database.sqlite
+      .prepare("SELECT status FROM tasks WHERE id='task-cli-0001'")
+      .get(),
+  ).toEqual({ status: 'building' });
+
+  const accepted = await runCli([
+    'task',
+    'approve',
+    'KANBY-7',
+    '--note',
+    'Checked the late proof; accepted as it is now',
+    '--current-version',
+    version!,
+    '--json',
+  ]);
+  expect(accepted.status).toBe(0);
+  expect(JSON.parse(accepted.stdout).status).toBe('shipped');
+  const event = database.sqlite
+    .prepare(
+      "SELECT metadata FROM task_events WHERE kind='submission.accepted'",
+    )
+    .get() as { metadata: string };
+  expect(JSON.parse(event.metadata).acceptedCurrentVersion).toBe(true);
+});
 it('CLI approves a selected stage or an explicit approval plan without completing the whole card', async () => {
   setAutonomy(database, 'supervised');
   const builderToken = token;
