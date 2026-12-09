@@ -304,6 +304,8 @@ export type TaskNotification = {
   taskTitle: string;
   kind: NotificationEventKind;
   actorName: string;
+  /** GitHub login of the member who acted (an agent's sponsor). */
+  actorLogin?: string;
   actorId?: string;
   receiptFor?: string;
   recipients: { userId: string; name: string }[];
@@ -354,6 +356,14 @@ function notificationHeadline(
           : `${event.taskRef} 轮到 ${who}${event.reasonLabel ? `（${event.reasonLabel}）` : ''}`;
 }
 
+/** Who did it: the display name plus the GitHub login when it adds anything. */
+function actorSource(event: TaskNotification) {
+  const login = event.actorLogin?.trim();
+  return login && login !== event.actorName
+    ? `${event.actorName}（@${login}）`
+    : event.actorName;
+}
+
 export function notificationText(
   event: TaskNotification,
   recipientNames: string[],
@@ -362,7 +372,7 @@ export function notificationText(
   return [
     `[Kanby] ${headline}`,
     `任务：${clip(event.taskTitle, 120)}`,
-    event.kind !== 'mention' ? `来自：${event.actorName}` : '',
+    `来自：${actorSource(event)}`,
     event.note ? `说明：${clip(event.note, 300)}` : '',
     `打开：${taskLink(event)}`,
   ]
@@ -398,10 +408,7 @@ export function wechatNotificationText(
     .replace(/https?:\/\/[^\s<>"'、，。；！？）》）]+/giu, '');
   return wechatSections(notificationHeadline(event, recipientNames), [
     ['任务', wechatPreview(event.taskTitle, 96)],
-    [
-      '来自',
-      event.kind === 'mention' ? '' : wechatPreview(event.actorName, 48),
-    ],
+    ['来自', wechatPreview(actorSource(event), 64)],
     ['摘要', wechatPreview(summary, 72)],
     ['打开卡片', taskLink(event)],
   ]);

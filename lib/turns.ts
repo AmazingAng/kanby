@@ -554,6 +554,7 @@ export async function postTaskComment(input: {
           taskTitle: context.title,
           kind: 'mention',
           actorName,
+          actorLogin: input.actor.userLogin,
           actorId: input.actor.userId,
           recipients,
           reasonLabel: null,
