@@ -1115,7 +1115,7 @@ export async function createTask(
   const db = database();
   const now = Date.now();
   const ownerIds = input.ownerIds ?? [user.id];
-  const firstTurnId = input.turnUserId ?? input.ownerIds?.[0];
+  const firstTurnId = input.turnUserId ?? ownerIds[0];
   const taskMemberIds = [
     ...new Set([...ownerIds, ...(firstTurnId ? [firstTurnId] : [])]),
   ];
@@ -1220,18 +1220,19 @@ export async function createTask(
     );
   }
   const turnIndex = statements.length;
-  const initialTurn =
-    recipient && assignmentActor
-      ? (await import('@/lib/task-initial-turn')).prepareTaskInitialTurn(db, {
-          projectId,
-          taskId: task.id,
-          title: task.title,
-          recipient,
-          actor: assignmentActor,
-          assigneeRevision: null,
-          now,
-        })
-      : null;
+  const initialTurn = recipient
+    ? (await import('@/lib/task-initial-turn')).prepareTaskInitialTurn(db, {
+        projectId,
+        taskId: task.id,
+        title: task.title,
+        recipient,
+        actor:
+          assignmentActor ??
+          (await import('@/lib/turns')).userCollabActor(user),
+        assigneeRevision: null,
+        now,
+      })
+    : null;
   if (initialTurn) statements.push(...initialTurn.statements);
   statements.push(
     db.prepare('SELECT task_number FROM tasks WHERE id = ?').bind(task.id),
@@ -1913,16 +1914,23 @@ export async function splitTask(
   const firstPosition = Number(positionRow?.position ?? 0);
   const now = Math.max(Date.now(), Number(parent.updated_at) + 1);
   const taskIds = children.map(() => crypto.randomUUID());
+  // A legacy owner can have left the project. Give that child's first turn
+  // to the member splitting it so the child still has someone to act.
   const statements: D1PreparedStatement[] = children.map((child, index) =>
     db
       .prepare(
         `INSERT INTO tasks
-         (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by, parent_task_id, reviewer_id)
+         (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by, parent_task_id, reviewer_id,
+          turn_kind, turn_user_id, turn_reason, turn_since)
          SELECT ?, project_id,
                 (SELECT last_task_number + 1 FROM projects WHERE id = tasks.project_id),
-                ?, ?, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, 'ideas', ?, ?, ?, ?, id, ?
+                ?, ?, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, 'ideas', ?, ?, ?, ?, id, ?,
+                'member', COALESCE((SELECT pm.user_id FROM project_members pm
+                  WHERE pm.project_id = tasks.project_id AND pm.user_id = tasks.owner_id), ?),
+                'developing', ?
          FROM tasks
          WHERE id = ? AND project_id = ? AND archived_at IS NULL AND parent_task_id IS NULL AND status <> 'shipped' AND updated_at = ?
+           AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = tasks.project_id AND pm.user_id = ?)
            AND ${index === 0 ? allocation.guard : 'EXISTS (SELECT 1 FROM tasks child WHERE child.id = ?)'} `,
       )
       .bind(
@@ -1934,9 +1942,12 @@ export async function splitTask(
         now,
         user.id,
         child.reviewerId,
+        user.id,
+        now,
         input.parentTaskId,
         projectId,
         input.expectedUpdatedAt,
+        user.id,
         ...(index === 0 ? allocation.values : [taskIds[0]]),
       ),
   );

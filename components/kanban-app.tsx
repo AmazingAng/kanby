@@ -5963,9 +5963,7 @@ export function KanbanApp({
                     onChange={(event) => setNewTurnUserId(event.target.value)}
                     className="h-10 min-w-0 rounded-xl border border-ink/15 bg-card px-2.5 text-sm"
                   >
-                    <option value="">
-                      {newOwnerId ? '跟随负责人' : '暂不安排'}
-                    </option>
+                    <option value="">跟随负责人（默认）</option>
                     {assignableMembers.map((member) => (
                       <option key={member.id} value={member.id}>
                         {member.name}

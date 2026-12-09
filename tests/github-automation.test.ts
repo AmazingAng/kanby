@@ -1733,6 +1733,19 @@ describe('project GitHub automation', () => {
       responses.map((response) => response.status).sort((a, b) => a - b),
     ).toEqual([200, 201]);
     expect(payloads[1].task.id).toBe(firstPayload.task.id);
+    for (const payload of payloads) {
+      expect(payload.task).toMatchObject({
+        owner: { id: 'user-1' },
+        turn: { kind: 'member', user: { id: 'user-1' }, reason: 'developing' },
+      });
+    }
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE task_id = ? AND kind = 'turn.changed'",
+        )
+        .get(firstPayload.task.id),
+    ).toEqual({ n: 1 });
     expect(
       database.sqlite
         .prepare(
