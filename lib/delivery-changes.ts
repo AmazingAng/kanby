@@ -23,9 +23,11 @@ function parse(snapshot: string | null): Snapshot {
   }
 }
 
-/** A short, stable token for one exact snapshot (two 32-bit FNV-1a hashes). */
-export function deliveryVersion(snapshot: string | null) {
-  const bytes = new TextEncoder().encode(snapshot ?? '');
+/** A stable token binding a snapshot to its submission (two 32-bit FNV-1a hashes). */
+export function deliveryVersion(submissionId: string, snapshot: string) {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify([submissionId, snapshot]),
+  );
   const hash = (seed: number) => {
     let value = seed >>> 0;
     for (const byte of bytes) value = Math.imul(value ^ byte, 0x01000193) >>> 0;
@@ -42,6 +44,7 @@ function shortEvidence(value: string) {
 export function describeDeliveryChanges(
   submitted: string | null,
   current: string | null,
+  issueChanged = false,
 ): string[] {
   const before = parse(submitted);
   const after = parse(current);
@@ -89,5 +92,7 @@ export function describeDeliveryChanges(
   if (changedChecks) changes.push(`${changedChecks} 个 Agent/CI 验收项有变化`);
   if (removedChecks) changes.push(`移除 ${removedChecks} 个 Agent/CI 验收项`);
 
-  return changes.length ? changes : ['关联的 Issue 状态有变化'];
+  if (issueChanged || changes.length === 0)
+    changes.push('关联的 Issue 状态有变化');
+  return changes;
 }

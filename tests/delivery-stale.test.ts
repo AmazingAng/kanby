@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PATCH as agentPatch } from '@/app/api/v1/tasks/route';
 import { PATCH as webPatch, PUT as webPut } from '@/app/api/tasks/route';
@@ -60,10 +60,12 @@ describe('delivery changes', () => {
     ]);
   });
 
-  it('gives every exact snapshot its own stable version', () => {
-    expect(deliveryVersion('{"a":1}')).toBe(deliveryVersion('{"a":1}'));
-    expect(deliveryVersion('{"a":1}')).not.toBe(deliveryVersion('{"a":2}'));
-    expect(deliveryVersion(null)).toMatch(/^[0-9a-z]{8,40}$/);
+  it('gives each submission and snapshot pair a stable version', () => {
+    const version = deliveryVersion('first', '{"a":1}');
+    expect(version).toBe(deliveryVersion('first', '{"a":1}'));
+    expect(version).not.toBe(deliveryVersion('first', '{"a":2}'));
+    expect(version).not.toBe(deliveryVersion('second', '{"a":1}'));
+    expect(version).toMatch(/^[0-9a-z]{8,40}$/);
   });
 });
 
@@ -206,6 +208,38 @@ describe('accepting a changed delivery as it is now', () => {
       submission: 'pending',
       snapshot: before,
     });
+  });
+
+  it('rejects the pinned version if the original snapshot returns just before writing', async () => {
+    const version = await submitThenChange();
+    const before = row().snapshot;
+    const batch = db.batch.bind(db);
+    const race = vi.spyOn(db, 'batch').mockImplementationOnce((statements) => {
+      db.sqlite
+        .prepare(
+          'DELETE FROM github_task_links WHERE task_id = ? AND item_number = 941',
+        )
+        .run(id);
+      return batch(statements);
+    });
+
+    expect(await approve({ acceptCurrentVersion: version })).toMatchObject({
+      status: 409,
+      body: { code: 'submission_stale' },
+    });
+    expect(race).toHaveBeenCalledOnce();
+    expect(row()).toMatchObject({
+      status: 'building',
+      submission: 'pending',
+      snapshot: before,
+    });
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_events WHERE task_id = ? AND kind = 'submission.accepted'",
+        )
+        .get(id),
+    ).toEqual({ n: 0 });
   });
 
   it('keeps the submitted snapshot when the approval itself fails', async () => {

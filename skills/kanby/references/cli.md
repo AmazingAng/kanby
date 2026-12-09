@@ -111,7 +111,7 @@ kanby task context "$ref" --json | jq '{
 ```
 
 - If any items are unfinished, name them and identify their verifiers. If the checklist includes later batches, explain that approval applies to the whole card.
-- If the delivery is stale, `task context` lists what changed since submission and the delivery's current version. Either the submitter submits again, or a reviewer who was asked to decide checks the changes and accepts it as it is now (see [Accept a changed delivery](#accept-a-changed-delivery-cli-0140)).
+- If the delivery is stale, `task context` lists what changed since submission. When it shows a current version, a reviewer who was asked to decide can verify those changes and approve that version. Otherwise the submitter needs to submit again. See [Accept a changed delivery](#accept-a-changed-delivery-cli-0140).
 - When a pending review needs a scope correction, put factual clarifications in the description. Coordinate a return with the reviewer if the checklist or reviewer needs to change. Keep existing check results tied to the work they verified.
 - If the submission is current and all items are complete, ask the reviewer to check the open editor for a changed-content acknowledgement or a draft conflict. The acknowledgement reads `已查看` in the Chinese Web UI.
 
@@ -296,12 +296,12 @@ Without pins, CLI reads the current task/request once and sends those explicit v
 
 ### Accept a changed delivery (CLI 0.14.0)
 
-When required PRs, evidence, attachments or checks changed after submission, the delivery is `stale` and a plain approve stops with exit code 3 without approving. `kanby task context <ref>` lists the changes and prints `--current-version <v>`. Verify the changed work, then:
+When required PRs, evidence, attachments or checks changed after submission, the delivery is `stale` and a plain approve stops with exit code 3 without approving. `kanby task context <ref>` lists the changes. If the linked Issue that triggered submission was reopened or unlinked, ask the submitter for a new submission. When context shows `--current-version <v>`, verify the changed work before running:
 
 ```bash
 kanby task approve KANBY-143 --current-version <v> --note "Checked the added PR #941; accepted as it is now" --json
 ```
 
-The server refuses if the delivery changed again after you read that version; read the context again instead of retrying. The approval records that the current version was accepted and lists the changes.
+The server refuses if the delivery changed again or was resubmitted after you read that version. Read the context and verify the latest delivery. The approval records that the current version was accepted and lists the changes.
 
 Approving does not check unchecked criteria, rewrite reviewer assignments, silently accept a stale delivery, or close incomplete children/required stages. Plain `update --status shipped` remains rejected; use the approval command. Tokens cannot gain another member's reviewer role by changing CLI arguments. Explicit whole-delivery return uses the same reviewer authority. Existing archive/withdraw, reopening and stage-waiver rules are preserved.

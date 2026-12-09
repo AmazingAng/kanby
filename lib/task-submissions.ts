@@ -48,6 +48,7 @@ type SubmissionRow = {
   submitted_at: number;
   submitter_name: string;
   version_matches: number;
+  issue_matches: number;
 };
 
 type ReviewTask = {
@@ -80,8 +81,7 @@ export type TaskSubmission = {
   /** For a stale delivery: what changed since it was submitted. */
   changes?: string[];
   /**
-   * For a stale delivery: the exact current version. A reviewer who checked
-   * the card as it is now passes it to accept that version directly.
+   * Present when a stale delivery can be approved at its exact current version.
    */
   currentVersion?: string;
 };
@@ -91,16 +91,26 @@ export function mapSubmission(json: string): TaskSubmission {
   const {
     submittedSnapshot = null,
     currentSnapshot = null,
+    issueMatches,
     ...submission
   } = JSON.parse(json) as TaskSubmission & {
     submittedSnapshot?: string | null;
     currentSnapshot?: string | null;
+    issueMatches: number;
   };
   if (submission.state !== 'stale') return submission;
   return {
     ...submission,
-    changes: describeDeliveryChanges(submittedSnapshot, currentSnapshot),
-    currentVersion: deliveryVersion(currentSnapshot),
+    changes: describeDeliveryChanges(
+      submittedSnapshot,
+      currentSnapshot,
+      !issueMatches,
+    ),
+    ...(issueMatches &&
+    currentSnapshot !== null &&
+    submittedSnapshot !== currentSnapshot
+      ? { currentVersion: deliveryVersion(submission.id, currentSnapshot) }
+      : {}),
   };
 }
 
@@ -112,17 +122,20 @@ export const pendingSubmissionSql = `EXISTS (
   SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id AND s.status = 'pending'
 )`;
 
-/** True while submission `s` still matches the card's delivery inputs. */
-export const versionMatchesSql = `s.snapshot IS NULL OR (
-  s.snapshot = (SELECT snapshot FROM task_delivery_inputs WHERE task_id = s.task_id)
-  AND NOT EXISTS (
+/** A submission triggered by closing a GitHub Issue still requires it closed. */
+const issueMatchesSql = `NOT EXISTS (
     SELECT 1 FROM task_events e WHERE e.id = s.id AND e.source = 'github'
       AND json_extract(e.metadata, '$.github.kind') = 'issue'
       AND NOT EXISTS (SELECT 1 FROM github_task_links link
         WHERE link.task_id = s.task_id AND link.project_id = s.project_id AND link.kind = 'issue'
           AND link.repository_id = json_extract(e.metadata, '$.github.repositoryId')
           AND link.item_number = json_extract(e.metadata, '$.github.number') AND link.state = 'closed')
-  )
+)`;
+
+/** True while submission `s` still matches the card's delivery inputs. */
+export const versionMatchesSql = `s.snapshot IS NULL OR (
+  s.snapshot = (SELECT snapshot FROM task_delivery_inputs WHERE task_id = s.task_id)
+  AND ${issueMatchesSql}
 )`;
 
 const childTasksCompleteSql = `NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = tasks.id AND child.project_id = tasks.project_id AND child.archived_at IS NULL AND child.status <> 'shipped')`;
@@ -191,12 +204,8 @@ function inactivePullRequestsError() {
   );
 }
 
-function staleError() {
-  return new TaskSubmissionError(
-    409,
-    'submission_stale',
-    '交付已变化，请核对后重新提交',
-  );
+function staleError(message = '交付已变化，请核对后重新提交') {
+  return new TaskSubmissionError(409, 'submission_stale', message);
 }
 
 function notFound() {
@@ -205,7 +214,8 @@ function notFound() {
 
 function getSubmission(db: D1Database, projectId: string, taskId: string) {
   return db
-    .prepare(`SELECT s.*, COALESCE(a.name, u.name, 'Agent') AS submitter_name, (${versionMatchesSql}) AS version_matches
+    .prepare(`SELECT s.*, COALESCE(a.name, u.name, 'Agent') AS submitter_name,
+      (${versionMatchesSql}) AS version_matches, (${issueMatchesSql}) AS issue_matches
     FROM task_submissions s LEFT JOIN users u ON u.id = s.submitter_user_id
     LEFT JOIN agents a ON a.id = s.submitter_token_id
     WHERE s.project_id = ? AND s.task_id = ?`)
@@ -234,7 +244,8 @@ export const submissionColumn = `CASE WHEN t.turn_reason = 'awaiting_acceptance'
       ORDER BY value
     ))), 'submittedAt', s.submitted_at,
     'submittedSnapshot', s.snapshot,
-    'currentSnapshot', (SELECT snapshot FROM task_delivery_inputs WHERE task_id = t.id))
+    'currentSnapshot', (SELECT snapshot FROM task_delivery_inputs WHERE task_id = t.id),
+    'issueMatches', (${issueMatchesSql}))
   FROM task_submissions s WHERE s.task_id = t.id AND s.status = 'pending'
 ) END AS submission_json,
   (t.status = 'shipped' AND EXISTS (
@@ -834,6 +845,7 @@ export async function prepareTaskReview(
   if (expectedSubmissionId && submission?.id !== expectedSubmissionId)
     throw conflict();
   if (submission?.status !== 'pending') {
+    if (acceptCurrentVersion !== undefined) throw staleError();
     if (decision === 'approve' && submission)
       throw new TaskSubmissionError(
         409,
@@ -878,19 +890,21 @@ export async function prepareTaskReview(
   if (!task) throw notFound();
   let refresh: Review['refresh'];
   if (decision === 'approve') {
+    const snapshotChanged =
+      submission.snapshot !== null && task.snapshot !== submission.snapshot;
     if (
       !submission.version_matches ||
-      (submission.snapshot !== null && task.snapshot !== submission.snapshot)
+      snapshotChanged ||
+      acceptCurrentVersion !== undefined
     ) {
-      // Only a changed snapshot can be accepted as it is now; the reviewer
-      // must have seen exactly this version. An issue-only change still
-      // needs a new submission.
-      if (
-        !acceptCurrentVersion ||
-        submission.snapshot === task.snapshot ||
-        deliveryVersion(task.snapshot) !== acceptCurrentVersion
-      )
+      // An explicit version applies only to the changed snapshot it names.
+      if (!submission.issue_matches || acceptCurrentVersion === undefined)
         throw staleError();
+      if (
+        !snapshotChanged ||
+        deliveryVersion(submission.id, task.snapshot) !== acceptCurrentVersion
+      )
+        throw staleError('交付版本已变化，请查看最新内容后再验收');
       refresh = {
         from: submission.snapshot,
         to: task.snapshot,
@@ -974,13 +988,14 @@ async function mayDecideSubmission(
 }
 
 /** Binds reviewerValues(actor, submissionId). */
-function reviewerSql(fresh: boolean) {
+function reviewerSql(fresh: boolean, pinnedSnapshot?: string) {
   return `EXISTS (SELECT 1 FROM task_submissions s
     LEFT JOIN project_members pm ON pm.project_id = s.project_id AND pm.user_id = ?
     WHERE s.task_id = tasks.id AND s.id = ? AND s.status = 'pending'
       AND ((? = 'system' AND EXISTS (SELECT 1 FROM projects p WHERE p.id = s.project_id AND p.autonomy = 'autonomous'))
         OR (? IN ('user','agent') AND pm.user_id IS NOT NULL))
-      ${fresh ? `AND (${versionMatchesSql}) AND (${checklistCompleteSql})` : ''})`;
+      ${fresh ? `AND (${versionMatchesSql}) AND (${checklistCompleteSql})` : ''}
+      ${pinnedSnapshot === undefined ? '' : 'AND s.snapshot = ?'})`;
 }
 
 function reviewerValues(
@@ -995,6 +1010,7 @@ function reviewerValues(
 export function statusReviewGuard(status: ColumnId, review: Review | null) {
   if (status === 'building') return { sql: '1', values: [] };
   if (status === 'shipped' && review) {
+    const pinnedSnapshot = review.refresh?.to;
     const guard = approvalActorGuard(
       review.submission.project_id,
       review.actor.actorId,
@@ -1003,13 +1019,14 @@ export function statusReviewGuard(status: ColumnId, review: Review | null) {
       review.actor.credentialId,
     );
     return {
-      sql: `${reviewerSql(true)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql} AND (${guard.sql})`,
+      sql: `${reviewerSql(true, pinnedSnapshot)} AND ${requiredPullRequestsReviewableSql} AND ${childrenCompleteSql} AND (${guard.sql})`,
       values: [
         ...reviewerValues(
           review.actor,
           review.submission.id,
           review.reviewerUserId,
         ),
+        ...(pinnedSnapshot === undefined ? [] : [pinnedSnapshot]),
         ...guard.values,
       ],
     };
