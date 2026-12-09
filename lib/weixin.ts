@@ -49,10 +49,17 @@ type AccountRow = {
 const LOGIN_TTL_MS = 5 * 60_000;
 const POLL_LEASE_MS = 45_000;
 const POLL_INTERVAL_MS = 45_000;
-const REMINDER_AFTER_MS = 24 * 60 * 60_000;
+const HOUR_MS = 60 * 60_000;
+// iLink accepts bot messages only within 24 hours of the member's latest
+// message. Remind them while a reminder can still be delivered.
+const SEND_WINDOW_MS = 24 * HOUR_MS;
+const REMINDER_AFTER_MS = SEND_WINDOW_MS - 2 * HOUR_MS;
 const REPLY_WINDOW_MS = 5 * 60_000;
-const REPLY_RETENTION_MS = 7 * REMINDER_AFTER_MS;
+const REPLY_RETENTION_MS = 7 * SEND_WINDOW_MS;
 const CONTEXT_REJECTED = 'sendmessage failed (-2)';
+
+export const WEIXIN_WINDOW_REMINDER =
+  '微信只允许 Kanby 在你最近一次发消息后的 24 小时内推送通知，约 2 小时后就会收不到。回复任意消息即可续期，比如回复 /next 查看待办。';
 
 export class WeixinUnavailableError extends Error {
   constructor() {
@@ -439,11 +446,7 @@ async function flushWeixinBot(snapshot: AccountRow) {
     )
     .run();
   if (reminder.meta.changes)
-    await sendWeixinText(
-      userId,
-      '已经 24 小时没收到你的消息。回复 /next 查看待办。',
-      row,
-    );
+    await sendWeixinText(userId, WEIXIN_WINDOW_REMINDER, row);
 }
 
 export async function runWeixinBotTick() {
