@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
 
+import cliPackage from './packages/cli/package.json';
+
+/** The CLI release this server documents; older CLIs warn their user. */
+export const CLI_VERSION_HEADER = 'Kanby-Cli-Version';
+
 const contentSecurityPolicy = [
   "default-src 'self'",
   "base-uri 'self'",
@@ -17,6 +22,7 @@ const contentSecurityPolicy = [
 export function proxy() {
   const response = NextResponse.next();
   response.headers.set('Content-Security-Policy', contentSecurityPolicy);
+  response.headers.set(CLI_VERSION_HEADER, cliPackage.version);
   response.headers.set(
     'Strict-Transport-Security',
     'max-age=31536000; includeSubDomains',

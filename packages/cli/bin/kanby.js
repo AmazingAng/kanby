@@ -277,11 +277,39 @@ async function request(path, init = {}, credentialOverride) {
   headers.set('Authorization', `Bearer ${token}`);
   if (typeof init.body === 'string')
     headers.set('Content-Type', 'application/json');
-  return fetch(`${url}${path}`, {
+  const response = await fetch(`${url}${path}`, {
     ...init,
     headers,
     redirect: 'error',
   });
+  warnIfOutdated(response.headers.get('kanby-cli-version'));
+  return response;
+}
+
+/** Compares dotted release numbers; returns >0 when `a` is newer. */
+function compareVersions(a, b) {
+  const left = String(a).split('.').map(Number);
+  const right = String(b).split('.').map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    const difference = (left[index] || 0) - (right[index] || 0);
+    if (difference) return difference;
+  }
+  return 0;
+}
+
+let outdatedWarned = false;
+function warnIfOutdated(latest) {
+  if (
+    outdatedWarned ||
+    !latest ||
+    !/^\d+\.\d+\.\d+$/.test(latest) ||
+    compareVersions(latest, VERSION) <= 0
+  )
+    return;
+  outdatedWarned = true;
+  console.error(
+    `kanby: this CLI is ${VERSION}; the server documents ${latest}. Update it from a Kanby checkout: npm install --global ./packages/cli`,
+  );
 }
 
 async function api(path, init = {}, credentialOverride) {
@@ -350,6 +378,24 @@ function waited(ms) {
 function turnLine(turn) {
   if (!turn) return 'Turn: nobody';
   return `Turn: ${turn.label} · ${turn.reasonLabel} (${turn.reason}) since ${date(turn.since)}${turn.note ? `\n  ${turn.note}` : ''}`;
+}
+
+function deliveryLines(submission) {
+  const lines = [
+    `Delivery: ${submission.state}`,
+    ...submission.evidence.map((entry) => `- ${entry}`),
+  ];
+  if (submission.state === 'stale') {
+    lines.push(
+      'Changed since it was submitted:',
+      ...(submission.changes ?? []).map((change) => `- ${change}`),
+    );
+    if (submission.currentVersion)
+      lines.push(
+        `Check the changes, then accept it as it is now with --current-version ${submission.currentVersion}, or ask the submitter to submit again.`,
+      );
+  }
+  return lines.join('\n');
 }
 
 function agentOwnerLine(agent) {
@@ -485,6 +531,7 @@ Usage:
                          [--ownerId <member-id>] [--turnUserId <member-id>]
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
   kanby task approve <ref> --note <result> [--evidence <proof> ...] [--revision <n>] [--submission <id>]
+                     [--current-version <v>]   (accept a changed delivery as it is now)
   kanby task approve <ref> --review <stage-id> --note <result> [--revision <n>]
   kanby task review <ref> [--plan <stage.json>] [--json]
   kanby task split <ref> <title> [<title> ...]
@@ -695,9 +742,7 @@ async function main() {
         turnLine(task.turn),
         agentOwnerLine(task.agent),
         task.note,
-        task.submission
-          ? `\nDelivery: ${task.submission.state}\n${task.submission.evidence.map((entry) => `- ${entry}`).join('\n')}`
-          : '',
+        task.submission ? `\n${deliveryLines(task.submission)}` : '',
         task.stageReviews?.length
           ? `\nStage reviews:\n${task.stageReviews.map((r) => `- ${r.title}: ${r.state} (v${r.revision})`).join('\n')}`
           : '',
@@ -1042,6 +1087,15 @@ async function main() {
         revision < 1)
     )
       throw new Error('--revision must be a positive integer');
+    const currentVersion = option('current-version', undefined);
+    if (
+      currentVersion !== undefined &&
+      (typeof currentVersion !== 'string' ||
+        !/^[0-9a-z]{8,40}$/.test(currentVersion))
+    )
+      throw new Error(
+        '--current-version takes the version shown by kanby task context',
+      );
     const pinnedSubmission = option('submission', undefined);
     if (
       pinnedSubmission !== undefined &&
@@ -1053,6 +1107,7 @@ async function main() {
         typeof selectedReview !== 'string' ||
         !selectedReview ||
         pinnedSubmission !== undefined ||
+        currentVersion !== undefined ||
         options('evidence').length
       )
         throw new Error(
@@ -1098,10 +1153,24 @@ async function main() {
       throw new Error(
         'No pending whole-card submission; submit the delivery before approval',
       );
+    if (
+      currentVersion === undefined &&
+      task.submission?.id === submissionId &&
+      task.submission.state === 'stale'
+    ) {
+      const error = new Error(
+        `${deliveryLines(task.submission)}\nThe delivery changed after it was submitted; nothing was approved.`,
+      );
+      error.status = 409;
+      throw error;
+    }
     const result = await mutate(first, 'approve', {
       updatedAt: revision ?? task.updatedAt,
       submissionId,
       approval: { note: note.trim(), evidence },
+      ...(currentVersion === undefined
+        ? {}
+        : { acceptCurrentVersion: currentVersion }),
     });
     out(result, (item) => `Approved ${item.ref}: ${item.status}`);
     return;

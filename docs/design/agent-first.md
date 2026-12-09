@@ -87,14 +87,18 @@ task_decisions(id, project_id, task_id, asker_agent_id, target_user_id,
 
 第 4 阶段已接入两个来源：`answer`（提问已被答复、轮次已交还，排在最前一档）和 `owned`（本 agent 负责、无人占用轮次的卡，与 `resume` 同档、先于 `claim`）。另一个可用 agent 负责的卡不再作为 `claim` 推荐。
 
-后续可接入的来源：
+原计划的来源现在都已接入，对应关系如下：
 
-1. **returned**：被退回或已过期的提交
-2. **answers**：已被回答的决策
-3. **reviews_to_do**：等待本 agent 验收的提交（`peer` 及以上）
-4. **turns** 和 **mentions**
-5. **assigned**：本 agent 负责但没有轮次的卡
-6. **available**：可认领的项目任务，与其他来源共用上述推荐名额
+| 原计划来源                       | 现在的 `action`                                   |
+| -------------------------------- | ------------------------------------------------- |
+| returned（被退回的提交）         | `turn`：退回时轮次交还提交者，原因为 `developing` |
+| answers（已被回答的决策）        | `answer`                                          |
+| reviews_to_do（等本 agent 验收） | `review`                                          |
+| turns、mentions                  | `turn`、`decision`、`mention`                     |
+| assigned（本 agent 负责）        | `owned`                                           |
+| available（可认领）              | `claim`                                           |
+
+尚未覆盖：提交在等待验收期间过期时，轮次仍在验收人手里，提交者的队列看不到它。验收人可以“按当前内容验收”（`--current-version`），也可以退回。
 
 等待成员验收的整卡或阶段也可由该成员通过 CLI 指挥自己的 Agent 处理；队列中出现待验收项本身不代表应自动批准。其他人类决策仍需得到相应指示。
 
@@ -109,6 +113,8 @@ task_decisions(id, project_id, task_id, asker_agent_id, target_user_id,
 2. 自治程度与 agent 验收：`projects.autonomy`，`withdraw`、agent `accept`/`return`、自动通过、agent 归档。
 3. 结构化决策与轮次自动交还：`task_decisions`，`ask`，人回答（收件箱或评论），轮次自动交还。
 4. 负责 agent 与工作队列：`tasks.agent_id`，claim 即负责，看板显示，`/next` 新结构。
-5. CLI、skill、Agent API 文档同步。
+5. CLI、skill、Agent API 文档同步：`docs/AGENT_API.md` 补齐第 1–4 阶段；服务器在响应头 `Kanby-Cli-Version` 中给出 CLI 版本，旧 CLI 会提示更新；CLI 能显示过期交付的变化并按当前内容验收。
+
+五个阶段均已完成（2026-12-09）。
 
 每个阶段的迁移都只追加新内容；旧的 API 字段保留，以兼容旧版 CLI。
