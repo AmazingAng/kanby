@@ -458,7 +458,13 @@ describe('unified task activity', () => {
       'task.created',
       'task.moved',
       'task.updated',
+      'turn.changed',
     ]);
+    const firstTurn = events.find((event) => event.kind === 'turn.changed');
+    expect(JSON.parse(firstTurn?.metadata ?? '{}')).toMatchObject({
+      from: null,
+      to: { kind: 'member', userId: 'user-1', reason: 'developing' },
+    });
     const edit = events.find((event) => event.kind === 'task.updated');
     expect(JSON.parse(edit?.metadata ?? '{}')).toMatchObject({
       fields: ['title', 'due'],

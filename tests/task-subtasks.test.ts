@@ -10,6 +10,7 @@ import {
   permanentlyDeleteArchivedTask,
   setTaskArchived,
 } from '@/lib/db';
+import { listTurnQueue } from '@/lib/turns';
 import {
   acceptanceProgress,
   clearStarterTaskNote,
@@ -125,6 +126,34 @@ describe('task subtasks and card splitting', () => {
         .get(),
     ).toEqual({ count: 2 });
   });
+
+  it.each([true, false])(
+    'gives split children a turn with an active member (owner is a member: %s)',
+    async (ownerIsMember) => {
+      database.exec(`INSERT INTO users (id, login, name, created_at, updated_at)
+      VALUES ('user-2', 'bob', 'Bob', 1, 1);
+      UPDATE tasks SET owner_id = 'user-2', owner_login = 'bob', owner_name = 'Bob';`);
+      if (ownerIsMember)
+        database.exec(
+          "INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('project-1', 'user-2', 'member', 1)",
+        );
+      const response = await splitTaskRoute(request(validBody));
+      expect(response.status).toBe(201);
+      const userId = ownerIsMember ? 'user-2' : 'user-1';
+      const { tasks } = (await response.json()) as { tasks: { id: string }[] };
+      expect(tasks).toHaveLength(2);
+      for (const task of tasks) {
+        expect(task).toMatchObject({
+          owner: { id: 'user-2' },
+          turn: { kind: 'member', user: { id: userId }, reason: 'developing' },
+        });
+      }
+      const queue = await listTurnQueue({ projectId: 'project-1', userId });
+      expect(queue.map((item) => item.taskId).sort()).toEqual(
+        tasks.map((task) => task.id).sort(),
+      );
+    },
+  );
 
   it('allows only one concurrent split at the same parent revision', async () => {
     const [first, second] = await Promise.all([

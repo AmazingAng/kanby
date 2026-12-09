@@ -47,11 +47,10 @@ If the CLI warns on stderr that the server documents a newer version, update it 
 Task refs are the short prefixes returned by list/create. Mutations accept `--idempotency-key <stable-key>`.
 
 Use `kanby task create "Title" --ownerId <member-id>` to give a new card
-to a project member and put it in their Turn queue. Use `--turnUserId
-<member-id>` when someone else should handle the first turn. With default
-ownership the card can stay in the backlog until assigned. Updating the
-primary owner of a card before it has a turn starts that first turn. Use
-`task handoff` for later changes to whose turn it is.
+to a project member. The first turn goes to the primary owner, which defaults
+to your token's member when you omit `--ownerId`. Use
+`--turnUserId <member-id>` when someone else should handle the first turn.
+Use `task handoff` to change whose turn it is after creation.
 
 Deadlines are date-only values in `YYYY-MM-DD` format. Set one only when the user or authoritative task context supplies an unambiguous date; never invent or infer it. `task create --due` sends the deadline in the creation request (CLI 0.3.0+ and a server with deadline creation support). Confirm the returned `due`; an older server may ignore a field it does not know. When it is absent, update the returned task reference with `task update --due` instead of creating another card. Clear an existing deadline with `--due ""` only when explicitly requested.
 

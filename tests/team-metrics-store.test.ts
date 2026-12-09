@@ -448,8 +448,11 @@ describe('transactional metric collection and read boundaries', () => {
     const url = `${origin}/api/v1/activity?task=${task.id}`;
     const page1 = (await (
       await activity(new Request(url, { headers }))
-    ).json()) as { data: { events: { id: string }[]; nextCursor: string } };
+    ).json()) as {
+      data: { events: { id: string; kind: string }[]; nextCursor: string };
+    };
     expect(page1.data.events).toHaveLength(50);
+    expect(page1.data.events[0]?.kind).toBe('turn.changed');
     const page2 = (await (
       await activity(
         new Request(
@@ -458,12 +461,12 @@ describe('transactional metric collection and read boundaries', () => {
         ),
       )
     ).json()) as { data: { events: { id: string }[]; nextCursor: null } };
-    expect(page2.data.events).toHaveLength(5);
+    expect(page2.data.events).toHaveLength(6);
     expect(page2.data.nextCursor).toBeNull();
     expect(
       new Set([...page1.data.events, ...page2.data.events].map((e) => e.id))
         .size,
-    ).toBe(55);
+    ).toBe(56);
     expect((await activity(new Request(url))).status).toBe(401);
     expect(
       (

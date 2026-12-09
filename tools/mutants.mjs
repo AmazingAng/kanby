@@ -107,10 +107,18 @@ const mutations = [
   {
     name: 'initial assignment honors first-turn override',
     file: 'lib/db.ts',
-    from: 'input.turnUserId ?? input.ownerIds?.[0]',
-    to: 'input.ownerIds?.[0] ?? input.turnUserId',
+    from: 'input.turnUserId ?? ownerIds[0]',
+    to: 'ownerIds[0] ?? input.turnUserId',
     test: 'tests/task-initial-assignment.test.ts',
     testName: 'honors an explicit first-turn member',
+  },
+  {
+    name: 'initial assignment falls back to the effective owner',
+    file: 'lib/db.ts',
+    from: 'input.turnUserId ?? ownerIds[0]',
+    to: 'input.turnUserId ?? input.ownerIds?.[0]',
+    test: 'tests/task-initial-assignment.test.ts',
+    testName: 'starts the default owner',
   },
   {
     name: 'initial assignment uses the committed card link',

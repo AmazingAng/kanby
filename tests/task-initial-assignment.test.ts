@@ -6,7 +6,7 @@ import {
   POST as agentCreate,
 } from '@/app/api/v1/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
-import type { TaskRecord } from '@/lib/db';
+import { getTask, type TaskRecord } from '@/lib/db';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { wechatProvider } from '@/lib/integrations/notifications/personal';
 import { listTurnQueue } from '@/lib/turns';
@@ -17,6 +17,7 @@ import {
   origin,
   seedAgentToken,
   seedProject,
+  seedTask,
   sessionSecret,
 } from './support/fixtures';
 
@@ -96,13 +97,37 @@ describe('initial task assignment', () => {
     });
   }
 
-  async function createUnassigned() {
-    const response = await agentCreate(
-      agent('POST', { title: 'Unassigned task' }),
-    );
-    expect(response.status).toBe(201);
-    return ((await response.json()) as { data: TaskRecord }).data;
+  async function legacyTaskWithoutTurn() {
+    const { id } = seedTask(db);
+    const task = await getTask(projectId, id);
+    expect(task).not.toBeNull();
+    return task!;
   }
+
+  it.each(['web', 'agent'] as const)(
+    'starts the default owner’s turn on %s creation',
+    async (channel) => {
+      const input = { title: 'New work', status: 'building' };
+      const response =
+        channel === 'web'
+          ? await webCreate(web('POST', input))
+          : await agentCreate(agent('POST', input));
+      expect(response.status).toBe(201);
+      const body = (await response.json()) as {
+        task?: TaskRecord;
+        data?: TaskRecord;
+      };
+      const task = (body.task ?? body.data)!;
+      expect(task).toMatchObject({
+        owner: { id: 'user-1' },
+        turn: { kind: 'member', user: { id: 'user-1' }, reason: 'developing' },
+      });
+      expect(await listTurnQueue({ projectId, userId: 'user-1' })).toEqual([
+        expect.objectContaining({ type: 'turn', taskId: task.id }),
+      ]);
+      expect(sent).not.toHaveBeenCalled();
+    },
+  );
 
   it('puts the primary owner in their queue and sends the correct card link', async () => {
     const response = await webCreate(
@@ -169,7 +194,7 @@ describe('initial task assignment', () => {
   });
 
   it('uses the first explicit assignment after creation and keeps that turn through reassignment', async () => {
-    const task = await createUnassigned();
+    const task = await legacyTaskWithoutTurn();
     expect(task.owner.id).toBe('user-1');
     expect(task.turn).toBeUndefined();
     const first = await agentUpdate(
@@ -195,7 +220,7 @@ describe('initial task assignment', () => {
   });
 
   it('preserves an explicit clear before the first owner change', async () => {
-    const task = await createUnassigned();
+    const task = await legacyTaskWithoutTurn();
     expect(
       (
         await agentUpdate(
@@ -259,7 +284,7 @@ describe('initial task assignment', () => {
   });
 
   it('leaves the turn empty when adding a co-owner without changing the primary owner', async () => {
-    const task = await createUnassigned();
+    const task = await legacyTaskWithoutTurn();
     const response = await agentUpdate(
       agent('PATCH', {
         id: task.id,
@@ -293,7 +318,7 @@ describe('initial task assignment', () => {
     expect(
       db.sqlite.prepare('SELECT COUNT(*) AS n FROM task_events').get(),
     ).toEqual({ n: 0 });
-    const original = await createUnassigned();
+    const original = await legacyTaskWithoutTurn();
     await expect(
       agentUpdate(
         agent('PATCH', { id: original.id, action: 'update', ownerId: primary }),
@@ -393,7 +418,7 @@ describe('initial task assignment', () => {
   });
 
   it('atomically records just the winning assignment under concurrent edits', async () => {
-    const task = await createUnassigned();
+    const task = await legacyTaskWithoutTurn();
     const change = (ownerId: string) =>
       webUpdate(
         web('PUT', {

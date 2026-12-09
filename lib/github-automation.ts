@@ -8,6 +8,8 @@ import {
   type TaskRecord,
 } from '@/lib/db';
 import { prepareTaskActivityStatement } from '@/lib/task-activity';
+import { prepareTaskInitialTurn } from '@/lib/task-initial-turn';
+import { userCollabActor } from '@/lib/turns';
 export { isFailingCiStatus } from '@/lib/github-ci';
 
 export type GitHubWorkflowStatus = Exclude<ColumnId, 'shipped'>;
@@ -313,13 +315,23 @@ export async function importGitHubIssueTask(
   const title =
     event.title.trim().slice(0, 160) || `GitHub Issue #${event.item_number}`;
   const state = event.action === 'closed' ? 'closed' : 'open';
+  const initialTurn = prepareTaskInitialTurn(db, {
+    projectId,
+    taskId,
+    title,
+    recipient: user,
+    actor: userCollabActor(user),
+    now,
+    assigneeRevision: null,
+  });
   await db.batch([
     db
       .prepare(
         `INSERT OR IGNORE INTO github_issue_imports
          (id, project_id, repository_id, item_number, task_id, created_by, created_at)
          SELECT ?, ?, ?, ?, ?, ?, ?
-         WHERE EXISTS (SELECT 1 FROM github_project_repositories WHERE project_id = ? AND repository_id = ?)`,
+         WHERE EXISTS (SELECT 1 FROM github_project_repositories WHERE project_id = ? AND repository_id = ?)
+           AND EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)`,
       )
       .bind(
         importId,
@@ -331,6 +343,8 @@ export async function importGitHubIssueTask(
         now,
         projectId,
         event.repository_id,
+        projectId,
+        user.id,
       ),
     db
       .prepare(
@@ -408,6 +422,7 @@ export async function importGitHubIssueTask(
       },
       { onlyIfTaskUpdatedAt: now },
     ),
+    ...initialTurn.statements,
   ]);
 
   const imported = await db
