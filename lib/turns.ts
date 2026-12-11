@@ -114,6 +114,7 @@ const CONVERSATION_KINDS = [
   'turn.rejected',
   'agent.progress',
   'agent.completed',
+  'brief.updated',
   'task.created',
   'task.moved',
   'task.split',
@@ -465,52 +466,31 @@ export async function setTaskTurn(input: {
   return { turn, eventId, rejected, previous };
 }
 
-export async function postTaskComment(input: {
-  projectId: string;
-  taskId: string;
-  body: string;
-  actor: CollabActor;
-}) {
-  await ensureSchema();
-  const db = database();
-  const context = await taskContext(input.projectId, input.taskId);
-  if (!context) throw new TurnTaskNotFoundError();
-  const mentions = await resolveMentions(input.projectId, input.body);
-  const now = Date.now();
-  const eventId = crypto.randomUUID();
-  const actorName = actorDisplayName(input.actor);
-  const statements: D1PreparedStatement[] = [
-    // Replying on the card answers any request addressed to this member.
-    resolveOpenMentionsStatement(
-      input.projectId,
-      input.taskId,
-      input.actor,
-      now,
-    ),
-    prepareTaskActivityStatement(db, {
-      id: eventId,
-      projectId: input.projectId,
-      taskId: input.taskId,
-      kind: 'comment.created',
-      ...activityActor(input.actor),
-      summary: mentions.length
-        ? `${actorName} 评论并提到了 ${mentions.map(targetLabel).join('、')}`
-        : `${actorName} 发表了评论`,
-      body: input.body,
-      metadata: mentions.length
-        ? {
-            mentions: mentions.map((mention) => ({
-              kind: mention.kind,
-              userId: mention.userId,
-              tokenId: mention.tokenId,
-              login: mention.login,
-              label: targetLabel(mention),
-            })),
-          }
-        : null,
-      createdAt: now,
-    }),
-  ];
+/**
+ * Open a mention for each member or agent named in `mentions` and queue one
+ * notification, all tied to event `eventId`. Returns who is notified.
+ */
+function mentionStatements(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  input: {
+    projectId: string;
+    taskId: string;
+    actor: CollabActor;
+    context: {
+      project_slug: string | null;
+      title: string;
+      id: string;
+      task_number: number | null;
+    };
+    eventId: string;
+    actorName: string;
+    mentions: ResolvedTarget[];
+    note: string;
+    now: number;
+  },
+) {
+  const { context, eventId, actorName, mentions, now } = input;
   for (const mention of mentions) {
     if (isSelfMention(input.actor, mention)) continue;
     statements.push(
@@ -559,11 +539,99 @@ export async function postTaskComment(input: {
           actorId: input.actor.userId,
           recipients,
           reasonLabel: null,
-          note: input.body,
+          note: input.note,
         },
         { availableAt: now },
       ),
     );
+  return recipients;
+}
+
+/**
+ * Notify whoever a progress update says it needs: `@login` and
+ * `@login/agent` in `needs` open mentions tied to the progress event.
+ */
+export async function mentionProgressNeeds(input: {
+  projectId: string;
+  taskId: string;
+  eventId: string;
+  actor: CollabActor;
+  needs: string;
+}) {
+  const mentions = await resolveMentions(input.projectId, input.needs);
+  if (!mentions.length) return [];
+  const context = await taskContext(input.projectId, input.taskId);
+  if (!context) return [];
+  const db = database();
+  const statements: D1PreparedStatement[] = [];
+  const recipients = mentionStatements(db, statements, {
+    ...input,
+    context,
+    actorName: actorDisplayName(input.actor),
+    mentions,
+    note: input.needs,
+    now: Date.now(),
+  });
+  if (statements.length) await db.batch(statements);
+  if (recipients.length) await dispatchTaskEventNotifications();
+  return mentions;
+}
+
+export async function postTaskComment(input: {
+  projectId: string;
+  taskId: string;
+  body: string;
+  actor: CollabActor;
+}) {
+  await ensureSchema();
+  const db = database();
+  const context = await taskContext(input.projectId, input.taskId);
+  if (!context) throw new TurnTaskNotFoundError();
+  const mentions = await resolveMentions(input.projectId, input.body);
+  const now = Date.now();
+  const eventId = crypto.randomUUID();
+  const actorName = actorDisplayName(input.actor);
+  const statements: D1PreparedStatement[] = [
+    // Replying on the card answers any request addressed to this member.
+    resolveOpenMentionsStatement(
+      input.projectId,
+      input.taskId,
+      input.actor,
+      now,
+    ),
+    prepareTaskActivityStatement(db, {
+      id: eventId,
+      projectId: input.projectId,
+      taskId: input.taskId,
+      kind: 'comment.created',
+      ...activityActor(input.actor),
+      summary: mentions.length
+        ? `${actorName} 评论并提到了 ${mentions.map(targetLabel).join('、')}`
+        : `${actorName} 发表了评论`,
+      body: input.body,
+      metadata: mentions.length
+        ? {
+            mentions: mentions.map((mention) => ({
+              kind: mention.kind,
+              userId: mention.userId,
+              tokenId: mention.tokenId,
+              login: mention.login,
+              label: targetLabel(mention),
+            })),
+          }
+        : null,
+      createdAt: now,
+    }),
+  ];
+  const recipients = mentionStatements(db, statements, {
+    ...input,
+    context,
+    eventId,
+    actorName,
+    mentions,
+    note: input.body,
+    now,
+  });
   await db.batch(statements);
   const event = await db
     .prepare(

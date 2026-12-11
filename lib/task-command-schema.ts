@@ -1,5 +1,6 @@
 import { splitPlanSchema } from '@/lib/task-split-schema';
 import { z } from 'zod';
+import { MAX_TASK_BRIEF_LENGTH } from '@/lib/task-brief-row';
 
 import { criterionConfiguration } from '@/lib/acceptance-verification';
 import {
@@ -200,6 +201,11 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     ...task,
     blockerTaskId: identifier.max(80),
     remove: z.boolean(),
+  }),
+  z.object({
+    type: z.literal('brief.set'),
+    ...task,
+    brief: z.string().max(MAX_TASK_BRIEF_LENGTH * 2),
   }),
   z.object({
     type: z.literal('agent.assign'),

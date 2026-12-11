@@ -777,6 +777,7 @@ export async function recordAgentUpdate(
   const db = database();
   const createdAt = Date.now();
   const id = crypto.randomUUID();
+  const eventId = crypto.randomUUID();
   const updateStatement = db
     .prepare(
       `INSERT INTO task_agent_updates (id, project_id, task_id, token_id, kind, message, metadata, created_at)
@@ -832,6 +833,7 @@ export async function recordAgentUpdate(
     prepareTaskActivityStatement(
       db,
       {
+        id: eventId,
         projectId: identity.projectId,
         taskId,
         source: 'agent',
@@ -855,6 +857,7 @@ export async function recordAgentUpdate(
   if (Number(results[0]?.meta.changes ?? 0) === 0) return null;
   return {
     id,
+    eventId,
     kind,
     message,
     metadata: metadata ?? null,

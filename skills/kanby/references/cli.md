@@ -34,7 +34,8 @@ If the CLI warns on stderr that the server documents a newer version, update it 
 | Split into tasks         | `kanby task split <ref> "<child one>" "<child two>" --json`                                                                           |
 | Claim work               | `kanby task claim <ref> [--lease 15] --json`                                                                                          |
 | Renew claim              | `kanby task heartbeat <ref> [--lease 15] --json`                                                                                      |
-| Report checkpoint        | `kanby task progress <ref> "<message>" --json`                                                                                        |
+| Report checkpoint        | `kanby task progress <ref> "<conclusion>" [--next "<next step>"] [--needs "@login …"] --json`                                         |
+| Rewrite current state    | `kanby task brief <ref> "<where it stands>"` (or `--clear`)                                                                           |
 | Link GitHub              | `kanby task link <ref> <issue-or-pr-url> --json`                                                                                      |
 | Route Issue              | `kanby task issue <ref> --repo <owner/repo> --json`                                                                                   |
 | Attach file              | `kanby task attach <ref> <file> [--name "..."] [--type <mime>] --json`                                                                |

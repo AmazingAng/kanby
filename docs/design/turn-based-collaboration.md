@@ -129,7 +129,7 @@ kanby task handoff <ref> --to @alice --reason awaiting_acceptance --note "看这
 ## 9. 分阶段
 
 - **阶段 1（本次）**：轮次字段与 API、「轮到我」网页视图和卡片轮次标签、agent 读写评论和 @、未读内容、去掉进度/附件的租约限制、agent 显示为「成员 的 agent」、飞书/企业微信推送、`kanby next/comment/mention/handoff`、技能更新、测试。
-- **阶段 2**：任务简报（可整体改写）；讨论串按可见级别折叠/过滤、进度 Markdown 渲染；结构化进度（结论/下一步/需要谁）；网页未读标记；每日站会摘要（Cron）；会话 `wait/reply` 自动写轮次；轮次驱动列（ideas→building 自动推进）；可选邮件。
+- **阶段 2**：任务简报（可整体改写，已实现：`tasks.brief`，网页卡片弹窗「当前状态」、`PATCH {action:"brief"}`、`kanby task brief`；看板卡片优先显示它）；讨论串按可见级别折叠/过滤、进度 Markdown 渲染；结构化进度（结论/下一步/需要谁，已实现：`progress` 的 `next`、`needs`，`needs` 里的 @ 会通知对方，网页按三栏显示）；网页未读标记；每日站会摘要（Cron）；会话 `wait/reply` 自动写轮次；轮次驱动列（ideas→building 自动推进）；可选邮件。
 - **阶段 3**：依赖/阻塞关系与自动通知；决策记录；MCP。
   - 依赖已实现（迁移 `0048_task_dependencies.sql`，`lib/task-dependencies.ts`）：卡片可以「等待」同项目的其他卡（网页卡片弹窗、`PATCH {action:"depend"}`、`kanby task depend`）。不允许等待自己、已完成的卡或形成环，最多等待 20 张。等待的卡全部完成（shipped 或归档）后，每分钟的定时任务把轮次以「开发中」交还给原来推进它的人或 agent（无人持有时交给负责 agent，否则交给 owner）并通知；等待决策、复核或验收的轮次不动。等待期间 `kanby next` 不推荐开发这张卡。
 

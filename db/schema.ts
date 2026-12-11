@@ -128,6 +128,9 @@ export const tasks = sqliteTable(
     turnReason: text('turn_reason'),
     turnNote: text('turn_note'),
     turnSince: integer('turn_since'),
+    brief: text('brief'),
+    briefUpdatedAt: integer('brief_updated_at'),
+    briefUpdatedBy: text('brief_updated_by'),
     // The agent responsible for the card over time, unlike a claim's lease.
     agentId: text('agent_id'),
   },
