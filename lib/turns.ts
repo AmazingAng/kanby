@@ -33,6 +33,7 @@ import {
   dispatchTaskEventNotifications,
   pendingSubmissionSql,
   submissionPendingError,
+  versionMatchesSql,
 } from '@/lib/task-submissions';
 
 /** Actor of a collaboration write: a member, or one of a member's agents. */
@@ -744,8 +745,10 @@ export async function agentTaskThread(input: {
 // --- Queues ------------------------------------------------------------------
 
 export type TurnQueueItem = {
-  type: 'turn' | 'mention' | 'review';
+  type: 'turn' | 'mention' | 'review' | 'resubmit';
   review?: { id: string; title: string; state: string };
+  /** The reader's own delivery that changed while waiting for acceptance. */
+  submission?: StaleSubmission;
   taskId: string;
   ref: string;
   title: string;
@@ -765,6 +768,14 @@ export type TurnQueueItem = {
   unreadCount?: number;
 };
 
+export type StaleSubmission = {
+  id: string;
+  submittedAt: number;
+  /** Null when the member submitted it personally. */
+  agentId: string | null;
+  agentName: string | null;
+};
+
 export type QueueDecision = {
   id: string;
   question: string;
@@ -776,17 +787,24 @@ export type QueueDecision = {
  * Cards waiting on a member (and on that member's agents), oldest first.
  * With `tokenId`, the queue is the agent's view: its own turns, generic
  * turns for the owner's agents, and the owner's personal turns.
+ *
+ * A delivery that changed after submission stays in its acceptor's turn, so
+ * the queue also lists the reader's own stale deliveries: the member's view
+ * includes those of their agents, an agent's view only its own. Without
+ * `resubmits`, they are left out and Kanby's stale notice stays a mention.
  */
 export async function listTurnQueue(input: {
   projectId: string;
   userId: string;
   tokenId?: string | null;
   humanOnly?: boolean;
+  resubmits?: boolean;
 }): Promise<TurnQueueItem[]> {
   await ensureSchema();
   const db = database();
   const tokenId = input.tokenId ?? null;
-  const [turns, mentions, reviews, decisions] = await Promise.all([
+  const resubmits = input.resubmits ?? true;
+  const [turns, mentions, reviews, decisions, stale] = await Promise.all([
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.status, ${TURN_ROW_COLUMNS}
@@ -876,7 +894,39 @@ export async function listTurnQueue(input: {
             agent_name: string | null;
             sponsor_name: string | null;
           }>(),
+    resubmits
+      ? db
+          .prepare(
+            `SELECT s.id, s.task_id, s.submitter_token_id, s.submitted_at, a.name AS agent_name,
+                    COALESCE((SELECT e.created_at FROM task_events e WHERE e.id = 'stale:' || s.id), s.submitted_at) AS since,
+                    t.task_number, t.title, t.status
+             FROM task_submissions s
+             JOIN tasks t ON t.id = s.task_id AND t.project_id = s.project_id
+             LEFT JOIN agents a ON a.id = s.submitter_token_id
+             WHERE s.project_id = ? AND s.submitter_user_id = ? AND s.status = 'pending'
+               AND t.archived_at IS NULL AND t.status <> 'shipped'
+               AND (? IS NULL OR s.submitter_token_id = ?)
+               ${input.humanOnly ? 'AND s.submitter_token_id IS NULL' : ''}
+               AND NOT (${versionMatchesSql})
+             ORDER BY s.submitted_at ASC, s.id ASC LIMIT 100`,
+          )
+          .bind(input.projectId, input.userId, tokenId, tokenId)
+          .all<{
+            id: string;
+            task_id: string;
+            submitter_token_id: string | null;
+            submitted_at: number;
+            agent_name: string | null;
+            since: number;
+            task_number: number | null;
+            title: string;
+            status: string;
+          }>()
+      : Promise.resolve({ results: [] }),
   ]);
+  // Kanby's stale notice is a mention of the submitter; the resubmit entry
+  // replaces it while the delivery is still stale.
+  const staleNotices = new Set(stale.results.map((row) => `stale:${row.id}`));
   const decisionByTask = new Map<string, QueueDecision>();
   for (const row of decisions.results) {
     let options: string[] = [];
@@ -924,26 +974,44 @@ export async function listTurnQueue(input: {
           ? (decisionByTask.get(row.id) ?? null)
           : null,
     })),
-    ...mentions.results.map((row) => ({
-      type: 'mention' as const,
+    ...stale.results.map((row) => ({
+      type: 'resubmit' as const,
       taskId: row.task_id,
       ref: taskRef({ id: row.task_id, task_number: row.task_number }),
       title: row.title,
       status: row.status,
-      since: Number(row.created_at),
+      since: Number(row.since),
       turn: null,
-      mention: {
+      mention: null,
+      submission: {
         id: row.id,
-        targetKind: row.target_kind,
-        targetTokenId: row.target_token_id,
-        by:
-          row.source === 'agent' && row.actor_user_name && row.actor_name
-            ? agentLabel(row.actor_user_name, row.actor_name)
-            : (row.actor_name ?? ''),
-        body: row.body,
-        eventId: row.event_id,
+        submittedAt: Number(row.submitted_at),
+        agentId: row.submitter_token_id,
+        agentName: row.agent_name,
       },
     })),
+    ...mentions.results
+      .filter((row) => !staleNotices.has(row.event_id))
+      .map((row) => ({
+        type: 'mention' as const,
+        taskId: row.task_id,
+        ref: taskRef({ id: row.task_id, task_number: row.task_number }),
+        title: row.title,
+        status: row.status,
+        since: Number(row.created_at),
+        turn: null,
+        mention: {
+          id: row.id,
+          targetKind: row.target_kind,
+          targetTokenId: row.target_token_id,
+          by:
+            row.source === 'agent' && row.actor_user_name && row.actor_name
+              ? agentLabel(row.actor_user_name, row.actor_name)
+              : (row.actor_name ?? ''),
+          body: row.body,
+          eventId: row.event_id,
+        },
+      })),
   ];
   return items.sort(
     (left, right) =>

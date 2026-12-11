@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { GET as agentNext } from '@/app/api/v1/next/route';
 import { PATCH as agentPatch } from '@/app/api/v1/tasks/route';
 import { PATCH as webPatch, PUT as webPut } from '@/app/api/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
@@ -9,6 +10,9 @@ import {
   describeDeliveryChanges,
 } from '@/lib/delivery-changes';
 import { autoLinkPullRequest } from '@/lib/github-automation';
+import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
+import { listTurnQueue } from '@/lib/turns';
+import { groupTurnQueue } from '@/miniprogram/utils/turn-queue';
 
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import {
@@ -95,9 +99,11 @@ describe('accepting a changed delivery as it is now', () => {
 
   function link(number: number, head: string, role = 'required') {
     db.sqlite
-      .prepare(`INSERT INTO github_task_links
+      .prepare(
+        `INSERT INTO github_task_links
         (task_id, project_id, repository_id, kind, item_number, url, title, state, updated_at, head_sha, delivery_role)
-        VALUES (?, ?, 'repo', 'pull_request', ?, ?, 'PR', 'merged', 1, ?, ?)`)
+        VALUES (?, ?, 'repo', 'pull_request', ?, ?, 'PR', 'merged', 1, ?, ?)`,
+      )
       .run(
         id,
         projectId,
@@ -165,6 +171,82 @@ describe('accepting a changed delivery as it is now', () => {
     expect(submission).not.toHaveProperty('submittedSnapshot');
     return submission!.currentVersion!;
   }
+
+  it("puts a stale delivery back in its submitter's queues until resubmitted", async () => {
+    await submitThenChange();
+    const next = async () => {
+      const response = await agentNext(
+        new Request(`${origin}/api/v1/next`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      return (
+        (await response.json()) as {
+          data: {
+            recommendation: { ref: string; action: string } | null;
+            mentions: unknown[];
+            resubmits: { ref: string; submission: unknown }[];
+          };
+        }
+      ).data;
+    };
+
+    // The acceptor still holds the turn; the submitting agent is told to
+    // resubmit, before Kanby's periodic scan has noticed the change.
+    let data = await next();
+    expect(data.recommendation).toMatchObject({
+      ref: 'task-000',
+      action: 'resubmit',
+    });
+    expect(data.resubmits).toEqual([
+      expect.objectContaining({
+        ref: 'task-000',
+        submission: expect.objectContaining({ agentName: 'Codex' }),
+      }),
+    ]);
+
+    // The scan's stale notice is a mention of the agent; the resubmit entry
+    // replaces it rather than listing the card twice.
+    await runTaskSubmissionNotifications({ scan: true });
+    data = await next();
+    expect(data.mentions).toEqual([]);
+    expect(data.resubmits).toHaveLength(1);
+
+    // The member sees it with their agent's work; released mini program
+    // versions keep the mention, and WeChat /next lists only personal ones.
+    const member = await listTurnQueue({ projectId, userId: 'user-1' });
+    expect(member.map((item) => item.type)).toEqual(['resubmit']);
+    expect(
+      groupTurnQueue(member).find((group) => group.id === 'agent')?.items,
+    ).toHaveLength(1);
+    expect(
+      (
+        await listTurnQueue({
+          projectId,
+          userId: 'user-1',
+          resubmits: false,
+        })
+      ).map((item) => item.type),
+    ).toEqual(['mention']);
+    expect(
+      await listTurnQueue({ projectId, userId: 'user-1', humanOnly: true }),
+    ).toEqual([]);
+    expect(await listTurnQueue({ projectId, userId: 'reviewer' })).toEqual([
+      expect.objectContaining({ type: 'turn' }),
+    ]);
+
+    const resubmitted = await agentPatch(
+      agentRequest(
+        token,
+        { action: 'submit', id, to: '@bob' },
+        `s-${++sequence}`,
+      ),
+    );
+    expect(resubmitted.status).toBe(200);
+    data = await next();
+    expect(data.resubmits).toEqual([]);
+    expect(data.recommendation?.action).not.toBe('resubmit');
+  });
 
   it('shows what changed and accepts exactly the version the reviewer saw', async () => {
     const version = await submitThenChange();

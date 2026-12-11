@@ -1497,8 +1497,18 @@ describe('agent submission and human acceptance', () => {
         )
         .get(),
     ).toEqual({ n: 1 });
+    // The stale notice is a mention of the agent; its queue lists the card
+    // once, as a delivery to resubmit.
     expect(
       await listTurnQueue({ projectId, userId: 'user-1', tokenId }),
+    ).toEqual([expect.objectContaining({ type: 'resubmit', taskId: id })]);
+    expect(
+      await listTurnQueue({
+        projectId,
+        userId: 'user-1',
+        tokenId,
+        resubmits: false,
+      }),
     ).toEqual([expect.objectContaining({ type: 'mention', taskId: id })]);
     const oldRevision = task().updated_at;
     expect((await agent('submit', { to: '@bob' })).status).toBe(200);

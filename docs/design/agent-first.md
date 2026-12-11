@@ -98,7 +98,7 @@ task_decisions(id, project_id, task_id, asker_agent_id, target_user_id,
 | assigned（本 agent 负责）        | `owned`                                           |
 | available（可认领）              | `claim`                                           |
 
-尚未覆盖：提交在等待验收期间过期时，轮次仍在验收人手里，提交者的队列看不到它。验收人可以“按当前内容验收”（`--current-version`），也可以退回。
+提交在等待验收期间过期时，轮次仍在验收人手里。提交者的队列里会出现 `resubmit`（最先处理的一档），网页「轮到我」和微信 /next 也会列出“交付已变化 · 待重新提交”；重新提交、通过或退回后自动消失。验收人也可以“按当前内容验收”（`--current-version`）或退回。
 
 等待成员验收的整卡或阶段也可由该成员通过 CLI 指挥自己的 Agent 处理；队列中出现待验收项本身不代表应自动批准。其他人类决策仍需得到相应指示。
 

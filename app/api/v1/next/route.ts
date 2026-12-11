@@ -61,6 +61,7 @@ export async function GET(request: Request) {
         turns: withCounts.filter((item) => item.type === 'turn'),
         reviews: withCounts.filter((item) => item.type === 'review'),
         mentions: withCounts.filter((item) => item.type === 'mention'),
+        resubmits: withCounts.filter((item) => item.type === 'resubmit'),
       },
     },
     { headers: { 'Cache-Control': 'no-store' } },

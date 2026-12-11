@@ -30,11 +30,13 @@ function oneLine(text: string, length = 85) {
 
 async function cardText(userId: string, ref: string) {
   const rows = await database()
-    .prepare(`SELECT t.id, t.title, t.status, p.slug, p.name, ${TURN_ROW_COLUMNS}
+    .prepare(
+      `SELECT t.id, t.title, t.status, p.slug, p.name, ${TURN_ROW_COLUMNS}
       FROM tasks t JOIN projects p ON p.id=t.project_id
       JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=?
       ${TURN_ROW_JOINS}
-      WHERE t.task_number=? AND t.archived_at IS NULL ORDER BY p.slug LIMIT 4`)
+      WHERE t.task_number=? AND t.archived_at IS NULL ORDER BY p.slug LIMIT 4`,
+    )
     .bind(userId, Number(ref.slice(6)))
     .all<
       TurnRow & {
@@ -73,6 +75,7 @@ async function cardText(userId: string, ref: string) {
 function priority(item: TurnQueueItem) {
   if (
     item.type === 'review' ||
+    item.type === 'resubmit' ||
     ['awaiting_acceptance', 'awaiting_decision', 'awaiting_review'].includes(
       item.turn?.reason ?? '',
     )
@@ -116,9 +119,11 @@ async function nextText(userId: string) {
       const label =
         item.type === 'review'
           ? '阶段验收'
-          : item.type === 'mention'
-            ? '待回复'
-            : (item.turn?.reasonLabel ?? '轮到你');
+          : item.type === 'resubmit'
+            ? '交付已变化，请重新提交'
+            : item.type === 'mention'
+              ? '待回复'
+              : (item.turn?.reasonLabel ?? '轮到你');
       return `${label} · ${item.ref} ${oneLine(item.title)}\n${taskLink({ projectSlug: slug, taskRef: item.ref })}`;
     }),
   ].join('\n\n');
