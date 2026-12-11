@@ -11,7 +11,46 @@ type Account = {
   status: 'pending' | 'active' | 'expired';
   activatedAt: number | null;
   lastError: string | null;
+  sendWindowEndsAt: number | null;
+  lastFailure: { at: number; error: string | null } | null;
+  missedSinceInbound: number;
 };
+
+function remaining(ms: number) {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  return minutes < 60
+    ? `${minutes} 分钟`
+    : `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分钟` : ''}`;
+}
+
+/** iLink's 24 hour window and the latest delivery failure, for the member. */
+function DeliveryStatus({ account }: { account: Account }) {
+  const [now] = useState(() => Date.now());
+  const ends = account.sendWindowEndsAt;
+  const open = ends !== null && ends > now;
+  return (
+    <div className="space-y-1 leading-5 text-ink-subtle">
+      {ends !== null && (
+        <p className={open ? undefined : 'text-[#9d3026]'}>
+          {open
+            ? `推送窗口还剩 ${remaining(ends - now)}。给机器人发任意消息即可续期 24 小时。`
+            : '推送窗口已关闭：微信只允许在你最近一次发消息后的 24 小时内推送。给机器人发任意消息即可恢复，期间没送到的通知会汇总补发。'}
+        </p>
+      )}
+      {account.lastFailure && (
+        <p>
+          最近一次推送失败：
+          {new Date(account.lastFailure.at).toLocaleString('zh-CN', {
+            hour12: false,
+          })}
+          {account.lastFailure.error ? ` · ${account.lastFailure.error}` : ''}
+          {account.missedSinceInbound > 0 &&
+            `。你上次发消息后共有 ${account.missedSinceInbound} 条没送到`}
+        </p>
+      )}
+    </div>
+  );
+}
 
 type Progress =
   | 'wait'
@@ -218,6 +257,7 @@ export function WeixinSettings() {
               )}
             </div>
           )}
+          {account?.status === 'active' && <DeliveryStatus account={account} />}
           {account?.status === 'pending' && (
             <p className="leading-5 text-ink-subtle">
               用微信给机器人发「你好」打开菜单，或发 /next 查看待办。Kanby

@@ -19,6 +19,7 @@ import {
   isJsonContentType,
   readJsonObjectWithLimit,
 } from '@/lib/request-limits';
+import { weixinReachIssues } from '@/lib/weixin';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,10 +43,22 @@ async function installationToken(projectId: string) {
 export async function GET(request: Request) {
   const user = await getSessionUser(request);
   const projectId = projectIdFrom(request);
-  if (!user || !projectId || !(await getProjectRole(projectId, user.id)))
-    return Response.json({ error: 'Forbidden' }, { status: 403 });
+  const role = user && projectId && (await getProjectRole(projectId, user.id));
+  if (!role) return Response.json({ error: 'Forbidden' }, { status: 403 });
+  const members = await listProjectMembers(projectId);
+  // The owner sees whose WeChat notifications are not arriving.
+  const issues =
+    role === 'owner'
+      ? await weixinReachIssues(members.map((member) => member.id))
+      : new Map();
   return Response.json(
-    { members: await listProjectMembers(projectId) },
+    {
+      members: members.map((member) =>
+        issues.has(member.id)
+          ? { ...member, weixinIssue: issues.get(member.id) }
+          : member,
+      ),
+    },
     { headers: { 'Cache-Control': 'no-store' } },
   );
 }

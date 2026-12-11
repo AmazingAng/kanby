@@ -76,7 +76,12 @@ const AUTONOMY_OPTIONS: Array<{
   },
 ];
 
-type ProjectMember = AppUser & { role: 'owner' | 'member'; pending?: boolean };
+type ProjectMember = AppUser & {
+  role: 'owner' | 'member';
+  pending?: boolean;
+  /** Shown to the owner: this member's WeChat notifications are not arriving. */
+  weixinIssue?: 'expired' | 'window_closed';
+};
 
 type GitHubRepository = {
   id: string;
@@ -1830,6 +1835,13 @@ export function SettingsApp() {
                                   : `@${member.login}`}{' '}
                                 · {member.role === 'owner' ? '所有者' : '成员'}
                               </p>
+                              {member.weixinIssue && (
+                                <p className="truncate text-[11px] text-[#9d3026]">
+                                  {member.weixinIssue === 'expired'
+                                    ? '微信绑定已失效，收不到微信通知'
+                                    : '超过 24 小时没给机器人发消息，微信通知暂停'}
+                                </p>
+                              )}
                             </div>
                           </div>
                           {selectedProject.role === 'owner' &&

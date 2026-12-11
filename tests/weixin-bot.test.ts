@@ -4,8 +4,10 @@ import { POST as scheduled } from '@/app/api/github/recovery/route';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import {
+  getWeixinAccount,
   runWeixinBotTick,
   syncWeixin,
+  weixinReachIssues,
   WEIXIN_WINDOW_REMINDER,
 } from '@/lib/weixin';
 import { sealCredential } from '@/lib/weixin-crypto';
@@ -157,6 +159,57 @@ it('reminds the member once before the 24 hour send window closes', async () => 
   vi.setSystemTime(Date.now() + 22 * hour);
   await runWeixinBotTick();
   expect(sent.at(-1)).toBe(WEIXIN_WINDOW_REMINDER);
+});
+
+it('shows the send window and summarises missed notifications once the member writes again', async () => {
+  inbound = [message('background', '/next', now)];
+  await runWeixinBotTick();
+  expect(sent).toHaveLength(1);
+  inbound = [];
+  const fail = (id: string, task: string, at: number, kind = 'turn.changed') =>
+    db.sqlite
+      .prepare(`INSERT INTO notification_deliveries
+        (id, project_id, channel_id, task_id, event_kind, status, error, created_at, recipient_key)
+        VALUES (?, 'project-1', 'weixin:user-1', ?, ?, 'failed', 'sendmessage failed (-2)', ?, 'user:user-1')`)
+      .run(id, task, kind, at);
+  fail('before', 'allowed-task', now - hour);
+  expect(await getWeixinAccount('user-1')).toMatchObject({
+    sendWindowEndsAt: now + 24 * hour,
+    lastFailure: { at: now - hour, error: 'sendmessage failed (-2)' },
+    missedSinceInbound: 0,
+  });
+  expect(await weixinReachIssues(['user-1'], now + 23 * hour)).toEqual(
+    new Map(),
+  );
+
+  // The window closes; iLink refuses what follows.
+  vi.setSystemTime(now + 25 * hour);
+  fail('turn', 'allowed-task', now + 24.5 * hour);
+  fail('mention', 'allowed-task', now + 24.8 * hour, 'mention');
+  fail('hidden', 'private-task', now + 24.9 * hour);
+  expect(await getWeixinAccount('user-1')).toMatchObject({
+    lastFailure: { at: now + 24.9 * hour },
+    missedSinceInbound: 3,
+  });
+  expect(await weixinReachIssues(['user-1', 'user-2'])).toEqual(
+    new Map([['user-1', 'window_closed']]),
+  );
+
+  const sentBefore = sent.length;
+  inbound = [message('back', '好的', Date.now())];
+  await nextTick();
+  const summary = sent
+    .slice(sentBefore)
+    .find((text) => text.includes('没能推送'));
+  expect(summary).toContain('有 2 条通知没能推送到微信');
+  expect(summary).toContain('有人 @ 你 · KANBY-157 Visible card');
+  expect(summary).not.toContain('Hidden title');
+  expect(await weixinReachIssues(['user-1'])).toEqual(new Map());
+
+  // Summarised once: a later message sends no second summary.
+  inbound = [message('again', '/help', Date.now())];
+  await nextTick();
+  expect(sent.filter((text) => text.includes('没能推送'))).toHaveLength(1);
 });
 
 it('preserves a failed reminder through empty polls and recovers on a new message', async () => {
