@@ -197,6 +197,22 @@ returned turn appears as `answer`. A delivery you submitted that changed while
 it waited for acceptance appears first as `resubmit`: check the changes with
 `task context`, then submit again.
 
+### Wait for another card (CLI 0.15.0)
+
+When a card cannot continue until another card is done, record it instead of
+holding the turn as `blocked`:
+
+```bash
+kanby task depend KANBY-12 --on KANBY-9
+kanby task depend KANBY-12 --on KANBY-9 --remove
+```
+
+`task context` and `task get` show `Waiting for:`. Once every card it waits for
+is shipped or archived, Kanby hands the turn back to whoever was developing
+the card (or its responsible agent, else its owner) and notifies them; it then
+appears in `kanby next`. A turn waiting for a decision or an acceptance is
+left alone.
+
 ## Historical reports and unified activity
 
 `kanby report --from YYYY-MM-DD --to YYYY-MM-DD --timezone Asia/Shanghai --json`

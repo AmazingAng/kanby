@@ -549,6 +549,7 @@ Usage:
   kanby task evidence add <ref> <link-or-description>
   kanby task archive <ref> [--reason accepted|cancelled|duplicate]
   kanby task release <ref>
+  kanby task depend <ref> --on <ref> [--remove]   (wait for another card; its completion hands the turn back)
 
 Environment: KANBY_TOKEN, KANBY_URL (default: https://kanby.dev)`;
 }
@@ -742,6 +743,9 @@ async function main() {
         taskLine(task),
         turnLine(task.turn),
         agentOwnerLine(task.agent),
+        task.blockedBy?.length
+          ? `Waiting for: ${task.blockedBy.map((blocker) => `${blocker.ref}${blocker.done ? ' (done)' : ''}`).join(', ')}`
+          : '',
         task.note,
         task.submission ? `\n${deliveryLines(task.submission)}` : '',
         task.stageReviews?.length
@@ -1369,6 +1373,18 @@ async function main() {
         url: url.href,
       },
       (item) => `Confirm archive for ${item.ref} in Kanby:\n${item.url}`,
+    );
+    return;
+  }
+  if (command === 'depend') {
+    const on = option('on', undefined);
+    if (!first || !on)
+      throw new Error('Usage: kanby task depend <ref> --on <ref> [--remove]');
+    const data = await mutate(first, 'depend', { on, remove: has('remove') });
+    out(data, (item) =>
+      item.blockedBy.length
+        ? `${first} waits for ${item.blockedBy.map((blocker) => `${blocker.ref}${blocker.done ? ' (done)' : ''}`).join(', ')}`
+        : `${first} waits for no card`,
     );
     return;
   }

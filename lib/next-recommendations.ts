@@ -1,5 +1,6 @@
 import type { AgentIdentity } from '@/lib/agent';
 import { database, ensureSchema } from '@/lib/db';
+import { waitingOnBlockerSql } from '@/lib/task-blockers';
 import { versionMatchesSql } from '@/lib/task-submissions';
 import { taskRef } from '@/lib/turns';
 
@@ -71,6 +72,9 @@ export async function nextRecommendations(identity: AgentIdentity) {
           WHEN my_turn AND turn_reason IN ('awaiting_review','awaiting_acceptance') THEN 'review'
           WHEN my_turn AND turn_reason IN ('blocked','awaiting_decision') THEN 'decision'
           WHEN live_claim AND NOT own_claim THEN NULL
+          -- A card waiting for another card is not offered for development;
+          -- Kanby hands its turn back once the wait is over.
+          WHEN ${waitingOnBlockerSql('cards')} THEN NULL
           WHEN my_turn AND turn_reason = 'developing' AND EXISTS (
               SELECT 1 FROM task_decisions d WHERE d.task_id = cards.id AND d.asker_agent_id = me_agent
                 AND d.status = 'answered' AND d.answered_at = cards.turn_since) THEN 'answer'

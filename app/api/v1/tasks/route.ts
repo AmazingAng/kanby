@@ -612,6 +612,35 @@ export async function PATCH(request: Request) {
           })),
         },
       };
+    } else if (action === 'depend') {
+      const blocker =
+        typeof body.on === 'string'
+          ? await resolveAgentTask(auth.projectId, body.on)
+          : null;
+      if (!blocker)
+        return reject(
+          'invalid_dependency',
+          'Name the card to wait for with `on`: a ref such as KANBY-12',
+          400,
+        );
+      const result = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        {
+          type: 'dependency.set',
+          taskId: task.id,
+          blockerTaskId: blocker,
+          remove: body.remove === true,
+        },
+      );
+      const updated = await getTaskById(auth.projectId, task.id);
+      response = {
+        ok: true,
+        data: {
+          changed: result.changed,
+          blockedBy: updated?.blockedBy ?? [],
+        },
+      };
     } else if (action === 'evidence.add') {
       const evidence = parseDeliveryEvidence([body.evidence])?.[0];
       if (!evidence)
