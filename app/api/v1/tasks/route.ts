@@ -62,8 +62,15 @@ import {
 } from '@/lib/task-decisions';
 import { parseTaskDueDate } from '@/lib/task-due';
 import {
+  MAX_PROGRESS_NEEDS_LENGTH,
+  MAX_PROGRESS_NEXT_LENGTH,
+  MAX_TASK_BRIEF_LENGTH,
+} from '@/lib/task-brief-row';
+import {
+  agentCollabActor,
   agentTaskThread,
   isTurnReason,
+  mentionProgressNeeds,
   markTaskRead,
   MAX_COMMENT_LENGTH,
   MAX_TURN_NOTE_LENGTH,
@@ -570,19 +577,88 @@ export async function PATCH(request: Request) {
     } else if (action === 'progress') {
       const message =
         typeof body.message === 'string' ? body.message.trim() : '';
-      if (!message || message.length > 1000)
+      const part = (value: unknown) =>
+        typeof value === 'string' ? value.trim() : '';
+      const next = part(body.next);
+      const needs = part(body.needs);
+      if (
+        !message ||
+        message.length > 1000 ||
+        next.length > MAX_PROGRESS_NEXT_LENGTH ||
+        needs.length > MAX_PROGRESS_NEEDS_LENGTH ||
+        (body.next !== undefined && typeof body.next !== 'string') ||
+        (body.needs !== undefined && typeof body.needs !== 'string')
+      )
         return reject(
           'invalid_progress',
-          'Progress message is required and must be at most 1000 characters',
+          `Progress message is required (at most 1000 characters); next is at most ${MAX_PROGRESS_NEXT_LENGTH} and needs at most ${MAX_PROGRESS_NEEDS_LENGTH}`,
           400,
         );
+      // Structured progress: the conclusion, then what comes next and who
+      // is needed. The text keeps all three for readers of plain progress.
+      const structured = next || needs;
       const update = await recordAgentUpdate(
         auth,
         task.id,
         'progress',
-        message,
+        structured
+          ? [
+              message,
+              next ? `下一步：${next}` : '',
+              needs ? `需要：${needs}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : message,
+        structured
+          ? {
+              progress: {
+                conclusion: message,
+                next: next || null,
+                needs: needs || null,
+              },
+            }
+          : undefined,
       );
-      response = { ok: true, data: update };
+      const mentions =
+        update && needs
+          ? await mentionProgressNeeds({
+              projectId: auth.projectId,
+              taskId: task.id,
+              eventId: update.eventId,
+              actor: agentCollabActor(auth),
+              needs,
+            })
+          : [];
+      response = {
+        ok: true,
+        data: update && {
+          ...update,
+          mentions: mentions.map((mention) => ({
+            kind: mention.kind,
+            login: mention.login,
+            userId: mention.userId,
+            tokenId: mention.tokenId,
+          })),
+        },
+      };
+    } else if (action === 'brief') {
+      if (typeof body.brief !== 'string')
+        return reject(
+          'invalid_brief',
+          `Send the whole brief as \`brief\` (at most ${MAX_TASK_BRIEF_LENGTH} characters, empty to clear)`,
+          400,
+        );
+      const result = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        { type: 'brief.set', taskId: task.id, brief: body.brief },
+      );
+      const updated = await getTaskById(auth.projectId, task.id);
+      response = {
+        ok: true,
+        data: { changed: result.changed, brief: updated?.brief ?? null },
+      };
     } else if (action === 'comment') {
       const comment = typeof body.body === 'string' ? body.body.trim() : '';
       if (!comment || comment.length > MAX_COMMENT_LENGTH)

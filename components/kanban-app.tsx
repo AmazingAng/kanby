@@ -139,6 +139,12 @@ import {
 } from '@/components/task-dependency-editor';
 import type { TaskBlocker } from '@/lib/task-blockers';
 import {
+  progressParts,
+  StructuredProgress,
+  TaskBriefEditor,
+} from '@/components/task-brief-editor';
+import type { TaskBrief } from '@/lib/task-brief-row';
+import {
   TurnChip,
   TurnEditor,
   TurnQueue,
@@ -229,6 +235,8 @@ type Task = {
   agent?: TaskAgentOwner;
   /** Cards this card waits for; see lib/task-dependencies.ts. */
   blockedBy?: TaskBlocker[];
+  /** Rewritable "current state" shown above the description. */
+  brief?: TaskBrief;
   agentState?: {
     agentName: string;
     agentLabel?: string;
@@ -856,10 +864,18 @@ function TaskCardBody({
           </span>
         </p>
       )}
-      {cardNote && (
-        <div className="mt-1.5">
-          <TaskMarkdown compact>{cardNote}</TaskMarkdown>
-        </div>
+      {task.brief ? (
+        // The current state says more on the board than the description.
+        <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap break-words text-xs leading-5 text-ink-subtle">
+          <span className="font-medium text-ink">当前状态 · </span>
+          {task.brief.text}
+        </p>
+      ) : (
+        cardNote && (
+          <div className="mt-1.5">
+            <TaskMarkdown compact>{cardNote}</TaskMarkdown>
+          </div>
+        )
       )}
       {acceptance.total > 0 && (
         <div
@@ -5635,6 +5651,23 @@ export function KanbanApp({
                         ))}
                     </div>
                   )}
+                  {!isDemo && editedTask && (
+                    <TaskBriefEditor
+                      key={`${editedTask.id}:brief`}
+                      projectId={activeProjectId}
+                      taskId={editedTask.id}
+                      brief={editedTask.brief}
+                      onChanged={(brief) => {
+                        setTasks((current) =>
+                          current.map((task) =>
+                            task.id === editedTask.id
+                              ? { ...task, brief }
+                              : task,
+                          ),
+                        );
+                      }}
+                    />
+                  )}
                   {!isDemo && editedTask && editedTask.status !== 'shipped' && (
                     <AgentOwnerEditor
                       key={`${editedTask.id}:owner`}
@@ -5765,10 +5798,16 @@ export function KanbanApp({
                                   {taskActivityTime(activity.createdAt)}
                                 </time>
                               </div>
-                              {activity.body && (
-                                <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-ink-subtle">
-                                  {activity.body}
-                                </p>
+                              {progressParts(activity.metadata) ? (
+                                <StructuredProgress
+                                  parts={progressParts(activity.metadata)!}
+                                />
+                              ) : (
+                                activity.body && (
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-ink-subtle">
+                                    {activity.body}
+                                  </p>
+                                )
                               )}
                               {activity.kind === 'submission.accepted' &&
                                 Array.isArray(

@@ -399,6 +399,12 @@ function deliveryLines(submission) {
   return lines.join('\n');
 }
 
+function briefLine(brief) {
+  return brief
+    ? `Current state (${brief.updatedBy}, ${date(brief.updatedAt)}):\n  ${brief.text.replace(/\n/g, '\n  ')}`
+    : '';
+}
+
 function agentOwnerLine(agent) {
   if (!agent) return 'Agent: nobody (claiming makes you responsible)';
   const state =
@@ -540,7 +546,8 @@ Usage:
   kanby task claim <ref> [--lease 15]
   kanby task issue <ref> --repo <owner/repo> [--json]
   kanby task heartbeat <ref> [--lease 15]
-  kanby task progress <ref> <message>
+  kanby task progress <ref> <conclusion> [--next <next step>] [--needs <who, e.g. @login>]
+  kanby task brief <ref> <current state> | --clear   (rewrites the card's current state as a whole)
   kanby task link <ref> <github-issue-or-pr-url> [--role required|reference]
   kanby task attach <ref> <file> [--name <name>] [--type <mime>]  (10 MB/file, 10 per task)
   kanby task attachments <ref> [--json]
@@ -746,6 +753,7 @@ async function main() {
         task.blockedBy?.length
           ? `Waiting for: ${task.blockedBy.map((blocker) => `${blocker.ref}${blocker.done ? ' (done)' : ''}`).join(', ')}`
           : '',
+        briefLine(task.brief),
         task.note,
         task.submission ? `\n${deliveryLines(task.submission)}` : '',
         task.stageReviews?.length
@@ -793,6 +801,7 @@ async function main() {
         taskLine(item),
         turnLine(item.turn),
         agentOwnerLine(item.agent),
+        briefLine(item.brief),
         item.unread?.length
           ? `\nNew since your last read (${item.unread.length}${item.unreadHasMore ? ', more remain' : ''}):\n${item.unread.map(eventLine).join('\n')}`
           : '\nNo new conversation since your last read',
@@ -1070,8 +1079,34 @@ async function main() {
       ? rest.join(' ')
       : String(option('message', ''));
     if (!message) throw new Error('Progress message is required');
-    const data = await mutate(first, 'progress', { message });
-    out(data, (item) => `Progress recorded at ${date(item.createdAt)}`);
+    const next = option('next', undefined);
+    const needs = option('needs', undefined);
+    if (next === true || needs === true)
+      throw new Error('--next and --needs take a text');
+    const data = await mutate(first, 'progress', {
+      message,
+      ...(next ? { next } : {}),
+      ...(needs ? { needs } : {}),
+    });
+    out(
+      data,
+      (item) =>
+        `Progress recorded at ${date(item.createdAt)}${item.mentions?.length ? ` and notified ${item.mentions.map((mention) => `@${mention.login}${mention.kind === 'agent' ? '/agent' : ''}`).join(', ')}` : ''}`,
+    );
+    return;
+  }
+  if (command === 'brief') {
+    if (!first)
+      throw new Error('Usage: kanby task brief <ref> <text> | --clear');
+    const brief = has('clear') ? '' : rest.join(' ').trim();
+    if (!has('clear') && !brief)
+      throw new Error('Usage: kanby task brief <ref> <text> | --clear');
+    const data = await mutate(first, 'brief', { brief });
+    out(data, (item) =>
+      item.brief
+        ? `Current state of ${first} ${item.changed ? 'updated' : 'unchanged'}`
+        : `Current state of ${first} cleared`,
+    );
     return;
   }
   if (command === 'approve') {
