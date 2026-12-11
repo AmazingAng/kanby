@@ -1323,6 +1323,7 @@ export const weixinAccounts = sqliteTable(
     lastSyncedAt: integer('last_synced_at'),
     lastInboundAt: integer('last_inbound_at'),
     remindedInboundAt: integer('reminded_inbound_at'),
+    missedNoticeAt: integer('missed_notice_at'),
     pollAfter: integer('poll_after').notNull().default(0),
     pollLease: text('poll_lease'),
     createdAt: integer('created_at').notNull(),

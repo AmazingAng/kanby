@@ -6,7 +6,8 @@ import {
   TURN_ROW_JOINS,
   type TurnRow,
 } from '@/lib/task-turn';
-import { listTurnQueue, type TurnQueueItem } from '@/lib/turns';
+import { listTurnQueue, taskRef, type TurnQueueItem } from '@/lib/turns';
+import type { MissedNotice } from '@/lib/weixin';
 
 const menu = '发 /next 看待办，发卡号看详情，发「入口」看链接。';
 const hint = '回复 /help 查看菜单。';
@@ -155,4 +156,32 @@ export async function weixinBotReply(userId: string, command: string) {
       body = await cardText(userId, command);
   }
   return `${body}\n\n${hint}`;
+}
+
+const missedLabels: Record<string, string> = {
+  'turn.changed': '轮到你',
+  'turn.rejected': '验收被打回',
+  'submission.stale': '交付已变化',
+  mention: '有人 @ 你',
+  'stage.review': '阶段验收',
+  'handoff.receipt': '交接回执',
+};
+
+/** Summary of notifications WeChat could not deliver while its window was closed. */
+export function weixinMissedText(rows: MissedNotice[]) {
+  const total = rows.reduce((sum, row) => sum + Number(row.failures), 0);
+  const shown = rows.slice(0, 5);
+  return [
+    `[Kanby] 你上次发消息超过 24 小时后，有 ${total} 条通知没能推送到微信：`,
+    ...shown.map((row) => {
+      const ref = taskRef(row);
+      return `· ${missedLabels[row.event_kind] ?? '通知'} · ${ref} ${oneLine(row.title)}\n${taskLink({ projectSlug: row.slug, taskRef: ref })}`;
+    }),
+    rows.length > shown.length
+      ? `另有 ${rows.length - shown.length} 张卡。`
+      : '',
+    '发 /next 查看现在轮到你的事。',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }

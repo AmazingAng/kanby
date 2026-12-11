@@ -29,6 +29,12 @@ export type WeixinAccountView = {
   lastSyncedAt: number | null;
   lastInboundAt: number | null;
   lastError: string | null;
+  /** When iLink stops accepting bot messages unless the member writes again. */
+  sendWindowEndsAt: number | null;
+  /** The latest notification WeChat could not deliver. */
+  lastFailure: { at: number; error: string | null } | null;
+  /** Notifications WeChat could not deliver since the member's last message. */
+  missedSinceInbound: number;
 };
 
 type AccountRow = {
@@ -44,6 +50,7 @@ type AccountRow = {
   activated_at: number | null;
   last_synced_at: number | null;
   last_inbound_at: number | null;
+  missed_notice_at: number | null;
 };
 
 const LOGIN_TTL_MS = 5 * 60_000;
@@ -76,23 +83,48 @@ async function accountRow(userId: string) {
   return database()
     .prepare(
       `SELECT user_id, ilink_bot_id, ilink_user_enc, bot_token_enc, context_token_enc, base_url, updates_buf,
-              status, last_error, activated_at, last_synced_at, last_inbound_at
+              status, last_error, activated_at, last_synced_at, last_inbound_at, missed_notice_at
        FROM weixin_accounts WHERE user_id = ?`,
     )
     .bind(userId)
     .first<AccountRow>();
 }
 
-function view(row: AccountRow | null): WeixinAccountView | null {
-  return row
-    ? {
-        status: row.status,
-        activatedAt: row.activated_at,
-        lastSyncedAt: row.last_synced_at,
-        lastInboundAt: row.last_inbound_at,
-        lastError: row.last_error,
-      }
-    : null;
+async function view(row: AccountRow | null): Promise<WeixinAccountView | null> {
+  if (!row) return null;
+  // The newest failure carries the count of failures since the member's
+  // latest message; with no failure at all, nothing was missed.
+  const failure = await database()
+    .prepare(
+      `SELECT d.created_at AS at, d.error, (
+         SELECT count(*) FROM notification_deliveries m
+         WHERE m.recipient_key = d.recipient_key AND m.channel_id = d.channel_id
+           AND m.status = 'failed' AND m.created_at > ?) AS missed
+       FROM notification_deliveries d
+       WHERE d.recipient_key = ? AND d.channel_id = ? AND d.status = 'failed'
+       ORDER BY d.created_at DESC LIMIT 1`,
+    )
+    .bind(
+      row.last_inbound_at ?? 0,
+      `user:${row.user_id}`,
+      `weixin:${row.user_id}`,
+    )
+    .first<{ at: number; error: string | null; missed: number }>();
+  return {
+    status: row.status,
+    activatedAt: row.activated_at,
+    lastSyncedAt: row.last_synced_at,
+    lastInboundAt: row.last_inbound_at,
+    lastError: row.last_error,
+    sendWindowEndsAt:
+      row.last_inbound_at === null
+        ? null
+        : row.last_inbound_at + SEND_WINDOW_MS,
+    lastFailure: failure
+      ? { at: Number(failure.at), error: failure.error }
+      : null,
+    missedSinceInbound: Number(failure?.missed ?? 0),
+  };
 }
 
 export async function getWeixinAccount(userId: string) {
@@ -433,6 +465,7 @@ async function flushWeixinBot(snapshot: AccountRow) {
       if (error) break;
     }
   }
+  await sendMissedNotices(row, now);
   const reminder = await db
     .prepare(`UPDATE weixin_accounts SET reminded_inbound_at=last_inbound_at
     WHERE user_id=? AND bot_token_enc=? AND context_token_enc IS ? AND status='active'
@@ -448,6 +481,64 @@ async function flushWeixinBot(snapshot: AccountRow) {
   if (reminder.meta.changes)
     await sendWeixinText(userId, WEIXIN_WINDOW_REMINDER, row);
 }
+
+/**
+ * Once a new message reopens the send window, summarise the notifications
+ * WeChat could not deliver since the previous summary (or the member's
+ * previous message), for cards the member can still see.
+ */
+async function sendMissedNotices(row: AccountRow, now: number) {
+  if (
+    row.last_inbound_at === null ||
+    row.missed_notice_at === row.last_inbound_at
+  )
+    return;
+  const db = database();
+  const missed = await db
+    .prepare(`SELECT t.id, t.task_number, t.title, p.slug, d.event_kind, max(d.created_at) AS at, count(*) AS failures
+      FROM notification_deliveries d
+      JOIN tasks t ON t.id = d.task_id AND t.archived_at IS NULL
+      JOIN projects p ON p.id = t.project_id
+      JOIN project_members pm ON pm.project_id = t.project_id AND pm.user_id = ?
+      WHERE d.recipient_key = ? AND d.channel_id = ? AND d.status = 'failed'
+        AND d.created_at > ? AND d.created_at < ?
+      GROUP BY t.id ORDER BY at DESC LIMIT 20`)
+    .bind(
+      row.user_id,
+      `user:${row.user_id}`,
+      `weixin:${row.user_id}`,
+      row.missed_notice_at ?? 0,
+      row.last_inbound_at,
+    )
+    .all<MissedNotice>();
+  // Advance the marker even with nothing to send; an ambiguous send is never repeated.
+  const claimed = await db
+    .prepare(`UPDATE weixin_accounts SET missed_notice_at=last_inbound_at, updated_at=?
+    WHERE user_id=? AND bot_token_enc=? AND context_token_enc IS ? AND status='active'
+      AND last_inbound_at=? AND missed_notice_at IS ?`)
+    .bind(
+      now,
+      row.user_id,
+      row.bot_token_enc,
+      row.context_token_enc,
+      row.last_inbound_at,
+      row.missed_notice_at,
+    )
+    .run();
+  if (!claimed.meta.changes || !missed.results.length) return;
+  const { weixinMissedText } = await import('@/lib/weixin-bot-content');
+  await sendWeixinText(row.user_id, weixinMissedText(missed.results), row);
+}
+
+export type MissedNotice = {
+  id: string;
+  task_number: number | null;
+  title: string;
+  slug: string;
+  event_kind: string;
+  at: number;
+  failures: number;
+};
 
 export async function runWeixinBotTick() {
   if (recoverySnapshot() || !weixinCredentialsConfigured()) return;
@@ -506,6 +597,28 @@ export async function sendWeixinText(
     await markFailure(row, error);
     return errorText(error);
   }
+}
+
+export type WeixinReachIssue = 'expired' | 'window_closed';
+
+/**
+ * Members whose WeChat notifications are not arriving: the binding expired,
+ * or iLink's send window closed because they have not written for 24 hours.
+ */
+export async function weixinReachIssues(userIds: string[], now = Date.now()) {
+  const issues = new Map<string, WeixinReachIssue>();
+  if (!weixinCredentialsConfigured() || userIds.length === 0) return issues;
+  await ensureSchema();
+  const result = await database()
+    .prepare(
+      `SELECT user_id, CASE WHEN status = 'expired' THEN 'expired' ELSE 'window_closed' END AS issue
+       FROM weixin_accounts WHERE user_id IN (SELECT value FROM json_each(?))
+         AND (status = 'expired' OR (status = 'active' AND last_inbound_at <= ?))`,
+    )
+    .bind(JSON.stringify([...new Set(userIds)]), now - SEND_WINDOW_MS)
+    .all<{ user_id: string; issue: WeixinReachIssue }>();
+  for (const row of result.results) issues.set(row.user_id, row.issue);
+  return issues;
 }
 
 /** Members whose WeChat binding can currently receive messages. */
