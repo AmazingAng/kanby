@@ -109,8 +109,9 @@ export function isRetryableFailure(result) {
 }
 
 /**
- * Preview schedules stay paused (`push` re-enables them). Production needs
- * exactly one enabled scheduled-handler schedule per Wrangler cron.
+ * Preview declares no crons, so `push` keeps its schedules paused; any enabled
+ * by hand are paused here. Production needs exactly one enabled
+ * scheduled-handler schedule per Wrangler cron.
  */
 export function reviewSchedules(schedules, crons) {
   const pause = [];
