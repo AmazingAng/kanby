@@ -797,6 +797,23 @@ export const taskMentions = sqliteTable(
   ],
 );
 
+/** Card `taskId` waits for `blockerTaskId`; resolved once that card is done. */
+export const taskDependencies = sqliteTable(
+  'task_dependencies',
+  {
+    projectId: text('project_id').notNull(),
+    taskId: text('task_id').notNull(),
+    blockerTaskId: text('blocker_task_id').notNull(),
+    createdBy: text('created_by').notNull(),
+    createdAt: integer('created_at').notNull(),
+    resolvedAt: integer('resolved_at'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.taskId, table.blockerTaskId] }),
+    index('idx_task_dependencies_blocker').on(table.blockerTaskId),
+  ],
+);
+
 export const taskReadCursors = sqliteTable(
   'task_read_cursors',
   {

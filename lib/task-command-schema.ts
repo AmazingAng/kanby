@@ -196,6 +196,12 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     answer: z.string().trim().min(1).max(MAX_DECISION_ANSWER_LENGTH),
   }),
   z.object({
+    type: z.literal('dependency.set'),
+    ...task,
+    blockerTaskId: identifier.max(80),
+    remove: z.boolean(),
+  }),
+  z.object({
     type: z.literal('agent.assign'),
     ...task,
     agentId: identifier.max(80).nullable(),

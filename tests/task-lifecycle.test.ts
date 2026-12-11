@@ -261,6 +261,7 @@ describe('task archive and permanent deletion', () => {
     applyMigrationFile(database, '0040_agents.sql');
     applyMigrationFile(database, '0041_project_autonomy.sql');
     applyMigrationFile(database, '0046_task_agent_owner.sql');
+    applyMigrationFile(database, '0048_task_dependencies.sql');
     expect((await listTasks('project-1'))[0]).toMatchObject({
       id: active.id,
       status: 'ideas',

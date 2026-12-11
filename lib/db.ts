@@ -5,6 +5,11 @@ import { parseSplitPlan, type SplitChildInput } from '@/lib/task-split-schema';
 import { prepareSplitAllocation } from '@/lib/task-split-allocation';
 import { TaskSubmissionError } from '@/lib/task-submissions';
 import {
+  blockedByColumn,
+  mapTaskBlockers,
+  type TaskBlocker,
+} from '@/lib/task-blockers';
+import {
   linkedGitHubRoleColumns,
   mapGitHubLinkRole,
   type GitHubDeliveryRole,
@@ -93,6 +98,8 @@ export type TaskRecord = {
   /** The agent responsible for the card; see lib/task-agent-owner.ts. */
   agent?: TaskAgentOwner;
   submission?: TaskSubmission;
+  /** Open waits: this card waits for these cards to be shipped or archived. */
+  blockedBy?: TaskBlocker[];
   reopenRequiresSubmission?: boolean;
 };
 
@@ -160,6 +167,7 @@ export type ProjectMemberRecord = {
 type TaskRow = Partial<TurnRow> &
   AgentOwnerRow & {
     submission_json?: string | null;
+    blocked_by_json?: string | null;
     reopen_requires_submission?: number;
     id: string;
     task_number: number | null;
@@ -364,6 +372,7 @@ function mapTask(
     ...(row.reopen_requires_submission
       ? { reopenRequiresSubmission: true }
       : {}),
+    blockedBy: mapTaskBlockers(row.blocked_by_json),
     turn: mapTurn({
       turn_kind: row.turn_kind ?? null,
       turn_user_id: row.turn_user_id ?? null,
@@ -847,7 +856,7 @@ export async function listTasks(
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}
+           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}
          FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS}
          WHERE t.project_id = ? AND t.archived_at ${archiveFilter}
          ORDER BY ${archived ? 't.archived_at DESC' : "CASE t.status WHEN 'ideas' THEN 0 WHEN 'building' THEN 1 ELSE 2 END, t.position ASC, t.created_at ASC, t.id ASC"}`,
@@ -1002,7 +1011,7 @@ async function getTaskByKey(
   const task = await db
     .prepare(
       `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-         ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}
+         ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}
        FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS}
        WHERE t.project_id = ? ${includeArchived ? '' : 'AND t.archived_at IS NULL'}
          AND ${typeof key === 'number' ? 't.task_number' : 't.id'} = ?`,
@@ -2389,7 +2398,7 @@ export async function updateTask(
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}
+           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}
          FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.assignee_revision = ?`,
       )
       .bind(input.id, projectId, assigneeRevision),

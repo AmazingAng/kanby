@@ -21,6 +21,7 @@ import {
   readJsonObjectWithLimit,
   readTextBodyWithLimit,
 } from '@/lib/request-limits';
+import { releaseTaskDependencies } from '@/lib/task-dependencies';
 import { reconcileTaskEvents } from '@/lib/task-event-reconciliation';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { runWeixinReports } from '@/lib/weixin-reports';
@@ -57,16 +58,26 @@ export async function POST(request: Request) {
     );
     if (!valid) return Response.json({ error: 'Forbidden' }, { status: 403 });
     if (isWeixinBotTick) {
-      await runWeixinBotTick();
+      // The per-minute tick also hands back cards whose waits are over.
+      const [bot, dependencies] = await Promise.allSettled([
+        runWeixinBotTick(),
+        releaseTaskDependencies(),
+      ]);
+      if (dependencies.status === 'rejected')
+        console.error('Kanby dependency release tick failed');
+      if (bot.status === 'rejected') throw bot.reason;
       return Response.json({ ok: true });
     }
-    const [github, reports, notifications, reconciliation] =
+    const [github, reports, notifications, reconciliation, dependencies] =
       await Promise.allSettled([
         runGitHubRecovery(),
         runWeixinReports(),
         runTaskSubmissionNotifications({ scan: true }),
         reconcileTaskEvents(),
+        releaseTaskDependencies(),
       ]);
+    if (dependencies.status === 'rejected')
+      console.error('Kanby dependency release tick failed');
     if (reports.status === 'rejected')
       console.error('Kanby WeChat report tick failed');
     if (notifications.status === 'rejected')

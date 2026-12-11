@@ -75,6 +75,7 @@ import {
   LoaderCircle,
   ListChecks,
   ListTree,
+  Link2,
   MessageCircle,
   Paperclip,
   Plus,
@@ -132,6 +133,11 @@ import {
   agentOwnerHint,
 } from '@/components/agent-owner-editor';
 import type { TaskAgentOwner } from '@/lib/task-agent-owner';
+import {
+  TaskDependencyEditor,
+  waitingLabel,
+} from '@/components/task-dependency-editor';
+import type { TaskBlocker } from '@/lib/task-blockers';
 import {
   TurnChip,
   TurnEditor,
@@ -221,6 +227,8 @@ type Task = {
   agentPresence?: TaskAgentPresence[];
   /** The agent responsible for the card over time. */
   agent?: TaskAgentOwner;
+  /** Cards this card waits for; see lib/task-dependencies.ts. */
+  blockedBy?: TaskBlocker[];
   agentState?: {
     agentName: string;
     agentLabel?: string;
@@ -901,6 +909,12 @@ function TaskCardBody({
               ? ` · ${agentOwnerHint(task.agent)}`
               : ''}
           </span>
+        </p>
+      )}
+      {task.status !== 'shipped' && waitingLabel(task.blockedBy) && (
+        <p className="mt-3 flex items-center gap-1.5 truncate text-[11px] font-medium text-[#9d3026]">
+          <Link2 aria-hidden="true" className="size-3 shrink-0" />
+          <span className="truncate">{waitingLabel(task.blockedBy)}</span>
         </p>
       )}
       {task.turn && task.status !== 'shipped' && <TurnChip turn={task.turn} />}
@@ -5632,6 +5646,23 @@ export function KanbanApp({
                           current.map((task) =>
                             task.id === editedTask.id
                               ? { ...task, agent: agent ?? undefined }
+                              : task,
+                          ),
+                        );
+                      }}
+                    />
+                  )}
+                  {!isDemo && editedTask && editedTask.status !== 'shipped' && (
+                    <TaskDependencyEditor
+                      key={`${editedTask.id}:blockers`}
+                      projectId={activeProjectId}
+                      taskId={editedTask.id}
+                      blockedBy={editedTask.blockedBy ?? []}
+                      onChanged={(blockedBy) => {
+                        setTasks((current) =>
+                          current.map((task) =>
+                            task.id === editedTask.id
+                              ? { ...task, blockedBy }
                               : task,
                           ),
                         );

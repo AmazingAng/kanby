@@ -28,6 +28,7 @@ import {
 } from '@/lib/task-submissions';
 import { autoAcceptIfEligible } from '@/lib/task-autonomy';
 import { assignTaskAgent } from '@/lib/task-agent-assign';
+import { setTaskDependency } from '@/lib/task-dependencies';
 import {
   answerByComment,
   answerDecision,
@@ -82,6 +83,7 @@ type CommandResults = {
   'decision.answer': Awaited<ReturnType<typeof answerDecision>>;
   handoff: Awaited<ReturnType<typeof setTaskTurn>>;
   'agent.assign': Awaited<ReturnType<typeof assignTaskAgent>>;
+  'dependency.set': Awaited<ReturnType<typeof setTaskDependency>>;
   'checklist.add': Awaited<ReturnType<typeof createAcceptanceCriterion>>;
   'checklist.update': Awaited<ReturnType<typeof updateAcceptanceCriterion>>;
   'checklist.remove': Awaited<ReturnType<typeof deleteAcceptanceCriterion>>;
@@ -349,6 +351,8 @@ export async function runTaskCommand(
       return setTaskTurn({ ...input, projectId, actor: collabActor });
     case 'agent.assign':
       return assignTaskAgent({ ...input, projectId, user });
+    case 'dependency.set':
+      return setTaskDependency({ ...input, projectId, actor: collabActor });
     case 'checklist.add':
       return createAcceptanceCriterion(
         projectId,
