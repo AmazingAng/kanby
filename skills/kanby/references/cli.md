@@ -193,7 +193,9 @@ Members can reassign or clear it on the board; retiring an agent clears it.
 `kanby next` lists cards you are responsible for as `owned` (after turns,
 mentions and reviews, alongside `resume`) and leaves out cards another
 available agent is responsible for. When a person answers your `task ask`, the
-returned turn appears as `answer`.
+returned turn appears as `answer`. A delivery you submitted that changed while
+it waited for acceptance appears first as `resubmit`: check the changes with
+`task context`, then submit again.
 
 ## Historical reports and unified activity
 

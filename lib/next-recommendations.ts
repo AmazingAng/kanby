@@ -1,8 +1,13 @@
 import type { AgentIdentity } from '@/lib/agent';
 import { database, ensureSchema } from '@/lib/db';
+import { versionMatchesSql } from '@/lib/task-submissions';
 import { taskRef } from '@/lib/turns';
 
 const instructions = {
+  resubmit: [
+    '你提交的交付在等待验收期间有了变化',
+    '用 kanby task context 核对变化，补齐证据后重新提交验收。',
+  ],
   mention: ['有一条给你的未处理 @', '阅读对话，回应提到你的事项。'],
   turn: ['开发轮次交给了你', '查看交接说明和认领状态，继续开发。'],
   review: ['轮到你复核', '查看交付证据，再决定如何回应。'],
@@ -27,7 +32,8 @@ export async function nextRecommendations(identity: AgentIdentity) {
   await ensureSchema();
   // One row per card before applying the limit, independent of inbox pagination.
   const result = await database()
-    .prepare(`
+    .prepare(
+      `
     WITH me AS (SELECT ? AS project, ? AS member, ? AS agent, ? AS now),
     mentions AS (
       SELECT m.task_id, min(m.created_at) AS since
@@ -40,6 +46,10 @@ export async function nextRecommendations(identity: AgentIdentity) {
         c.token_id = me.agent AS own_claim, c.lease_expires_at > me.now AS live_claim,
         t.turn_user_id = me.member AS my_member,
         t.agent_id = me.agent AS own_card,
+        (SELECT coalesce((SELECT e.created_at FROM task_events e WHERE e.id = 'stale:' || s.id), s.submitted_at)
+          FROM task_submissions s WHERE s.task_id = t.id AND s.project_id = t.project_id
+            AND s.status = 'pending' AND s.submitter_token_id = me.agent
+            AND NOT (${versionMatchesSql})) AS stale_since,
         t.agent_id IS NOT NULL AND t.agent_id <> me.agent AND EXISTS (
           SELECT 1 FROM agents oa
           JOIN project_members opm ON opm.project_id = oa.project_id AND opm.user_id = oa.sponsor_user_id
@@ -56,6 +66,7 @@ export async function nextRecommendations(identity: AgentIdentity) {
     ), candidates AS (
       SELECT id, task_number, title, due,
         CASE
+          WHEN stale_since IS NOT NULL THEN 'resubmit'
           WHEN mentioned_since IS NOT NULL THEN 'mention'
           WHEN my_turn AND turn_reason IN ('awaiting_review','awaiting_acceptance') THEN 'review'
           WHEN my_turn AND turn_reason IN ('blocked','awaiting_decision') THEN 'decision'
@@ -75,12 +86,13 @@ export async function nextRecommendations(identity: AgentIdentity) {
               WHEN others_card THEN NULL
               ELSE 'claim' END
         END AS action,
-        coalesce(mentioned_since, CASE WHEN my_turn THEN turn_since WHEN own_claim THEN claimed_since END, created_at) AS since
+        coalesce(stale_since, mentioned_since, CASE WHEN my_turn THEN turn_since WHEN own_claim THEN claimed_since END, created_at) AS since
       FROM cards
     )
     SELECT * FROM candidates WHERE action IS NOT NULL
     ORDER BY CASE action WHEN 'resume' THEN 1 WHEN 'owned' THEN 1 WHEN 'reclaim' THEN 1 WHEN 'claim' THEN 2 ELSE 0 END,
-      date(due) IS NULL, date(due), since, id LIMIT 6`)
+      date(due) IS NULL, date(due), since, id LIMIT 6`,
+    )
     .bind(identity.projectId, identity.userId, identity.tokenId, Date.now())
     .all<{
       id: string;

@@ -8,8 +8,10 @@ const sections = [
 
 /**
  * Keep one row per card. A mention to the member stays visible even when
- * the card's turn belongs to one of their agents.
- * @template {{ taskId: string, type: string, since: number, turn?: { kind?: string, reason?: string } | null, mention?: { targetKind?: string } | null }} T
+ * the card's turn belongs to one of their agents. A stale delivery the
+ * member submitted is theirs to resubmit; one their agent submitted is
+ * listed with that agent's work.
+ * @template {{ taskId: string, type: string, since: number, turn?: { kind?: string, reason?: string } | null, mention?: { targetKind?: string } | null, submission?: { agentId?: string | null } | null }} T
  * @param {T[]} items
  */
 export function groupTurnQueue(items) {
@@ -19,7 +21,7 @@ export function groupTurnQueue(items) {
     left.since - right.since || left.taskId.localeCompare(right.taskId);
 
   for (const item of items) {
-    if (item.type === 'review') continue;
+    if (item.type === 'review' || item.type === 'resubmit') continue;
     const card = cards.get(item.taskId) || { mentionCount: 0 };
     if (item.type === 'turn') {
       if (!card.turn || oldestFirst(item, card.turn) < 0) card.turn = item;
@@ -70,6 +72,10 @@ export function groupTurnQueue(items) {
   for (const item of items) {
     if (item.type === 'review')
       groups.get('acceptance')?.push({ ...item, mentionCount: 0 });
+    if (item.type === 'resubmit')
+      groups
+        .get(item.submission?.agentId ? 'agent' : 'personal')
+        ?.push({ ...item, mentionCount: 0 });
   }
 
   return sections

@@ -53,7 +53,12 @@ export async function GET(request: Request) {
       return miniJson({ tasks: await listTasks(projectId) });
     if (!query.has('taskId'))
       return miniJson({
-        items: await listTurnQueue({ projectId, userId: user.id }),
+        items: await listTurnQueue({
+          projectId,
+          userId: user.id,
+          // Released mini program versions do not know resubmit entries.
+          resubmits: false,
+        }),
       });
     const task = await taskInProject(projectId, query.get('taskId'));
     let activity;
