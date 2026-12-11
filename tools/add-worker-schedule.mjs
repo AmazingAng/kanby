@@ -80,4 +80,10 @@ config.triggers = {
       ? ['*/10 * * * *']
       : ['*/10 * * * *', '* * * * *'],
 };
+// xAPI reads crons per environment: preview declares none, so push keeps its
+// schedules paused, and promote applies the top-level crons to production.
+// An environment does not inherit bindings or vars, so preview repeats the
+// whole top-level configuration.
+const { env: _environments, ...topLevel } = config;
+config.env = { preview: { ...topLevel, triggers: { crons: [] } } };
 await writeFile(configPath, `${JSON.stringify(config)}\n`);

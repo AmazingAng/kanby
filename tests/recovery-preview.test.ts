@@ -212,6 +212,12 @@ it.each(['', '2026-10-01 backup'])(
       expect(config.triggers.crons).toEqual(
         snapshot ? [] : ['*/10 * * * *', '* * * * *'],
       );
+      // xAPI selects env.preview without inheriting bindings: preview repeats
+      // the top-level configuration and declares no schedules.
+      const { env: environments, ...topLevel } = config;
+      expect(environments).toEqual({
+        preview: { ...topLevel, triggers: { crons: [] } },
+      });
       const result = JSON.parse(
         execFileSync(
           process.execPath,

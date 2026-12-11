@@ -33,8 +33,8 @@ npm run deploy:xapi -- --production  # preview, then production
    passed for this exact commit);
 2. applies pending preview migrations (`workers d1 migrations apply`);
 3. builds and pushes the artifact to preview;
-4. pauses preview schedules, which `push` re-enables, and checks that
-   production has exactly one enabled schedule per Wrangler cron;
+4. pauses any preview schedule enabled by hand and checks that production has
+   exactly one enabled schedule per Wrangler cron;
 5. runs anonymous smoke checks: `/demo` 200, `/api/v1/tasks` and `/api/weixin`
    401, and `POST /__kanby_migration` 404.
 
@@ -125,9 +125,12 @@ freshness, which a static schedule body cannot provide.
 The current production schedule `29c4626a-1f34-8eb3-a6c2-231c81936ce0` runs
 `*/10 * * * *`. The old HTTP schedule
 `6976939e-5a83-482b-907d-f2151b68e22d` and the preview schedule
-`214e237a-2aa0-8b39-a2c3-6cc7658302f1` are paused. `push` can re-enable a preview
-schedule declared by the generated Wrangler config, so inspect schedules after
-each deployment and pause preview recovery for this project. Verify exactly one
+`214e237a-2aa0-8b39-a2c3-6cc7658302f1` are paused. xAPI reads crons per
+environment: `push` enables every cron its environment declares and pauses the
+ones it omits. The generated Wrangler config therefore repeats the top-level
+configuration under `env.preview` with `triggers.crons: []`, because an
+environment does not inherit bindings or vars. `promote` applies the top-level
+crons to production. Verify exactly one
 production recovery schedule is enabled and native Cloudflare has none. The
 WeChat bot uses the separate minute schedule documented below:
 
