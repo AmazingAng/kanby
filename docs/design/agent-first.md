@@ -78,7 +78,7 @@ task_decisions(id, project_id, task_id, asker_agent_id, target_user_id,
 
 - Agent `ask`（API `action: "ask"`，CLI `task ask`）：轮次交给目标成员（默认委托人），原因为 `awaiting_decision`，写入 `decision.asked` 事件并发通知。同一 agent 在同一张卡上的新问题会取消旧问题。卡片有待验收的交付时不能提问，需先撤回。
 - 人在「需要你」收件箱里点选项或写一句话回答（`POST /api/task-decisions`），系统写入 `decision.answered` 事件，并**自动把轮次交还**给提问的 agent（原因 `developing`），问题和回答作为轮次备注。被询问的成员或项目 owner 可以回答。
-- 普通评论和追问不会交还轮次。网页与小程序通过当前决策的 ID 明确答复。另一个 Agent 无法替换当前决策。手动阻塞需要显式交接。
+- 人在卡片上评论也算回答：当轮次是 agent 以 `awaiting_decision` 或 `blocked` 交给这位成员的，评论会回答当前轮次绑定的待决策问题，并把轮次交还给那个 agent。追问或“先停一下”同样交还，由 agent 按内容理解；多一次来回的代价远小于没人察觉的卡住。网页与小程序也可以通过决策 ID 明确答复。另一个 Agent 无法替换当前决策，过期的评论或答复不能夺回更新的轮次。
 - Agent 若已停用、退役或失去有效 token，轮次交还给它的委托人。卡片上线或归档时，未回答的问题自动取消。
 
 ### 2.6 `/next` 是 agent 的工作队列

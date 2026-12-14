@@ -96,7 +96,7 @@
         <view wx:if="{{decision}}" class="handoff">
           <view class="handoff-label">{{decision.askedBy.label}} 等你决策</view>
           <text class="handoff-body">{{decision.question}}</text>
-          <view class="caption">选择或答复后交还给提问者。追问请用评论。</view>
+          <view class="caption">选择或答复后交还给提问者。在卡片上评论也会交还，Agent 会按内容理解。</view>
           <button wx:for="{{decision.options}}" wx:key="*this" size="mini" disabled="{{busy || !detailReady}}" bindtap="answerDecision" data-id="{{decision.id}}" data-option="{{item}}">{{item}}</button>
           <view class="composer"><textarea auto-height="{{true}}" maxlength="2000" placeholder="写下决定…" bindinput="inputDecision" value="{{decisionReply}}"/><button size="mini" disabled="{{busy || !detailReady || !decisionReply}}" bindtap="answerDecision" data-id="{{decision.id}}">答复并继续</button></view>
         </view>

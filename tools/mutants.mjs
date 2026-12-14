@@ -20,6 +20,22 @@ const mutations = [
     testName: 'takes a delegated turn once',
   },
   {
+    name: 'A reply on a blocked card returns it to the agent',
+    file: 'lib/task-decisions.ts',
+    from: "AND e.kind IN ('turn.changed', 'decision.asked')",
+    to: "AND e.kind IN ('decision.asked')",
+    test: 'tests/agent-decisions.test.ts',
+    testName: 'returns a blocked handoff when the person replies',
+  },
+  {
+    name: 'A comment from the person asked answers the decision',
+    file: 'lib/task-commands.ts',
+    from: 'const turnReturned = agent\n        ? false',
+    to: 'const turnReturned = true\n        ? false',
+    test: 'tests/agent-decisions.test.ts',
+    testName: 'takes a comment from the person asked',
+  },
+  {
     name: 'Decision cannot reclaim a newer turn',
     file: 'lib/task-decisions.ts',
     from: 't.turn_since=task_decisions.created_at',

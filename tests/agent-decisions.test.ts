@@ -199,42 +199,71 @@ describe('structured decisions', () => {
     ).toBe('invalid_decision');
   });
 
-  it('keeps discussion separate from an explicit decision', async () => {
+  it('takes a comment from the person asked as the answer, follow-ups included', async () => {
     const asked = await act('ask', { question: 'CSV or XLSX?' });
     const id = asked.body.data!.decision!.id;
-    for (const who of ['bob', 'alice'] as const) {
-      expect((await comment(who, '先别动，成本多少？')).turnReturned).toBe(
-        false,
-      );
-      expect(decision(id)).toMatchObject({ status: 'open', answer: null });
-      expect(card()).toMatchObject({ turn_reason: 'awaiting_decision' });
-    }
-    expect((await answer('alice', id, 'CSV')).status).toBe(200);
-    expect(decision(id)).toMatchObject({ status: 'answered', answer: 'CSV' });
+    // Bob's comment answers nothing: the turn is Alice's.
+    expect((await comment('bob', 'I would pick CSV')).turnReturned).toBe(false);
+    expect(decision(id)).toMatchObject({ status: 'open', answer: null });
+    expect(card()).toMatchObject({ turn_reason: 'awaiting_decision' });
+
+    // Alice's follow-up still goes back: the agent judges what it means.
+    expect((await comment('alice', '先别动，成本多少？')).turnReturned).toBe(
+      true,
+    );
+    expect(decision(id)).toMatchObject({
+      status: 'answered',
+      answer: '先别动，成本多少？',
+    });
     expect(card()).toMatchObject({
       turn_kind: 'agent',
       turn_token_id: agentId,
       turn_reason: 'developing',
     });
+    expect(String(card().turn_note)).toContain(
+      'Alice 在卡片上评论：先别动，成本多少？',
+    );
+    expect(String(card().turn_note)).toContain('问题：CSV or XLSX?');
+    const answered = database.sqlite
+      .prepare(
+        "SELECT metadata FROM task_events WHERE task_id = ? AND kind = 'decision.answered'",
+      )
+      .get(taskId) as { metadata: string };
+    expect(JSON.parse(answered.metadata)).toMatchObject({ via: 'comment' });
+    // Once the turn is back, further comments change nothing.
     expect((await comment('alice', 'Thanks')).turnReturned).toBe(false);
   });
-  it('does not unblock a handoff by commenting', async () => {
+
+  it('returns a blocked handoff when the person replies on the card', async () => {
     expect(
       (
         await act('handoff', {
           to: '@bob',
           reason: 'blocked',
-          note: 'Need staging credentials',
+          note: 'Need the staging credentials',
         })
       ).status,
     ).toBe(200);
-    expect((await comment('bob', 'Still blocked')).turnReturned).toBe(false);
+    expect(card()).toMatchObject({ turn_user_id: 'user-2' });
+    expect((await comment('bob', 'Added them to the vault')).turnReturned).toBe(
+      true,
+    );
     expect(card()).toMatchObject({
-      turn_kind: 'member',
-      turn_user_id: 'user-2',
-      turn_reason: 'blocked',
+      turn_kind: 'agent',
+      turn_token_id: agentId,
+      turn_reason: 'developing',
     });
+    expect(String(card().turn_note)).toContain('Added them to the vault');
   });
+
+  it('never takes back a newer turn with a comment', async () => {
+    const id = (await act('ask', { question: 'CSV?' })).body.data!.decision!.id;
+    database.exec('UPDATE tasks SET turn_since = turn_since + 5');
+    expect((await comment('alice', 'CSV')).turnReturned).toBe(false);
+    expect(decision(id)).toMatchObject({ status: 'open' });
+    expect(card()).toMatchObject({ turn_reason: 'awaiting_decision' });
+  });
+
   it('prevents a second agent stealing a decision or a stale answer reclaiming the turn', async () => {
     const id = (await act('ask', { question: 'CSV?' })).body.data!.decision!.id;
     const peer = seedAgentToken(

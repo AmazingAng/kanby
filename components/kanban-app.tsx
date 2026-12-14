@@ -6172,6 +6172,15 @@ export function KanbanApp({
                       )}
                     </Button>
                   </div>
+                  {editedTask?.turn?.kind === 'member' &&
+                    editedTask.turn.user?.id === auth?.user?.id &&
+                    (editedTask.turn.reason === 'awaiting_decision' ||
+                      editedTask.turn.reason === 'blocked') && (
+                      <p className="text-[11px] leading-4 text-ink-subtle">
+                        这张卡在等你：发送的评论会交还给 Agent
+                        继续，它会按内容理解是答复、追问还是暂停。
+                      </p>
+                    )}
                   <p className="flex items-center gap-1 text-[10px] text-ink-faint">
                     <MessageCircle className="size-3" /> ⌘/Ctrl + Enter 发送
                   </p>
