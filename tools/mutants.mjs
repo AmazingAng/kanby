@@ -4,6 +4,39 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Runner requires the exact agent turn',
+    file: 'app/api/v1/runner/route.ts',
+    from: 'turn_token_id=agent_id',
+    to: '1=1',
+    test: 'tests/runner.test.ts',
+    testName: 'requires live delegated development',
+  },
+  {
+    name: 'Runner prevents duplicate executions',
+    file: 'app/api/v1/runner/route.ts',
+    from: 'AND dedupe_key=?)',
+    to: 'AND dedupe_key=? AND 0)',
+    test: 'tests/runner.test.ts',
+    testName: 'takes a delegated turn once',
+  },
+  {
+    name: 'Decision cannot reclaim a newer turn',
+    file: 'lib/task-decisions.ts',
+    from: 't.turn_since=task_decisions.created_at',
+    to: '1=1',
+    test: 'tests/agent-decisions.test.ts',
+    testName: 'prevents a second agent',
+  },
+  {
+    name: 'Delegation protects previous owner',
+    file: 'lib/turns.ts',
+    from: 'AND agent_id IS ? AND turn_since IS ?',
+    to: 'AND (? IS NULL OR 1) AND turn_since IS ?',
+    test: 'tests/agent-owner.test.ts',
+    testName: 'refuses unsafe delegation',
+  },
+
+  {
     name: 'WeChat bot reply deduplication survives a repeated inbox',
     file: 'lib/weixin.ts',
     from: 'ON CONFLICT(user_id,message_key) DO NOTHING',

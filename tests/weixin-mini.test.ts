@@ -96,6 +96,66 @@ afterEach(() => {
 });
 
 describe('mini identity and member API', () => {
+  it('shows and answers only the current decision on mobile', async () => {
+    const token = await paired();
+    const agent = seedAgentToken(
+      db,
+      '11111111-1111-4111-8111-111111111111',
+      'a'.repeat(48),
+      'builder',
+    );
+    const taskId = 'task-00000001';
+    const asked = await agentTask(
+      agentRequest(
+        agent,
+        {
+          id: taskId,
+          action: 'ask',
+          question: 'Which?',
+          options: ['CSV', 'XLSX'],
+        },
+        'mini-ask',
+      ),
+    );
+    const {
+      data: { decision },
+    } = (await asked.json()) as { data: { decision: { id: string } } };
+    const details = async () =>
+      (
+        await tasks.GET(
+          request(
+            'tasks?projectId=project-1&taskId=' + taskId,
+            'GET',
+            undefined,
+            token,
+          ),
+        )
+      ).json();
+    expect(await details()).toMatchObject({
+      decision: { id: decision.id, options: ['CSV', 'XLSX'] },
+    });
+    const reply = () =>
+      tasks.POST(
+        request(
+          'tasks',
+          'POST',
+          {
+            action: 'answer',
+            taskId,
+            projectId: 'project-1',
+            decisionId: decision.id,
+            answer: 'CSV',
+          },
+          token,
+        ),
+      );
+    expect((await reply()).status).toBe(200);
+    expect((await reply()).status).toBe(409);
+    expect(await details()).toMatchObject({
+      decision: null,
+      task: { turn: { kind: 'agent' } },
+    });
+  });
   it('fails closed without configuration and rejects invalid JSON before provider exchange', async () => {
     delete runtime.WEIXIN_MINI_APP_SECRET;
     expect((await login()).status).toBe(503);

@@ -31,7 +31,6 @@ import { assignTaskAgent } from '@/lib/task-agent-assign';
 import { setTaskDependency } from '@/lib/task-dependencies';
 import { setTaskBrief } from '@/lib/task-brief';
 import {
-  answerByComment,
   answerDecision,
   askDecision,
   DecisionError,
@@ -333,17 +332,9 @@ export async function runTaskCommand(
         projectId,
         actor: collabActor,
       });
-      // A member replying on a card an agent handed to them for a decision
-      // or an unblock hands it back to that agent.
-      const turnReturned = agent
-        ? false
-        : await answerByComment({
-            projectId,
-            taskId: input.taskId,
-            user,
-            body: input.body,
-          });
-      return { ...result, turnReturned };
+      // A comment may be a follow-up or a request to pause. Only an
+      // explicit decision answer can return an agent's decision turn.
+      return { ...result, turnReturned: false };
     }
     case 'ask':
       return askDecision({ ...input, projectId, actor: collabActor });

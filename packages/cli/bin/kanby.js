@@ -4,6 +4,7 @@ import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { runnerCommand } from './runner.js';
 import { sessionCommand } from './session.js';
 import {
   archiveReasons,
@@ -586,6 +587,7 @@ Usage:
   kanby session run --client <name> [--task <ref>] -- <command> [args...]
   kanby session hooks --client claude-code --json
   kanby next [--json]
+  kanby runner <project-slug>/KANBY-<number> [--watch] -- <local-program> [args...]
   kanby task list [--status ideas|building|shipped] [--json]
   kanby task context <ref> [--json]
   kanby task get <ref> [--no-mark-read] [--unread-limit 1..50] [--after <cursor>]
@@ -646,6 +648,10 @@ async function main() {
   const [group, command, first, ...rest] = positional();
   const separator = args.indexOf('--');
   const ownArgs = separator < 0 ? args : args.slice(0, separator);
+  if (group === 'runner' && !ownArgs.includes('--help')) {
+    await runnerCommand(args.slice(1), api, await credentials());
+    return;
+  }
   if (group === 'session' && !ownArgs.includes('--help')) {
     await sessionCommand(args.slice(1), api);
     return;

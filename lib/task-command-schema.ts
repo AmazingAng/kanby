@@ -23,6 +23,12 @@ import {
   MAX_DECISION_QUESTION_LENGTH,
 } from '@/lib/task-decision-limits';
 
+export const delegationSchema = z
+  .object({
+    agentId: z.string().min(1).max(80).nullable(),
+    since: z.number().int().nonnegative().nullable(),
+  })
+  .strict();
 const identifier = z.string().min(1);
 const revision = z.number().int().positive();
 const status = z.enum(taskStatuses);
@@ -214,6 +220,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('handoff'),
+    delegate: delegationSchema.optional(),
     ...task,
     target: target.nullable(),
     reason: z.enum(TURN_REASONS).nullable(),

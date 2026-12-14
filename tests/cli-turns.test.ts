@@ -2,6 +2,7 @@ import {
   GET as reviewsGET,
   POST as reviewsPOST,
 } from '@/app/api/v1/reviews/route';
+import { POST as runnerPOST } from '@/app/api/v1/runner/route';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -83,17 +84,19 @@ beforeEach(async () => {
             : body,
         });
         const handler =
-          url.pathname === '/api/v1/reviews'
-            ? incoming.method === 'POST'
-              ? reviewsPOST
-              : reviewsGET
-            : url.pathname === '/api/v1/next'
-              ? nextGET
-              : url.pathname === '/api/v1/projects'
-                ? projectsGET
-                : incoming.method === 'PATCH'
-                  ? tasksPATCH
-                  : tasksGET;
+          url.pathname === '/api/v1/runner'
+            ? runnerPOST
+            : url.pathname === '/api/v1/reviews'
+              ? incoming.method === 'POST'
+                ? reviewsPOST
+                : reviewsGET
+              : url.pathname === '/api/v1/next'
+                ? nextGET
+                : url.pathname === '/api/v1/projects'
+                  ? projectsGET
+                  : incoming.method === 'PATCH'
+                    ? tasksPATCH
+                    : tasksGET;
         const response = await handler(request);
         outgoing.writeHead(response.status, {
           'Content-Type': 'application/json',
@@ -719,4 +722,50 @@ it('CLI rejects missing pin values and ambiguous stage approval arguments', asyn
       )
       .get(),
   ).toEqual({ n: 0 });
+});
+
+it('runs only the local command on the exact project and delegated turn once', async () => {
+  const run = () =>
+    runCli([
+      'runner',
+      'project-one/KANBY-7',
+      '--',
+      process.execPath,
+      '-e',
+      'console.log("ran",process.env.KANBY_TASK_REF,process.argv[1])',
+      'literal;echo',
+    ]);
+  expect((await run()).stdout).toContain('idle');
+  database.sqlite
+    .prepare(
+      "UPDATE tasks SET agent_id=?,turn_kind='agent',turn_user_id='user-1',turn_reason='developing',turn_since=123,turn_token_id=?,turn_note='do not interpret me'",
+    )
+    .run(tokenId, tokenId);
+  expect(await run()).toMatchObject({
+    status: 0,
+    stdout: expect.stringContaining('ran KANBY-7 literal;echo'),
+  });
+  expect((await run()).stdout).toContain('idle');
+  expect(
+    database.sqlite
+      .prepare('SELECT count(*) AS n FROM task_agent_claims')
+      .get(),
+  ).toEqual({ n: 0 });
+  database.exec('UPDATE tasks SET turn_since=456');
+  const failed = await runCli([
+    'runner',
+    'project-one/KANBY-7',
+    '--',
+    process.execPath,
+    '-e',
+    'process.exit(5)',
+  ]);
+  expect(failed.status).not.toBe(0);
+  expect(
+    database.sqlite
+      .prepare(
+        "SELECT count(*) AS n FROM task_events WHERE kind='runner.failed'",
+      )
+      .get(),
+  ).toEqual({ n: 1 });
 });

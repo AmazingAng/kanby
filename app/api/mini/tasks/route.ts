@@ -14,6 +14,10 @@ import {
 } from '@/lib/task-submissions';
 import { listTaskActivity } from '@/lib/task-activity';
 import { runTaskCommand } from '@/lib/task-commands';
+import {
+  listTaskDecisions,
+  MAX_DECISION_ANSWER_LENGTH,
+} from '@/lib/task-decisions';
 import { listTurnQueue } from '@/lib/turns';
 import {
   MiniError,
@@ -75,6 +79,17 @@ export async function GET(request: Request) {
     }
     return miniJson({
       task,
+      decision:
+        task.turn?.kind === 'member' &&
+        task.turn.user.id === user.id &&
+        task.turn.reason === 'awaiting_decision'
+          ? ((await listTaskDecisions(projectId, task.id)).find(
+              (d) =>
+                d.targetUserId === user.id &&
+                d.status === 'open' &&
+                d.createdAt === task.turn?.since,
+            ) ?? null)
+          : null,
       reviews: await listStageReviews(projectId, task.id),
       activity: { items: activity.events, nextCursor: activity.nextCursor },
     });
@@ -113,6 +128,29 @@ export async function POST(request: Request) {
         );
         await dispatchTaskEventNotifications();
         return miniJson(result);
+      } catch (error) {
+        if (error instanceof TaskSubmissionError)
+          return miniJson(
+            { error: error.message, code: error.code },
+            error.status,
+          );
+        throw error;
+      }
+    }
+    if (body.action === 'answer') {
+      try {
+        return miniJson(
+          await runTaskCommand(
+            projectId,
+            { kind: 'human', user },
+            {
+              type: 'decision.answer',
+              taskId: task.id,
+              decisionId: miniString(body.decisionId),
+              answer: miniString(body.answer, MAX_DECISION_ANSWER_LENGTH),
+            },
+          ),
+        );
       } catch (error) {
         if (error instanceof TaskSubmissionError)
           return miniJson(

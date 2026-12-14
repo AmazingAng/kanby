@@ -153,6 +153,7 @@ import {
 import type { TaskBrief } from '@/lib/task-brief-row';
 import {
   TurnChip,
+  DecisionAnswer,
   TurnEditor,
   TurnQueue,
   type ClientTurn,
@@ -971,7 +972,13 @@ function TaskCardBody({
           <span className="truncate">{waitingLabel(task.blockedBy)}</span>
         </p>
       )}
-      {task.turn && task.status !== 'shipped' && <TurnChip turn={task.turn} />}
+      {task.turn && task.status !== 'shipped' && (
+        <TurnChip
+          turn={task.turn}
+          attempted={task.agent?.runnerAttempted}
+          claimed={!!task.agentState || !!waitingLabel(task.blockedBy)}
+        />
+      )}
       <AgentPresenceList sessions={task.agentPresence} />
       {task.agentState && (
         <div className="mt-3 rounded-lg bg-acid/15 px-2.5 py-2">
@@ -5606,6 +5613,63 @@ export function KanbanApp({
                       </span>
                     )}
                   </div>
+                  {activeProjectId &&
+                    editedTask &&
+                    turnQueue
+                      .filter(
+                        (item) =>
+                          item.taskId === editedTask.id && item.decision,
+                      )
+                      .map((item) => (
+                        <DecisionAnswer
+                          key={item.decision!.id}
+                          projectId={activeProjectId}
+                          taskId={item.taskId}
+                          decision={item.decision!}
+                          onAnswered={() =>
+                            setTurnQueue((current) =>
+                              current.filter(
+                                (row) => row.decision?.id !== item.decision!.id,
+                              ),
+                            )
+                          }
+                        />
+                      ))}
+                  {!isDemo && editedTask && editedTask.status !== 'shipped' && (
+                    <AgentOwnerEditor
+                      key={`${editedTask.id}:owner:${editedTask.agent?.id}:${editedTask.turn?.since}`}
+                      turn={editedTask.turn}
+                      unavailable={
+                        editedTask.agentState
+                          ? '已有 Agent 领取，请先释放认领。'
+                          : waitingLabel(editedTask.blockedBy) ||
+                            (editedTask.submission ||
+                            (editedTask.turn &&
+                              editedTask.turn.reason !== 'developing')
+                              ? '请先处理当前轮次或验收。'
+                              : undefined)
+                      }
+                      projectId={activeProjectId}
+                      taskId={editedTask.id}
+                      agent={editedTask.agent}
+                      onChanged={(agent, turn) => {
+                        setTasks((current) =>
+                          current.map((task) =>
+                            task.id === editedTask.id
+                              ? {
+                                  ...task,
+                                  agent: agent ?? undefined,
+                                  turn:
+                                    turn === undefined
+                                      ? task.turn
+                                      : (turn ?? undefined),
+                                }
+                              : task,
+                          ),
+                        );
+                      }}
+                    />
+                  )}
                   <AgentPresenceList sessions={editedTask?.agentPresence} />
                   {!isDemo && editedTask && activeProjectId && (
                     <StageReviewPanel
@@ -5868,23 +5932,6 @@ export function KanbanApp({
                           current.map((task) =>
                             task.id === editedTask.id
                               ? { ...task, brief }
-                              : task,
-                          ),
-                        );
-                      }}
-                    />
-                  )}
-                  {!isDemo && editedTask && editedTask.status !== 'shipped' && (
-                    <AgentOwnerEditor
-                      key={`${editedTask.id}:owner`}
-                      projectId={activeProjectId}
-                      taskId={editedTask.id}
-                      agent={editedTask.agent}
-                      onChanged={(agent) => {
-                        setTasks((current) =>
-                          current.map((task) =>
-                            task.id === editedTask.id
-                              ? { ...task, agent: agent ?? undefined }
                               : task,
                           ),
                         );
