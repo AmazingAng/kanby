@@ -93,7 +93,14 @@
           <view class="owner-row"><text class="field-label">负责人</text><text wx:for="{{task.owners}}" wx:key="id" class="owner-chip">{{item.name}}</text><text wx:if="{{task.due}}" class="due-label">{{task.due}} 截止</text></view>
           <view wx:for="{{task.agentPresence}}" wx:for-item="session" wx:key="id" class="agent-presence {{session.phase === 'waiting_human' || session.phase === 'attention' ? 'agent-attention' : ''}}"><text>{{session.userName}} 的 {{session.agentName}}</text><text> · {{session.label}}</text></view>
         </view>
-        <view wx:if="{{task.turn.note}}" class="handoff"><view class="handoff-label"><text class="handoff-dot" />交给你的下一步</view><text class="handoff-body" selectable="{{true}}">{{task.turn.note}}</text></view>
+        <view wx:if="{{decision}}" class="handoff">
+          <view class="handoff-label">{{decision.askedBy.label}} 等你决策</view>
+          <text class="handoff-body">{{decision.question}}</text>
+          <view class="caption">选择或答复后交还给提问者。追问请用评论。</view>
+          <button wx:for="{{decision.options}}" wx:key="*this" size="mini" disabled="{{busy || !detailReady}}" bindtap="answerDecision" data-id="{{decision.id}}" data-option="{{item}}">{{item}}</button>
+          <view class="composer"><textarea auto-height="{{true}}" maxlength="2000" placeholder="写下决定…" bindinput="inputDecision" value="{{decisionReply}}"/><button size="mini" disabled="{{busy || !detailReady || !decisionReply}}" bindtap="answerDecision" data-id="{{decision.id}}">答复并继续</button></view>
+        </view>
+        <view wx:elif="{{task.turn.note}}" class="handoff"><view class="handoff-label"><text class="handoff-dot" />交给你的下一步</view><text class="handoff-body" selectable="{{true}}">{{task.turn.note}}</text></view>
         <view class="detail-section">
           <view class="section-label">任务说明</view>
           <text class="description {{task.hasLongNote && !descriptionExpanded ? 'description-collapsed' : ''}}" selectable="{{true}}">{{task.note || '暂无说明'}}</text>

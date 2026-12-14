@@ -96,6 +96,86 @@ afterEach(() => {
 });
 
 describe('mini identity and member API', () => {
+  it('shows and answers only the current decision on mobile', async () => {
+    const token = await paired();
+    const agent = seedAgentToken(
+      db,
+      '11111111-1111-4111-8111-111111111111',
+      'a'.repeat(48),
+      'builder',
+    );
+    const taskId = 'task-00000001';
+    const asked = await agentTask(
+      agentRequest(
+        agent,
+        {
+          id: taskId,
+          action: 'ask',
+          question: 'Which?',
+          options: ['CSV', 'XLSX'],
+        },
+        'mini-ask',
+      ),
+    );
+    const {
+      data: { decision },
+    } = (await asked.json()) as { data: { decision: { id: string } } };
+    const details = async () =>
+      (
+        await tasks.GET(
+          request(
+            'tasks?projectId=project-1&taskId=' + taskId,
+            'GET',
+            undefined,
+            token,
+          ),
+        )
+      ).json();
+    expect(await details()).toMatchObject({
+      decision: { id: decision.id, options: ['CSV', 'XLSX'] },
+    });
+    const reply = () =>
+      tasks.POST(
+        request(
+          'tasks',
+          'POST',
+          {
+            action: 'answer',
+            taskId,
+            projectId: 'project-1',
+            decisionId: decision.id,
+            answer: 'CSV',
+          },
+          token,
+        ),
+      );
+    const empty = await tasks.POST(
+      request(
+        'tasks',
+        'POST',
+        {
+          action: 'answer',
+          taskId,
+          projectId: 'project-1',
+          decisionId: decision.id,
+          answer: '  ',
+        },
+        token,
+      ),
+    );
+    expect(empty.status).toBe(400);
+    expect((await reply()).status).toBe(200);
+    expect((await reply()).status).toBe(409);
+    expect(await details()).toMatchObject({
+      decision: null,
+      task: { turn: { kind: 'agent' } },
+    });
+    // A later unstructured handoff cannot surface the old question.
+    db.exec(
+      "UPDATE tasks SET turn_kind='member',turn_reason='awaiting_decision',turn_token_id=NULL,turn_since=turn_since+1",
+    );
+    expect(await details()).toMatchObject({ decision: null });
+  });
   it('fails closed without configuration and rejects invalid JSON before provider exchange', async () => {
     delete runtime.WEIXIN_MINI_APP_SECRET;
     expect((await login()).status).toBe(503);

@@ -40,6 +40,7 @@ export type ClientTurn = {
 };
 
 export type TurnQueueEntry = {
+  project?: { id: string; name: string; slug: string };
   type: 'turn' | 'mention' | 'review' | 'resubmit';
   review?: { id: string; title: string; state: string };
   submission?: {
@@ -78,14 +79,31 @@ const reasonTone: Record<TurnReason, string> = {
   awaiting_review: 'bg-child-accent/15 text-ink',
 };
 
-export function TurnChip({ turn }: { turn: ClientTurn }) {
+export function TurnChip({
+  turn,
+  claimed = false,
+  attempted = false,
+}: {
+  turn: ClientTurn;
+  claimed?: boolean;
+  attempted?: boolean;
+}) {
+  const label =
+    turn.kind === 'agent' &&
+    turn.tokenId &&
+    turn.reason === 'developing' &&
+    !claimed
+      ? attempted
+        ? '本轮已停止'
+        : '待接单'
+      : turn.reasonLabel;
   return (
     <div
       className={cn(
         'mt-3 flex min-w-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium',
         reasonTone[turn.reason],
       )}
-      aria-label={`轮到 ${turn.label}，${turn.reasonLabel}`}
+      aria-label={`轮到 ${turn.label}，${label}`}
     >
       {turn.kind === 'agent' ? (
         <Bot className="size-3 shrink-0" />
@@ -93,7 +111,7 @@ export function TurnChip({ turn }: { turn: ClientTurn }) {
         <UserRound className="size-3 shrink-0" />
       )}
       <span className="truncate">
-        轮到 {turn.label} · {turn.reasonLabel}
+        轮到 {turn.label} · {label}
       </span>
       <span className="ml-auto shrink-0 text-[10px] opacity-70">
         {waitingLabel(turn.since)}
@@ -164,14 +182,17 @@ export function TurnQueue({
                   currentUserId={currentUserId}
                   onOpen={onOpen}
                 />
-                {card.decision && projectId && onAnswered && (
-                  <DecisionAnswer
-                    projectId={projectId}
-                    taskId={card.taskId}
-                    decision={card.decision}
-                    onAnswered={() => onAnswered(card.taskId)}
-                  />
-                )}
+                {card.decision &&
+                  (card.project?.id || projectId) &&
+                  onAnswered && (
+                    <DecisionAnswer
+                      key={card.decision.id}
+                      projectId={(card.project?.id || projectId)!}
+                      taskId={card.taskId}
+                      decision={card.decision}
+                      onAnswered={() => onAnswered(card.taskId)}
+                    />
+                  )}
               </li>
             ))}
           </ul>
@@ -247,6 +268,11 @@ function TurnQueueCard({
     >
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-subtle">
+          {card.project && (
+            <span className="max-w-36 truncate rounded-md bg-ink/[0.06] px-1.5 py-0.5 font-medium text-ink">
+              {card.project.name}
+            </span>
+          )}
           <span>{card.ref}</span>
           <span>{description}</span>
           {card.mentionCount > 0 &&
@@ -282,7 +308,7 @@ function TurnQueueCard({
   );
 }
 
-function DecisionAnswer({
+export function DecisionAnswer({
   projectId,
   taskId,
   decision,
@@ -344,6 +370,9 @@ function DecisionAnswer({
           {decision.question}
         </span>
       </p>
+      <p className="text-[11px] leading-4 text-ink-subtle">
+        选中选项或答复后交还给提问者。追问请在卡片里发评论。
+      </p>
       {decision.options.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {decision.options.map((option) => (
@@ -361,15 +390,15 @@ function DecisionAnswer({
           ))}
         </div>
       )}
-      <form
-        className="flex gap-1.5"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void answer(reply);
-        }}
-      >
+      <div className="flex gap-1.5">
         <input
           aria-label="写一句答复"
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void answer(reply);
+            }
+          }}
           value={reply}
           disabled={saving}
           maxLength={MAX_DECISION_ANSWER_LENGTH}
@@ -380,14 +409,15 @@ function DecisionAnswer({
           className="h-7 min-w-0 flex-1 rounded-lg border border-ink/10 bg-card px-2 text-xs"
         />
         <Button
-          type="submit"
+          type="button"
+          onClick={() => void answer(reply)}
           size="sm"
           disabled={saving || !reply.trim()}
           className="h-7 rounded-lg bg-ink px-2.5 text-xs text-background"
         >
-          {saving ? <LoaderCircle className="animate-spin" /> : '答复'}
+          {saving ? <LoaderCircle className="animate-spin" /> : '答复并继续'}
         </Button>
-      </form>
+      </div>
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}

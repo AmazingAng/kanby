@@ -1,3 +1,4 @@
+import { waitingOnBlockerSql } from '@/lib/task-blockers';
 import { agentActiveSql } from '@/lib/agent-availability';
 import {
   stageSnapshotSql,
@@ -33,6 +34,7 @@ import {
   dispatchTaskEventNotifications,
   pendingSubmissionSql,
   submissionPendingError,
+  TaskSubmissionError,
   versionMatchesSql,
 } from '@/lib/task-submissions';
 
@@ -326,6 +328,7 @@ function isSelfMention(actor: CollabActor, mention: ResolvedTarget) {
 }
 
 export async function setTaskTurn(input: {
+  delegate?: { agentId: string | null; since: number | null };
   projectId: string;
   taskId: string;
   target: TurnTarget | null;
@@ -339,8 +342,20 @@ export async function setTaskTurn(input: {
   if (!context || context.archived_at !== null)
     throw new TurnTaskNotFoundError();
   const previous = mapTurn(context) ?? null;
-  const now = Date.now();
-  const target = input.target;
+  const now = Math.max(Date.now(), (context.turn_since ?? 0) + 1);
+  const { target, delegate } = input;
+  if (
+    delegate &&
+    (input.actor.source !== 'user' ||
+      target?.kind !== 'agent' ||
+      !target.tokenId ||
+      input.reason !== 'developing')
+  )
+    throw new TaskSubmissionError(
+      403,
+      'invalid_delegation',
+      '请由成员选择具体的开发 Agent',
+    );
   const reason = target ? (input.reason ?? 'developing') : null;
   const note = target
     ? input.note?.trim().slice(0, MAX_TURN_NOTE_LENGTH) || null
@@ -420,13 +435,24 @@ export async function setTaskTurn(input: {
           { availableAt: now },
         )
       : null;
+  // Check both the displayed state and live eligibility in the same write.
+  const guard = delegate
+    ? ` AND agent_id IS ? AND turn_since IS ?
+    AND status <> 'shipped' AND (turn_kind IS NULL OR turn_reason='developing')
+    AND NOT ${waitingOnBlockerSql('tasks')}
+    AND NOT EXISTS (SELECT 1 FROM task_agent_claims c WHERE c.task_id=tasks.id AND c.lease_expires_at>?)
+    AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=tasks.project_id AND pm.user_id=?)
+    AND EXISTS (SELECT 1 FROM agents a WHERE a.id=? AND a.sponsor_user_id=? AND a.project_id=tasks.project_id
+       AND ${agentActiveSql('a.id', 'tasks.project_id', true)})`
+    : '';
   const [change] = await db.batch([
     db
       .prepare(
-        `UPDATE tasks SET turn_kind = ?, turn_user_id = ?, turn_token_id = ?, turn_reason = ?, turn_note = ?, turn_since = ?
-         WHERE id = ? AND project_id = ? AND archived_at IS NULL AND NOT ${pendingSubmissionSql}`,
+        `UPDATE tasks SET ${delegate ? 'agent_id=?,' : ''} turn_kind = ?, turn_user_id = ?, turn_token_id = ?, turn_reason = ?, turn_note = ?, turn_since = ?
+         WHERE id = ? AND project_id = ? AND archived_at IS NULL AND NOT ${pendingSubmissionSql}${guard}`,
       )
       .bind(
+        ...(delegate ? [target!.tokenId] : []),
         target?.kind ?? null,
         target?.userId ?? null,
         target?.kind === 'agent' ? target.tokenId : null,
@@ -435,7 +461,40 @@ export async function setTaskTurn(input: {
         target ? now : null,
         input.taskId,
         input.projectId,
+        ...(delegate
+          ? [
+              delegate.agentId,
+              delegate.since,
+              now,
+              input.actor.userId,
+              target!.tokenId,
+              target!.userId,
+              now,
+            ]
+          : []),
       ),
+    ...(delegate
+      ? [
+          prepareTaskActivityStatement(
+            db,
+            {
+              projectId: input.projectId,
+              taskId: input.taskId,
+              kind: 'task.agent_assigned',
+              ...activityActor(input.actor),
+              summary: `${actorName} 委派给 ${targetLabelText}`,
+              metadata: {
+                agentId: target!.tokenId,
+                previousAgentId: delegate.agentId,
+                via: 'delegate',
+              },
+              createdAt: now,
+              correlationId: eventId,
+            },
+            { onlyIfPreviousStatementChanged: true },
+          ),
+        ]
+      : []),
     prepareTaskActivityStatement(
       db,
       {
@@ -460,6 +519,12 @@ export async function setTaskTurn(input: {
     ),
     ...(notification ? [notification] : []),
   ]);
+  if (!change?.meta.changes && delegate)
+    throw new TaskSubmissionError(
+      409,
+      'delegation_conflict',
+      '卡片已变化、正在处理或 Agent 无写权限，请刷新后重试。',
+    );
   if (!change?.meta.changes) throw submissionPendingError();
   const turn = await getTaskTurn(input.projectId, input.taskId);
   if (notification) await dispatchTaskEventNotifications();
@@ -948,6 +1013,8 @@ export async function listTurnQueue(input: {
           .prepare(
             `SELECT d.id, d.task_id, d.question, d.options, a.name AS agent_name, u.name AS sponsor_name
              FROM task_decisions d
+             JOIN tasks dt ON dt.id=d.task_id AND dt.project_id=d.project_id AND dt.turn_kind='member'
+               AND dt.turn_reason='awaiting_decision' AND dt.turn_since=d.created_at AND dt.turn_user_id=d.target_user_id
              LEFT JOIN agents a ON a.id = d.asker_agent_id
              LEFT JOIN users u ON u.id = a.sponsor_user_id
              WHERE d.project_id = ? AND d.target_user_id = ? AND d.status = 'open'

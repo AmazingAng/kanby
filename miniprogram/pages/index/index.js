@@ -98,6 +98,8 @@ Page({
     writing: false,
     loaded: false,
     reviews: [],
+    decision: null,
+    decisionReply: '',
     detailReady: false,
     selectedPreview: null,
     viewMode: 'queue',
@@ -186,6 +188,8 @@ Page({
   },
   clearDetail() {
     this.setData({
+      decision: null,
+      decisionReply: '',
       task: null,
       activity: [],
       nextCursor: null,
@@ -351,6 +355,7 @@ Page({
       }
       const content = {
         task: taskView(result.task),
+        decision: result.decision || null,
         reviews: (result.reviews || []).map((review) => ({
           ...review,
           canReview: this.data.projects.some((p) => p.id === context.projectId),
@@ -369,6 +374,10 @@ Page({
       while (cache.size > 20) cache.delete(cache.keys().next().value);
       this.setData({
         ...content,
+        decisionReply:
+          this.data.decision?.id === content.decision?.id
+            ? this.data.decisionReply
+            : '',
         selectedPreview: null,
         detailReady: true,
         loaded: true,
@@ -563,6 +572,31 @@ Page({
       !this.data.busy &&
       !this.data.writing
     );
+  },
+  inputDecision(event) {
+    this.setData({ decisionReply: event.detail.value });
+  },
+  async answerDecision(event) {
+    if (!this.canWrite()) return;
+    const decision = this.data.decision;
+    if (!decision || decision.id !== event.currentTarget.dataset.id) return;
+    const answer = (
+      event.currentTarget.dataset.option || this.data.decisionReply
+    ).trim();
+    if (!answer) return;
+    await this.run(async (context) => {
+      await this.requestTasks('tasks', 'POST', {
+        action: 'answer',
+        projectId: context.projectId,
+        taskId: context.taskId,
+        decisionId: decision.id,
+        answer,
+      });
+      if (this.isCurrent(context)) {
+        this.setData({ decision: null, decisionReply: '' });
+        await this.loadContent();
+      }
+    }, true);
   },
   async comment() {
     if (!this.canWrite()) return;

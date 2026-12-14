@@ -150,3 +150,53 @@ describe('turn panel', () => {
     ).toContain('现在没有在等你的卡');
   });
 });
+
+it('distinguishes a targeted development turn from a live claim', () => {
+  const target = {
+    ...turn,
+    tokenId: 'agent-1',
+    reason: 'developing' as const,
+    reasonLabel: '开发中',
+  };
+  const html = renderToStaticMarkup(<TurnChip turn={target} />);
+  expect(html).toContain('待接单');
+  expect(renderToStaticMarkup(<TurnChip turn={target} attempted />)).toContain(
+    '本轮已停止',
+  );
+  expect(
+    renderToStaticMarkup(<TurnChip turn={target} claimed />),
+  ).not.toContain('待接单');
+});
+it('shows project context, explicit decisions and discussion guidance', () => {
+  const item = {
+    type: 'turn' as const,
+    taskId: 'a',
+    title: 'Export',
+    ref: 'KANBY-2',
+    status: 'building',
+    since: now,
+    turn: {
+      ...turn,
+      kind: 'member' as const,
+      reason: 'awaiting_decision' as const,
+    },
+    mention: null,
+    project: { id: 'p', name: 'Test Project', slug: 'project' },
+    decision: {
+      id: 'd',
+      question: 'Which?',
+      options: ['CSV'],
+      askedBy: 'Builder',
+    },
+  };
+  const html = renderToStaticMarkup(
+    <TurnQueue
+      items={[item]}
+      currentUserId="user-2"
+      onOpen={() => {}}
+      onAnswered={() => {}}
+    />,
+  );
+  for (const text of ['Test Project', 'Which?', 'CSV', '答复并继续', '评论'])
+    expect(html).toContain(text);
+});

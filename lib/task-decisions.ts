@@ -157,7 +157,7 @@ export async function askDecision(input: {
   const [task, target] = await Promise.all([
     db
       .prepare(
-        `SELECT t.id, t.task_number, t.title, t.status, t.archived_at, p.slug AS project_slug
+        `SELECT t.id, t.task_number, t.title, t.status, t.archived_at,t.turn_since, p.slug AS project_slug
          FROM tasks t JOIN projects p ON p.id = t.project_id
          WHERE t.id = ? AND t.project_id = ?`,
       )
@@ -166,6 +166,7 @@ export async function askDecision(input: {
         id: string;
         task_number: number | null;
         title: string;
+        turn_since: number | null;
         status: string;
         archived_at: number | null;
         project_slug: string | null;
@@ -183,7 +184,7 @@ export async function askDecision(input: {
   if (!target)
     throw new DecisionError(400, 'invalid_target', '请向项目成员提问');
   const decisionId = crypto.randomUUID();
-  const now = Date.now();
+  const now = Math.max(Date.now(), (task.turn_since ?? 0) + 1);
   const askedBy = agentLabel(actor.userName, actor.agentName ?? 'Agent');
   const note = decisionNote(question, input.options);
   // The turn change gates everything else: its event exists only when the
@@ -195,9 +196,12 @@ export async function askDecision(input: {
         `UPDATE tasks SET turn_kind = 'member', turn_user_id = ?, turn_token_id = NULL,
            turn_reason = 'awaiting_decision', turn_note = ?, turn_since = ?
          WHERE id = ? AND project_id = ? AND archived_at IS NULL AND status <> 'shipped'
-           AND NOT ${pendingSubmissionSql}`,
+           AND NOT ${pendingSubmissionSql}
+           AND NOT EXISTS (SELECT 1 FROM task_decisions d WHERE d.task_id=tasks.id
+             AND d.status='open' AND d.asker_agent_id<>? AND d.created_at=tasks.turn_since
+             AND tasks.turn_kind='member' AND tasks.turn_reason='awaiting_decision')`,
       )
-      .bind(targetUserId, note, now, taskId, projectId),
+      .bind(targetUserId, note, now, taskId, projectId, agentId),
     prepareTaskActivityStatement(
       db,
       {
@@ -270,6 +274,18 @@ export async function askDecision(input: {
       { availableAt: now },
     ),
   ]);
+  if (
+    !turn?.meta.changes &&
+    (await db
+      .prepare("SELECT 1 FROM task_decisions WHERE task_id=? AND status='open'")
+      .bind(taskId)
+      .first())
+  )
+    throw new DecisionError(
+      409,
+      'decision_pending',
+      '已有 Agent 正在等待决策，请等答复后再提问',
+    );
   if (!turn?.meta.changes)
     throw new DecisionError(
       409,
@@ -461,15 +477,27 @@ export async function answerDecision(input: {
       'invalid_answer',
       `答复不能为空，且不超过 ${MAX_DECISION_ANSWER_LENGTH} 字`,
     );
-  const now = Date.now();
+  const now = Math.max(Date.now(), decision.createdAt + 1);
   const answeredEvent = crypto.randomUUID();
   const statements = [
     db
       .prepare(
         `UPDATE task_decisions SET status = 'answered', answer = ?, answered_by = ?, answered_at = ?
-         WHERE id = ? AND project_id = ? AND status = 'open'`,
+         WHERE id = ? AND project_id = ? AND status = 'open'
+         AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=task_decisions.task_id AND t.project_id=task_decisions.project_id
+           AND t.turn_kind='member' AND t.turn_user_id=task_decisions.target_user_id AND t.turn_reason='awaiting_decision'
+           AND t.turn_since=task_decisions.created_at AND t.archived_at IS NULL AND t.status<>'shipped')
+         AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=task_decisions.project_id AND m.user_id=?
+           AND (m.user_id=task_decisions.target_user_id OR m.role='owner'))`,
       )
-      .bind(answer, input.user.id, now, decision.id, input.projectId),
+      .bind(
+        answer,
+        input.user.id,
+        now,
+        decision.id,
+        input.projectId,
+        input.user.id,
+      ),
     prepareTaskActivityStatement(
       db,
       {
@@ -505,69 +533,4 @@ export async function answerDecision(input: {
   if (!updated?.meta.changes)
     throw new DecisionError(409, 'decision_closed', '这个决策已经答复或取消');
   return getDecision(input.projectId, decision.id);
-}
-
-/**
- * A member's comment on a card that an agent handed to them for a decision
- * or an unblock answers it: their open decisions on the card take the comment
- * as the answer, and the turn returns to the agent that handed it over.
- * Returns whether the turn went back.
- */
-export async function answerByComment(input: {
-  projectId: string;
-  taskId: string;
-  user: Responder;
-  body: string;
-}) {
-  await ensureSchema();
-  const db = database();
-  // The agent that put the card in this member's hands: the agent event
-  // recorded at the moment the current turn began.
-  const waiting = await db
-    .prepare(
-      `SELECT e.actor_id AS agent_id FROM tasks t
-       JOIN task_events e ON e.task_id = t.id AND e.project_id = t.project_id
-         AND e.created_at = t.turn_since AND e.source = 'agent'
-         AND e.kind IN ('turn.changed', 'decision.asked')
-       WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL AND t.status <> 'shipped'
-         AND t.turn_kind = 'member' AND t.turn_user_id = ?
-         AND t.turn_reason IN ('awaiting_decision', 'blocked')
-       ORDER BY e.id LIMIT 1`,
-    )
-    .bind(input.taskId, input.projectId, input.user.id)
-    .first<{ agent_id: string | null }>();
-  if (!waiting?.agent_id) return false;
-  const now = Date.now();
-  const body = input.body.slice(0, MAX_DECISION_ANSWER_LENGTH);
-  const returned = await returnTurnStatements(db, {
-    projectId: input.projectId,
-    taskId: input.taskId,
-    agentId: waiting.agent_id,
-    holderId: input.user.id,
-    responder: input.user,
-    note: `${input.user.name} 回复：${body}`,
-    now,
-    afterChange: false,
-  });
-  if (!returned.length) return false;
-  const [turn] = await db.batch([
-    ...returned,
-    db
-      .prepare(
-        `UPDATE task_decisions SET status = 'answered', answer = ?, answered_by = ?, answered_at = ?
-         WHERE task_id = ? AND project_id = ? AND target_user_id = ? AND status = 'open'
-           AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND turn_since = ? AND turn_reason = 'developing')`,
-      )
-      .bind(
-        body,
-        input.user.id,
-        now,
-        input.taskId,
-        input.projectId,
-        input.user.id,
-        input.taskId,
-        now,
-      ),
-  ]);
-  return Boolean(turn?.meta.changes);
 }

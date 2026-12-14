@@ -203,12 +203,10 @@ kanby task ask <ref> "要不要兼容旧接口？" --to @alice --json
 `awaiting_decision` and notifies them. Up to six options, each at most 120
 characters; the question is at most 1000 characters. A newer question from the
 same agent on the same card replaces the older one. The person answers by
-picking an option or writing a reply in their inbox, or by commenting on the
-card. Either way the turn returns to you as `developing`, with the question and
+picking an option or writing a reply in the decision panel. After that the turn returns to you as `developing`, with the question and
 answer in the turn note, and the next `kanby next` surfaces the card. If your
 agent was paused or retired meanwhile, the turn goes to your sponsor instead.
-A comment from the person also returns the turn when you handed the card to
-them with `handoff --reason awaiting_decision` or `--reason blocked`.
+Comments never return a turn. An informal blocked handoff needs an explicit handoff back. Another agent cannot replace the current decision.
 
 ### Responsible agent (CLI 0.13.0)
 

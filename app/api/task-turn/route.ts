@@ -3,6 +3,8 @@ import {
   getSessionUser,
   isSameOriginMutation,
 } from '@/lib/auth';
+import { delegationSchema } from '@/lib/task-command-schema';
+import { getTaskById } from '@/lib/db';
 import { runTaskCommand } from '@/lib/task-commands';
 import { TaskSubmissionError } from '@/lib/task-submissions';
 import { getProjectRole, taskBelongsToProject } from '@/lib/db';
@@ -61,6 +63,20 @@ export async function POST(request: Request) {
   const projectId = typeof body.projectId === 'string' ? body.projectId : '';
   const taskId = typeof body.taskId === 'string' ? body.taskId : '';
   const target = parseTarget(body.to);
+  const delegation = delegationSchema.optional().safeParse(body.delegate);
+  if (
+    !delegation.success ||
+    (delegation.data &&
+      (!target ||
+        target === 'invalid' ||
+        target.kind !== 'agent' ||
+        !target.tokenId ||
+        body.reason !== 'developing'))
+  )
+    return Response.json(
+      { error: '请选择具体的 Agent 并刷新卡片。' },
+      { status: 400 },
+    );
   const note = typeof body.note === 'string' ? body.note.trim() : '';
   if (
     !projectId ||
@@ -85,6 +101,7 @@ export async function POST(request: Request) {
       { kind: 'human', user },
       {
         type: 'handoff',
+        delegate: delegation.data,
         taskId,
         target,
         reason: target && isTurnReason(body.reason) ? body.reason : null,
@@ -96,6 +113,13 @@ export async function POST(request: Request) {
         { error: 'Target is not a project member or agent' },
         { status: 400 },
       );
+    if (delegation.data) {
+      const task = await getTaskById(projectId, taskId);
+      return Response.json({
+        agent: task?.agent ?? null,
+        turn: task?.turn ?? null,
+      });
+    }
     return Response.json({ turn: result.turn, rejected: result.rejected });
   } catch (error) {
     if (error instanceof TaskSubmissionError)

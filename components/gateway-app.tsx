@@ -18,6 +18,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { AppHeader, type AppUser } from '@/components/kanby-shell';
+import { TurnQueue, type TurnQueueEntry } from '@/components/turn-panel';
+import { workspacePoll } from '@/lib/workspace-poll';
 import { cn } from '@/lib/utils';
 
 type ProjectSummary = {
@@ -33,6 +35,93 @@ type ProjectSummary = {
 
 function boardPath(project: ProjectSummary) {
   return `/${encodeURIComponent(project.slug)}/board`;
+}
+
+function WorkspaceInbox({
+  projects,
+  user,
+}: {
+  projects: ProjectSummary[];
+  user: AppUser;
+}) {
+  const [feeds, setFeeds] = useState<Record<string, TurnQueueEntry[] | null>>(
+    {},
+  );
+  useEffect(() => {
+    const stops = projects.map((project) =>
+      workspacePoll<{ items: TurnQueueEntry[] }>(
+        '/api/turns?projectId=' + encodeURIComponent(project.id),
+        ({ items }) =>
+          setFeeds((prev) => ({
+            ...prev,
+            [project.id]: items.map((item) => ({ ...item, project })),
+          })),
+        () => setFeeds((prev) => ({ ...prev, [project.id]: null })),
+        { conditional: true, minMs: 30000, maxMs: 120000 },
+      ),
+    );
+    return () => stops.forEach((stop) => stop());
+  }, [projects]);
+  const items = projects.flatMap((p) => feeds[p.id] ?? []);
+  const loading = projects.some((p) => feeds[p.id] === undefined);
+  const failed = projects.filter((p) => feeds[p.id] === null);
+  return (
+    <section className="mt-8" aria-label="跨项目待办">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-sm font-semibold">轮到我</h2>
+        <span className="text-xs text-ink-subtle">
+          {loading
+            ? '正在同步…'
+            : `来自 ${projects.length - failed.length} 个项目`}
+        </span>
+      </div>
+      {failed.map((project) => (
+        <p
+          role="alert"
+          key={project.id}
+          className="mb-2 text-xs text-destructive"
+        >
+          {project.name} 的待办未能同步。
+          <a className="underline" href={boardPath(project)}>
+            打开项目
+          </a>
+        </p>
+      ))}
+      {items.length ? (
+        <TurnQueue
+          currentUserId={user.id}
+          items={items}
+          onOpen={(id) => {
+            const project = projects.find((p) =>
+              feeds[p.id]?.some((i) => i.taskId === id),
+            );
+            if (project)
+              window.location.assign(
+                boardPath(project) + '?task=' + encodeURIComponent(id),
+              );
+          }}
+          onAnswered={(id) =>
+            setFeeds((prev) =>
+              Object.fromEntries(
+                Object.entries(prev).map(([key, entries]) => [
+                  key,
+                  entries?.filter((e) => e.taskId !== id || !e.decision) ??
+                    null,
+                ]),
+              ),
+            )
+          }
+        />
+      ) : (
+        !loading &&
+        !failed.length && (
+          <p className="rounded-2xl border border-dashed border-ink/15 p-5 text-sm text-ink-subtle">
+            现在没有在等你的卡。
+          </p>
+        )
+      )}
+    </section>
+  );
 }
 
 export function GatewayApp() {
@@ -155,7 +244,7 @@ export function GatewayApp() {
               欢迎回来，{user.name.split(' ')[0]}。
             </h1>
             <p className="mt-3 text-sm text-ink-subtle">
-              选择一个项目，继续把事情做出来。
+              查看各项目的待办，回答问题或验收交付。
             </p>
           </div>
           <Button
@@ -176,6 +265,9 @@ export function GatewayApp() {
           </button>
         )}
 
+        {projects.length > 0 && (
+          <WorkspaceInbox projects={projects} user={user} />
+        )}
         <section
           className="mt-8 grid grid-cols-3 gap-2 sm:gap-3"
           aria-label="工作区概览"

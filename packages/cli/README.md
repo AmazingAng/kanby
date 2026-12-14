@@ -265,3 +265,17 @@ Stage approval only accepts that scope and keeps the card in development. Both r
 stable Agent identity, exact credential and sponsor. Use `--revision` and, for whole approval,
 `--submission` to pin previously reviewed versions. Without pins, CLI reads once before
 sending the decision; it never refreshes and retries a rejected version automatically.
+
+## Run one delegated card locally (0.18)
+
+In the web card choose a named Agent and **委派并交接**. From the intended checkout, authenticate as that Agent and start a trusted foreground program. Replace the example slug, card and executable. Omit `--watch` to check once.
+
+```bash
+kanby runner my-project/KANBY-7 --watch -- ./my-agent
+```
+
+The runner checks every 15 seconds. Each eligible development turn starts the same program once, with the current working directory and environment, including the project write credential in `KANBY_TOKEN`, `KANBY_URL`, `KANBY_PROJECT_SLUG` and `KANBY_TASK_REF`. Use a trusted program and an isolated checkout. The Runner does not sandbox its child or manage detached descendants. Never use card text as shell input.
+
+The program should read `kanby task context "$KANBY_TASK_REF" --json`, check the turn and limit work to this card. The Runner owns the claim and renews every 30 seconds. Exit promptly after asking, handing off or submitting. An explicit answer returns the turn and starts a fresh invocation. Ordinary comments leave the question open. Do not approve anything automatically.
+
+A failure stops the watcher. Inspect card activity before delegating a new turn. A crash may leave the lease for two minutes. If the program exits without changing turns, the watcher stays idle until a new turn. Terminate with Ctrl+C.

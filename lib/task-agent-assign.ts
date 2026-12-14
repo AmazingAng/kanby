@@ -1,3 +1,4 @@
+import { agentActiveSql } from '@/lib/agent-availability';
 import type { AgentIdentity } from '@/lib/agent';
 import type { AuthUser } from '@/lib/auth';
 import { database, ensureSchema, getTaskById } from '@/lib/db';
@@ -155,6 +156,7 @@ export type AssignableAgent = {
   label: string;
   status: 'active' | 'paused';
   sponsorUserId: string;
+  canDelegate: boolean;
 };
 
 /** The project's agents a member may make responsible for a card. */
@@ -164,15 +166,16 @@ export async function listAssignableAgents(
   await ensureSchema();
   const result = await database()
     .prepare(
-      `SELECT a.id, a.name, a.status, a.sponsor_user_id, u.name AS sponsor_name
+      `SELECT a.id, a.name, a.status, a.sponsor_user_id, u.name AS sponsor_name, ${agentActiveSql('a.id', 'a.project_id', true)} AS writable
        FROM agents a
        JOIN project_members pm ON pm.project_id = a.project_id AND pm.user_id = a.sponsor_user_id
        JOIN users u ON u.id = a.sponsor_user_id
        WHERE a.project_id = ? AND a.status <> 'retired'
        ORDER BY u.name, a.name, a.id`,
     )
-    .bind(projectId)
+    .bind(Date.now(), projectId)
     .all<{
+      writable: number;
       id: string;
       name: string;
       status: 'active' | 'paused';
@@ -185,5 +188,6 @@ export async function listAssignableAgents(
     label: agentLabel(row.sponsor_name, row.name),
     status: row.status,
     sponsorUserId: row.sponsor_user_id,
+    canDelegate: Boolean(row.writable),
   }));
 }

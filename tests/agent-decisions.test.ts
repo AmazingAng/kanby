@@ -199,30 +199,26 @@ describe('structured decisions', () => {
     ).toBe('invalid_decision');
   });
 
-  it('treats a comment as the answer and returns the turn', async () => {
-    const asked = await act('ask', { question: 'Keep the old endpoint?' });
+  it('keeps discussion separate from an explicit decision', async () => {
+    const asked = await act('ask', { question: 'CSV or XLSX?' });
     const id = asked.body.data!.decision!.id;
-    // Bob's comment answers nothing: the turn is Alice's.
-    expect((await comment('bob', 'I would keep it')).turnReturned).toBe(false);
-    expect(card()).toMatchObject({ turn_reason: 'awaiting_decision' });
-
-    expect(
-      (await comment('alice', 'Keep it for one release')).turnReturned,
-    ).toBe(true);
-    expect(decision(id)).toMatchObject({
-      status: 'answered',
-      answer: 'Keep it for one release',
-    });
+    for (const who of ['bob', 'alice'] as const) {
+      expect((await comment(who, '先别动，成本多少？')).turnReturned).toBe(
+        false,
+      );
+      expect(decision(id)).toMatchObject({ status: 'open', answer: null });
+      expect(card()).toMatchObject({ turn_reason: 'awaiting_decision' });
+    }
+    expect((await answer('alice', id, 'CSV')).status).toBe(200);
+    expect(decision(id)).toMatchObject({ status: 'answered', answer: 'CSV' });
     expect(card()).toMatchObject({
       turn_kind: 'agent',
       turn_token_id: agentId,
       turn_reason: 'developing',
     });
-    // Once the turn is back, further comments change nothing.
     expect((await comment('alice', 'Thanks')).turnReturned).toBe(false);
   });
-
-  it('returns a blocked handoff when the person replies on the card', async () => {
+  it('does not unblock a handoff by commenting', async () => {
     expect(
       (
         await act('handoff', {
@@ -232,16 +228,35 @@ describe('structured decisions', () => {
         })
       ).status,
     ).toBe(200);
-    expect(card()).toMatchObject({ turn_user_id: 'user-2' });
-    expect((await comment('bob', 'Added them to the vault')).turnReturned).toBe(
-      true,
-    );
+    expect((await comment('bob', 'Still blocked')).turnReturned).toBe(false);
     expect(card()).toMatchObject({
-      turn_kind: 'agent',
-      turn_token_id: agentId,
-      turn_reason: 'developing',
+      turn_kind: 'member',
+      turn_user_id: 'user-2',
+      turn_reason: 'blocked',
     });
-    expect(String(card().turn_note)).toContain('Added them to the vault');
+  });
+  it('prevents a second agent stealing a decision or a stale answer reclaiming the turn', async () => {
+    const id = (await act('ask', { question: 'CSV?' })).body.data!.decision!.id;
+    const peer = seedAgentToken(
+      database,
+      '22222222-2222-4222-8222-222222222222',
+      'b'.repeat(48),
+      'reviewer',
+    );
+    expect(
+      (
+        await PATCH(
+          agentRequest(
+            peer,
+            { id: taskId, action: 'ask', question: 'Keep API?' },
+            'other-key',
+          ),
+        )
+      ).status,
+    ).toBe(409);
+    database.exec('UPDATE tasks SET turn_since=1');
+    expect((await answer('alice', id, 'CSV')).status).toBe(409);
+    expect(decision(id)).toMatchObject({ status: 'open' });
   });
 
   it('does not return a turn a member handed over', async () => {

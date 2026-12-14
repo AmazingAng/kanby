@@ -138,6 +138,65 @@ describe('responsible agent', () => {
       )
       .all(taskId) as Array<{ source: string; metadata: string }>;
 
+  const delegate = async (tokenId = builderId, since: number | null = null) => {
+    const { POST } = await import('@/app/api/task-turn/route');
+    return POST(
+      await web('bob', '/api/task-turn', 'POST', {
+        taskId,
+        projectId: 'project-1',
+        to: { kind: 'agent', userId: 'user-1', tokenId },
+        reason: 'developing',
+        note: '实现搜索',
+        delegate: { since, agentId: null },
+      }),
+    );
+  };
+  it.each(['ideas', 'building'])(
+    'delegates %s to one exact agent across sponsors',
+    async (status) => {
+      database.exec(
+        `UPDATE tasks SET status='${status}',turn_kind='member',turn_reason='developing',turn_user_id='user-2',turn_since=123`,
+      );
+      expect((await delegate(builderId, 123)).status).toBe(200);
+      expect(owner()).toBe(builderId);
+      expect(await next(builder)).toEqual([[taskId, 'turn']]);
+      expect(await next(reviewer)).toEqual([]);
+      expect((await listTasks('project-1'))[0]?.turn).toMatchObject({
+        tokenId: builderId,
+        note: '实现搜索',
+      });
+      expect(assignedEvents()).toHaveLength(1);
+    },
+  );
+  it('commits just one racing delegation', async () => {
+    const results = await Promise.all([delegate(), delegate(reviewerId)]);
+    expect(results.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+      200, 409,
+    ]);
+    expect(assignedEvents()).toHaveLength(1);
+    expect((await listTasks('project-1'))[0]?.turn?.tokenId).toBe(owner());
+  });
+  it.each([
+    "UPDATE agent_tokens SET scopes='task:read'",
+    "UPDATE tasks SET status='shipped'",
+    "UPDATE tasks SET turn_kind='member',turn_reason='blocked',turn_user_id='user-1'",
+    "UPDATE tasks SET agent_id='" + reviewerId + "'",
+    "UPDATE tasks SET turn_kind='member',turn_reason='awaiting_decision',turn_user_id='user-1'",
+    'UPDATE agent_tokens SET revoked_at=1',
+  ])('refuses unsafe delegation %s', async (sql) => {
+    database.exec(sql);
+    const before = owner();
+    expect((await delegate()).status).toBe(409);
+    expect(owner()).toBe(before);
+    expect(assignedEvents()).toHaveLength(0);
+  });
+  it('does not take over a live claim or accept a malformed delegate', async () => {
+    expect((await delegate('')).status).toBe(400);
+    await act(reviewer, 'claim');
+    expect((await delegate()).status).toBe(409);
+    expect(owner()).toBe(reviewerId);
+  });
+
   it('makes the first claiming agent responsible and keeps it after the lease', async () => {
     const claimed = await act(builder, 'claim');
     expect(claimed.status).toBe(200);
