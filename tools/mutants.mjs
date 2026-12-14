@@ -4,6 +4,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Runner stops a program that outlives its turn',
+    file: 'packages/cli/bin/runner.js',
+    from: 'if (error?.status === 409) {',
+    to: 'if (false) {',
+    test: 'tests/runner-cli.test.ts',
+    testName: 'stops a program that keeps running',
+  },
+  {
     name: 'Runner requires the exact agent turn',
     file: 'app/api/v1/runner/route.ts',
     from: 'turn_token_id=agent_id',
