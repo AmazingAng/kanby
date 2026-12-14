@@ -447,6 +447,11 @@ export async function answerDecision(input: {
   taskId?: string;
   user: Responder;
   answer: string;
+  /**
+   * The answer was a comment on the card. The agent gets it as written and
+   * judges whether it answers the question, asks again or pauses.
+   */
+  viaComment?: boolean;
 }) {
   await ensureSchema();
   const db = database();
@@ -510,9 +515,13 @@ export async function answerDecision(input: {
         actorName: input.user.name,
         actorLogin: input.user.login,
         actorAvatarUrl: input.user.avatarUrl,
-        summary: `${input.user.name} 答复了 ${decision.askedBy.label} 的问题`,
+        summary: `${input.user.name} ${input.viaComment ? '在评论中' : ''}答复了 ${decision.askedBy.label} 的问题`,
         body: answer,
-        metadata: { decisionId: decision.id, question: decision.question },
+        metadata: {
+          decisionId: decision.id,
+          question: decision.question,
+          ...(input.viaComment ? { via: 'comment' } : {}),
+        },
         createdAt: now,
       },
       { onlyIfPreviousStatementChanged: true },
@@ -524,7 +533,9 @@ export async function answerDecision(input: {
       // The person who was asked holds the turn, even when an owner answers.
       holderId: decision.targetUserId,
       responder: input.user,
-      note: `问题：${decision.question}\n答复：${answer}`,
+      note: input.viaComment
+        ? `问题：${decision.question}\n${input.user.name} 在卡片上评论：${answer}\n（评论可能是答复、追问或暂停，请按内容处理）`
+        : `问题：${decision.question}\n答复：${answer}`,
       now,
       afterChange: true,
     })),
@@ -533,4 +544,88 @@ export async function answerDecision(input: {
   if (!updated?.meta.changes)
     throw new DecisionError(409, 'decision_closed', '这个决策已经答复或取消');
   return getDecision(input.projectId, decision.id);
+}
+
+/**
+ * A comment from the member an agent handed the card to, for a decision or an
+ * unblock, hands it back. The agent reads the comment and decides whether it
+ * answers the question, asks something new or pauses: a follow-up costs one
+ * round trip, while a reply nobody counts would leave the card stalled.
+ * An open decision bound to the current turn takes the comment as its answer.
+ * Returns whether the turn went back.
+ */
+export async function answerByComment(input: {
+  projectId: string;
+  taskId: string;
+  user: Responder;
+  body: string;
+}) {
+  await ensureSchema();
+  const db = database();
+  const body = input.body.trim().slice(0, MAX_DECISION_ANSWER_LENGTH);
+  if (!body) return false;
+  const waiting = await db
+    .prepare(
+      `SELECT t.turn_reason, t.turn_since,
+         (SELECT d.id FROM task_decisions d WHERE d.task_id = t.id AND d.project_id = t.project_id
+            AND d.status = 'open' AND d.target_user_id = t.turn_user_id AND d.created_at = t.turn_since
+          ORDER BY d.id LIMIT 1) AS decision_id,
+         (SELECT e.actor_id FROM task_events e WHERE e.task_id = t.id AND e.project_id = t.project_id
+            AND e.created_at = t.turn_since AND e.source = 'agent'
+            AND e.kind IN ('turn.changed', 'decision.asked')
+          ORDER BY e.id LIMIT 1) AS agent_id
+       FROM tasks t
+       WHERE t.id = ? AND t.project_id = ? AND t.archived_at IS NULL AND t.status <> 'shipped'
+         AND t.turn_kind = 'member' AND t.turn_user_id = ?
+         AND t.turn_reason IN ('awaiting_decision', 'blocked')`,
+    )
+    .bind(input.taskId, input.projectId, input.user.id)
+    .first<{
+      turn_reason: string;
+      turn_since: number;
+      decision_id: string | null;
+      agent_id: string | null;
+    }>();
+  if (!waiting) return false;
+  if (waiting.decision_id) {
+    try {
+      await answerDecision({
+        projectId: input.projectId,
+        decisionId: waiting.decision_id,
+        taskId: input.taskId,
+        user: input.user,
+        answer: body,
+        viaComment: true,
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof DecisionError) return false;
+      throw error;
+    }
+  }
+  // A handoff for a decision or an unblock without a structured question.
+  if (!waiting.agent_id) return false;
+  const now = Math.max(Date.now(), waiting.turn_since + 1);
+  const returned = await returnTurnStatements(db, {
+    projectId: input.projectId,
+    taskId: input.taskId,
+    agentId: waiting.agent_id,
+    holderId: input.user.id,
+    responder: input.user,
+    note: `${input.user.name} 在卡片上评论：${body}\n（评论可能是答复、追问或暂停，请按内容处理）`,
+    now,
+    afterChange: true,
+  });
+  if (!returned.length) return false;
+  // The guard matches only the turn the comment was written against, so a
+  // newer turn is never taken back.
+  const [, turn] = await db.batch([
+    db
+      .prepare(
+        'UPDATE tasks SET turn_since = turn_since WHERE id = ? AND project_id = ? AND turn_since = ?',
+      )
+      .bind(input.taskId, input.projectId, waiting.turn_since),
+    ...returned,
+  ]);
+  return Boolean(turn?.meta.changes);
 }
