@@ -263,6 +263,7 @@ describe('task archive and permanent deletion', () => {
     applyMigrationFile(database, '0046_task_agent_owner.sql');
     applyMigrationFile(database, '0048_task_dependencies.sql');
     applyMigrationFile(database, '0049_task_brief.sql');
+    applyMigrationFile(database, '0050_report_attachments.sql');
     expect((await listTasks('project-1'))[0]).toMatchObject({
       id: active.id,
       status: 'ideas',

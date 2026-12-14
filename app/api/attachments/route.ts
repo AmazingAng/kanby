@@ -12,6 +12,8 @@ import {
 import {
   attachmentDownloadResponse,
   attachmentFile,
+  attachmentPreviewResponse,
+  attachmentPurpose,
   readAttachmentForm,
   storeTaskAttachment,
 } from '@/lib/attachments';
@@ -32,12 +34,17 @@ const formErrors = {
 
 export async function GET(request: Request) {
   const user = await getSessionUser(request);
-  const id = new URL(request.url).searchParams.get('id')?.trim() ?? '';
+  const params = new URL(request.url).searchParams;
+  const id = params.get('id')?.trim() ?? '';
   if (!user || !id)
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   const attachment = await getTaskAttachment(id);
   if (!attachment || !(await getProjectRole(attachment.projectId, user.id)))
     return Response.json({ error: 'Not found' }, { status: 404 });
+  if (params.get('preview') === '1') {
+    const preview = await attachmentPreviewResponse(attachment);
+    if (preview) return preview;
+  }
   return (
     (await attachmentDownloadResponse(attachment)) ??
     Response.json({ error: 'Not found' }, { status: 404 })
@@ -60,7 +67,8 @@ export async function POST(request: Request) {
   const projectId = typeof projectValue === 'string' ? projectValue.trim() : '';
   const taskId = typeof taskValue === 'string' ? taskValue.trim() : '';
   const file = attachmentFile(form.get('file'));
-  if (!projectId || !taskId || !file.ok) {
+  const purpose = attachmentPurpose(form.get('purpose'));
+  if (!projectId || !taskId || !file.ok || !purpose) {
     return Response.json(
       { error: 'Invalid attachment' },
       { status: !file.ok && file.reason === 'too_large' ? 413 : 400 },
@@ -76,10 +84,16 @@ export async function POST(request: Request) {
     taskId,
     file: file.file,
     createdBy: user.id,
+    purpose,
   });
   if (!attachment)
     return Response.json(
-      { error: 'Attachment limit reached' },
+      {
+        error:
+          purpose === 'report'
+            ? 'Report storage limit reached'
+            : 'Attachment limit reached',
+      },
       { status: 409 },
     );
   return Response.json({ attachment }, { status: 201 });

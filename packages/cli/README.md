@@ -118,6 +118,33 @@ saves to the attachment's name in the current directory unless `--output` is set
 and refuses to overwrite an existing file unless `--force` is passed. Agent
 Tokens cannot delete attachments; remove them in the Kanby web app.
 
+### Acceptance reports (CLI 0.17.0+)
+
+A report is a file that shows the result of a check: a test report, a
+screenshot, a log, a Markdown summary or a self-contained HTML page. Upload it
+and link it into the acceptance step in one command:
+
+```bash
+kanby task submit <ref> --note "<what to check>" --report ./report.html
+kanby task approve <ref> --note "<what you verified>" --report ./e2e.md
+kanby task checklist check <ref> 2 --evidence "E2E passes" --report ./e2e.html
+kanby task evidence add <ref> "Load test" --report ./load.pdf
+kanby task attach <ref> --report ./report.html   # upload only; prints attachment:<id>
+```
+
+Each `--report` (repeatable) is uploaded as a report of the card and added to
+that command's evidence as `attachment:<id>`. Reports do not count toward the
+10 files of a card; all report versions of a card share 50 MB, and each file is
+at most 10 MB. A report with the same name as an earlier one becomes its next
+version; the earlier version stays, so past submissions keep pointing at what
+they were checked against. Reports are not part of the delivery snapshot, so a
+reviewer can attach one while approving without making the delivery stale.
+Evidence that names an `attachment:<id>` not on the card is rejected with
+`400 unknown_attachment`. If the command fails after the upload, the error
+names the `--evidence attachment:<id>` to retry with instead of uploading again.
+In the web app, images, PDF, Markdown, text and HTML reports open in the page;
+HTML runs sandboxed without access to Kanby or the network.
+
 `kanby task archive <ref> --reason duplicate` prints a link for human confirmation in Kanby. Use `cancelled` or `duplicate` for unfinished work. The default for an accepted card is `accepted`. The Web archive shows the reason and offers restore.
 
 Task tags are `产品`, `设计`, `代码`, or `增长`.

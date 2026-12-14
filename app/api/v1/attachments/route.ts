@@ -9,8 +9,11 @@ import {
 import {
   attachmentDownloadResponse,
   attachmentFile,
+  attachmentPreviewResponse,
+  attachmentPurpose,
   MAX_ATTACHMENT_FILE_SIZE,
   MAX_ATTACHMENTS_PER_TASK,
+  MAX_REPORT_BYTES_PER_TASK,
   readAttachmentForm,
   storeTaskAttachment,
 } from '@/lib/attachments';
@@ -65,6 +68,12 @@ function agentAttachment(attachment: TaskAttachmentRecord) {
     size: attachment.size,
     createdAt: attachment.createdAt,
     url: `/api/v1/attachments?id=${encodeURIComponent(attachment.id)}`,
+    purpose: attachment.purpose,
+    ...(attachment.purpose === 'report'
+      ? { version: attachment.version, latest: attachment.latest }
+      : {}),
+    /** Put this in evidence to link the attachment. */
+    ref: `attachment:${attachment.id}`,
   };
 }
 
@@ -97,6 +106,10 @@ export async function GET(request: Request) {
     const attachment = await getTaskAttachment(attachmentId);
     if (!attachment || attachment.projectId !== auth.projectId)
       return fail('not_found', 'Attachment was not found', 404);
+    if (params.get('preview') === '1') {
+      const preview = await attachmentPreviewResponse(attachment);
+      if (preview) return preview;
+    }
     return (
       (await attachmentDownloadResponse(attachment)) ??
       fail('not_found', 'Attachment content was not found', 404)
@@ -132,6 +145,9 @@ export async function POST(request: Request) {
   const taskValue = parsed.form.get('task');
   const reference = typeof taskValue === 'string' ? taskValue.trim() : '';
   if (!reference) return fail('invalid_task', 'Task ref is required', 400);
+  const purpose = attachmentPurpose(parsed.form.get('purpose'));
+  if (!purpose)
+    return fail('invalid_purpose', 'Purpose must be file or report', 400);
   const file = attachmentFile(parsed.form.get('file'));
   if (!file.ok)
     return file.reason === 'too_large'
@@ -161,6 +177,7 @@ export async function POST(request: Request) {
           taskId,
           name: file.file.name,
           type: file.file.type,
+          purpose,
           size: file.file.size,
           sha256: await fileDigest(file.file),
         }),
@@ -195,16 +212,23 @@ export async function POST(request: Request) {
     taskId,
     file: file.file,
     createdBy: auth.userId,
+    purpose,
     metadata: { agentTokenId: auth.tokenId },
   });
   if (!attachment) {
     if (idempotency.kind === 'acquired')
       await abortIdempotentRequest(idempotency.reservation);
-    return fail(
-      'attachment_limit',
-      `A task can have at most ${MAX_ATTACHMENTS_PER_TASK} attachments`,
-      409,
-    );
+    return purpose === 'report'
+      ? fail(
+          'report_limit',
+          `Reports on a task can total at most ${MAX_REPORT_BYTES_PER_TASK / 1024 / 1024} MB, including earlier versions; delete old versions to make room`,
+          409,
+        )
+      : fail(
+          'attachment_limit',
+          `A task can have at most ${MAX_ATTACHMENTS_PER_TASK} attachments; reports (--report) do not count`,
+          409,
+        );
   }
   const response = { ok: true, data: agentAttachment(attachment) };
   if (idempotency.kind === 'acquired')
@@ -219,6 +243,8 @@ export async function POST(request: Request) {
       name: attachment.name,
       size: attachment.size,
       contentType: attachment.contentType,
+      purpose: attachment.purpose,
+      ...(attachment.version ? { version: attachment.version } : {}),
     },
   );
   return Response.json(response, { status: 201, headers: noStore });

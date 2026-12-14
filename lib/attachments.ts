@@ -1,14 +1,27 @@
 import {
+  type AttachmentPurpose,
   countTaskAttachments,
   createTaskAttachment,
+  database,
   MAX_ATTACHMENTS_PER_TASK,
+  MAX_REPORT_BYTES_PER_TASK,
   type StoredTaskAttachment,
   type TaskAttachmentRecord,
+  taskReportBytes,
 } from '@/lib/db';
 import { parseContentLength } from '@/lib/request-limits';
+import {
+  attachmentPreviewKind,
+  type AttachmentPreviewKind,
+  attachmentReferences,
+  PDF_PREVIEW_POLICY,
+  SANDBOXED_PREVIEW_POLICY,
+} from '@/lib/attachment-preview';
 import { attachmentStorage } from '@/lib/storage';
 
-export { MAX_ATTACHMENTS_PER_TASK };
+export { attachmentPreviewKind, attachmentReferences };
+
+export { MAX_ATTACHMENTS_PER_TASK, MAX_REPORT_BYTES_PER_TASK };
 export const MAX_ATTACHMENT_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_MULTIPART_OVERHEAD = 1024 * 1024;
 const MAX_FILE_NAME_LENGTH = 240;
@@ -89,20 +102,36 @@ export function attachmentFile(
   return { ok: true, file: value };
 }
 
+/** Reads the optional `purpose` form field; anything else is invalid. */
+export function attachmentPurpose(
+  value: FormDataEntryValue | null,
+): AttachmentPurpose | null {
+  if (value === null || value === '' || value === 'file') return 'file';
+  return value === 'report' ? 'report' : null;
+}
+
 /**
  * Stores the object and its database row. Returns null when the task already
- * holds the maximum number of attachments; the object is removed in that case.
+ * holds the maximum number of files, or its reports would exceed their byte
+ * budget; the object is removed in that case. A report with the name of an
+ * earlier report becomes its next version.
  */
 export async function storeTaskAttachment(input: {
   projectId: string;
   taskId: string;
   file: File;
   createdBy: string;
+  purpose?: AttachmentPurpose;
   metadata?: Record<string, string>;
 }): Promise<TaskAttachmentRecord | null> {
+  const purpose = input.purpose ?? 'file';
   if (
-    (await countTaskAttachments(input.taskId, input.projectId)) >=
-    MAX_ATTACHMENTS_PER_TASK
+    purpose === 'report'
+      ? (await taskReportBytes(input.taskId, input.projectId)) +
+          input.file.size >
+        MAX_REPORT_BYTES_PER_TASK
+      : (await countTaskAttachments(input.taskId, input.projectId)) >=
+        MAX_ATTACHMENTS_PER_TASK
   )
     return null;
   const objectKey = `${input.projectId}/${input.taskId}/${crypto.randomUUID()}`;
@@ -125,6 +154,7 @@ export async function storeTaskAttachment(input: {
       contentType,
       size: input.file.size,
       createdBy: input.createdBy,
+      purpose,
     });
     if (!attachment) await bucket.delete(objectKey);
     return attachment;
@@ -149,6 +179,70 @@ export async function attachmentDownloadResponse(
       ),
       'Cache-Control': 'private, max-age=300',
       'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
     },
   });
+}
+
+const PREVIEW_TYPES: Record<AttachmentPreviewKind, string | null> = {
+  image: null,
+  pdf: 'application/pdf',
+  html: 'text/html; charset=utf-8',
+  markdown: 'text/plain; charset=utf-8',
+  text: 'text/plain; charset=utf-8',
+};
+
+/**
+ * Serves an attachment for viewing in the page. HTML runs sandboxed, Markdown
+ * and text arrive as plain text for the page to render. Returns null when the
+ * attachment cannot be previewed; callers fall back to a download.
+ */
+export async function attachmentPreviewResponse(
+  attachment: StoredTaskAttachment,
+): Promise<Response | null> {
+  const kind = attachmentPreviewKind(attachment.name, attachment.contentType);
+  if (!kind) return null;
+  const object = await attachmentStorage().get(attachment.objectKey);
+  if (!object?.body) return null;
+  const contentType =
+    PREVIEW_TYPES[kind] ??
+    (attachment.contentType.startsWith('image/')
+      ? attachment.contentType
+      : 'application/octet-stream');
+  const fallback =
+    attachment.name
+      .replace(/[^\x20-\x7e]/g, '_')
+      .replace(/["\\]/g, '_')
+      .slice(0, 120) || 'attachment';
+  return new Response(object.body, {
+    headers: {
+      'Content-Type': contentType,
+      'Content-Length': String(object.size),
+      'Content-Disposition': `inline; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,
+      'Cache-Control': 'private, max-age=300',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Content-Security-Policy':
+        kind === 'pdf' ? PDF_PREVIEW_POLICY : SANDBOXED_PREVIEW_POLICY,
+    },
+  });
+}
+
+/** Referenced attachment IDs that do not belong to the card. */
+export async function unknownAttachmentReferences(
+  projectId: string,
+  taskId: string,
+  values: Iterable<string>,
+): Promise<string[]> {
+  const ids = attachmentReferences(values);
+  if (!ids.length) return [];
+  const rows = await database()
+    .prepare(
+      `SELECT id FROM task_attachments WHERE project_id = ? AND task_id = ? AND id IN (${ids.map(() => '?').join(', ')})`,
+    )
+    .bind(projectId, taskId, ...ids)
+    .all<{ id: string }>();
+  const found = new Set(rows.results.map((row) => row.id.toLowerCase()));
+  return ids.filter((id) => !found.has(id));
 }

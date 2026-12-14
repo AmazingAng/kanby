@@ -86,15 +86,28 @@ Projects created before agents existed are `supervised`; new projects start as `
   `multipart/form-data` with `task` (task ref or ID in the token's project) and
   `file`, plus `Content-Length`. Files must be non-empty, at most 10 MB, with a
   name of at most 240 characters; a task holds at most 10 attachments
-  (`409 attachment_limit`). Archived or unknown tasks return `404`. Uploads are
+  (`409 attachment_limit`). Send `purpose=report` to upload an acceptance
+  report instead: reports do not count toward those 10, every report version of
+  a task shares 50 MB (`409 report_limit`), a report with an earlier report's
+  name becomes its next `version` (the earlier one gets `latest: false`), and
+  reports are left out of the delivery snapshot, so attaching one during review
+  does not make the delivery stale. Archived or unknown tasks return `404`. Uploads are
   accepted while another Agent Token holds the claim (review evidence).
   An optional `Idempotency-Key` replays the original `201` response for an
   identical retry (same task, name, type and content digest). Success records an
   `agent.attached` activity event and returns `{ id, name, contentType, size,
-createdAt, url }`.
+createdAt, url, purpose, ref }` (plus `version` and `latest` for reports).
+  `ref` is `attachment:<id>`: put it in `evidence` of `evidence.add`, `submit`,
+  `approve` (`approval.evidence`), `accept`/`return` or `checklist.check` to link
+  the attachment. Evidence naming an attachment that is not on the card returns
+  `400 unknown_attachment`.
 - `GET /api/v1/attachments?task=<ref>` — list a task's attachments (`task:read`).
 - `GET /api/v1/attachments?id=<attachment-id>` — download an attachment from the
   token's project (`task:read`). Other projects' attachments return `404`.
+  Add `preview=1` to view images, PDF, HTML, Markdown and text inline; HTML is
+  served with a sandboxing Content-Security-Policy (scripts run in an opaque
+  origin with no network access), Markdown and text as `text/plain`. Other
+  types download as usual.
   Agent Tokens cannot delete attachments; the browser routes under
   `/api/attachments` remain session-only and same-origin.
 

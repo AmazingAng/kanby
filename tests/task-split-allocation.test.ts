@@ -681,7 +681,7 @@ it.each([true, false])(
     db.exec(`UPDATE tasks SET turn_reason = 'awaiting_acceptance' WHERE id = 'task-00000001';
     INSERT INTO task_submissions (task_id, project_id, id, submitter_user_id, acceptor_user_id, status, snapshot, evidence, submitted_at)
     SELECT task_id, 'project-1', 'review-1', 'user-1', 'reviewer', 'pending', snapshot, '[]', 1 FROM task_delivery_inputs WHERE task_id = 'task-00000001';
-    INSERT INTO task_attachments VALUES ('new-proof', 'project-1', 'task-00000001', 'key', 'proof.txt', 'text/plain', 1, 'user-1', 1);`);
+    INSERT INTO task_attachments VALUES ('new-proof', 'project-1', 'task-00000001', 'key', 'proof.txt', 'text/plain', 1, 'user-1', 1, 'file');`);
     expect(
       (await getTaskById('project-1', 'task-00000001'))?.submission?.state,
     ).toBe('stale');

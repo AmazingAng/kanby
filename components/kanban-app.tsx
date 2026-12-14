@@ -128,6 +128,13 @@ import { TaskGitHubLinks } from '@/components/task-github-links';
 import type { GitHubDeliveryRole } from '@/lib/github-link-role';
 import type { TaskGitHubLinkRecord } from '@/lib/db';
 import { TaskMarkdown } from '@/components/task-markdown';
+import { attachmentPreviewKind } from '@/lib/attachment-preview';
+import {
+  EvidenceText,
+  ReportPickButton,
+  ReportPreviewDialog,
+  reportLabel,
+} from '@/components/report-attachments';
 import {
   AgentOwnerEditor,
   agentOwnerHint,
@@ -291,6 +298,10 @@ type TaskAttachment = {
   size: number;
   createdAt: number;
   url: string;
+  purpose?: 'file' | 'report';
+  version?: number;
+  latest?: boolean;
+  previewText?: string;
 };
 
 type TaskReviewAction = 'approve' | 'request_changes';
@@ -520,14 +531,41 @@ function formatFileSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** A report kept in the browser for the demo board. */
+async function demoReport(
+  file: File,
+  version: number,
+): Promise<TaskAttachment> {
+  const kind = attachmentPreviewKind(file.name, file.type);
+  const previewText =
+    kind === 'html' || kind === 'markdown' || kind === 'text'
+      ? await file.text()
+      : undefined;
+  return {
+    ...(previewText === undefined ? {} : { previewText }),
+    id: `attachment-${crypto.randomUUID()}`,
+    name: file.name,
+    contentType: file.type || 'application/octet-stream',
+    size: file.size,
+    createdAt: Date.now(),
+    url: URL.createObjectURL(file),
+    purpose: 'report',
+    version,
+    latest: true,
+  };
+}
+
 function isPreviewableImage(attachment: TaskAttachment) {
-  return [
-    'image/jpeg',
-    'image/png',
-    'image/gif',
-    'image/webp',
-    'image/avif',
-  ].includes(attachment.contentType.toLowerCase());
+  return (
+    attachment.purpose !== 'report' &&
+    [
+      'image/jpeg',
+      'image/png',
+      'image/gif',
+      'image/webp',
+      'image/avif',
+    ].includes(attachment.contentType.toLowerCase())
+  );
 }
 
 const demoUsers: Record<'lin' | 'mika' | 'you', AuthUser> = {
@@ -1381,6 +1419,10 @@ export function KanbanApp({
     githubProjectRef.current = activeProjectId;
   }, [activeProjectId]);
   const [attachmentUploading, setAttachmentUploading] = useState(false);
+  const [reportUploading, setReportUploading] = useState(false);
+  const [previewReport, setPreviewReport] = useState<TaskAttachment | null>(
+    null,
+  );
   const [attachmentDragActive, setAttachmentDragActive] = useState(false);
   const [taskActivity, setTaskActivity] = useState<TaskActivityEvent[]>([]);
   const [taskActivityCursor, setTaskActivityCursor] = useState<string | null>(
@@ -1438,6 +1480,15 @@ export function KanbanApp({
   const editedTask = taskDraft
     ? (tasks.find((task) => task.id === taskDraft.id) ?? null)
     : null;
+  const editedAttachmentList = editedTask?.attachments ?? [];
+  const editedFiles =
+    editedTask?.attachments?.filter(
+      (attachment) => attachment.purpose !== 'report',
+    ) ?? [];
+  const editedReports =
+    editedTask?.attachments?.filter(
+      (attachment) => attachment.purpose === 'report',
+    ) ?? [];
   const activeProject =
     projects.find((project) => project.id === activeProjectId) ?? null;
   const teamMembers = useMemo(() => {
@@ -3495,7 +3546,7 @@ export function KanbanApp({
 
   async function uploadTaskAttachments(fileList: FileList | File[]) {
     if (!taskDraft || attachmentUploading) return;
-    const existingCount = editedTask?.attachments?.length ?? 0;
+    const existingCount = editedFiles.length;
     const files = Array.from(fileList).slice(
       0,
       Math.max(0, 10 - existingCount),
@@ -3563,6 +3614,91 @@ export function KanbanApp({
       attachmentMutation.current = false;
       if (attachmentInput.current) attachmentInput.current.value = '';
     }
+  }
+
+  /** Uploads an acceptance report; a report with the same name becomes its next version. */
+  async function uploadTaskReport(file: File): Promise<TaskAttachment | null> {
+    if (!taskDraft || reportUploading) return null;
+    if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+      setSyncError('单个报告需要小于 10 MB，且不能为空文件。');
+      return null;
+    }
+    setReportUploading(true);
+    attachmentMutation.current = true;
+    try {
+      let report: TaskAttachment;
+      if (isDemo) {
+        report = await demoReport(
+          file,
+          editedReports.filter((item) => item.name === file.name).length + 1,
+        );
+      } else {
+        if (!activeProjectId) throw new Error('project');
+        const form = new FormData();
+        form.set('projectId', activeProjectId);
+        form.set('taskId', taskDraft.id);
+        form.set('purpose', 'report');
+        form.set('file', file);
+        const response = await fetch('/api/attachments', {
+          method: 'POST',
+          body: form,
+        });
+        if (!response.ok)
+          throw new Error(
+            response.status === 409
+              ? 'quota'
+              : response.status === 413
+                ? 'too-large'
+                : 'upload',
+          );
+        report = ((await response.json()) as { attachment: TaskAttachment })
+          .attachment;
+      }
+      setTasks((current) =>
+        current.map((task) =>
+          task.id === taskDraft.id
+            ? {
+                ...task,
+                attachments: [
+                  ...(task.attachments ?? []).map((item) =>
+                    item.purpose === 'report' && item.name === report.name
+                      ? { ...item, latest: false }
+                      : item,
+                  ),
+                  report,
+                ],
+              }
+            : task,
+        ),
+      );
+      return report;
+    } catch (error) {
+      setSyncError(
+        error instanceof Error && error.message === 'quota'
+          ? '一张卡的验收报告（含旧版本）总共不能超过 50 MB，请先删除旧版本。'
+          : error instanceof Error && error.message === 'too-large'
+            ? '单个报告不能超过 10 MB。'
+            : '报告上传失败，请重试。',
+      );
+      return null;
+    } finally {
+      setReportUploading(false);
+      attachmentMutation.current = false;
+    }
+  }
+
+  async function attachReviewReport(file: File) {
+    const report = await uploadTaskReport(file);
+    if (!report) return;
+    const reference = `attachment:${report.id}`;
+    if (reviewDecision?.action === 'approve')
+      setReviewEvidence((current) =>
+        current.trim() ? `${current.trimEnd()}\n${reference}` : reference,
+      );
+    else
+      setReviewText((current) =>
+        current.trim() ? `${current.trimEnd()}\n${reference}` : reference,
+      );
   }
 
   async function removeTaskAttachment(attachment: TaskAttachment) {
@@ -4922,7 +5058,11 @@ export function KanbanApp({
                                   </a>
                                 ) : (
                                   <span className="break-all">
-                                    {item.evidence}
+                                    <EvidenceText
+                                      text={item.evidence}
+                                      attachments={editedAttachmentList}
+                                      onOpen={setPreviewReport}
+                                    />
                                   </span>
                                 ))}
                               {item.verifier === 'human' &&
@@ -5242,88 +5382,92 @@ export function KanbanApp({
                   <div className="flex items-center justify-between">
                     <Label>附件</Label>
                     <span className="text-[11px] text-ink-faint">
-                      {editedTask?.attachments?.length ?? 0}/10 · 单个最大 10 MB
+                      {editedFiles.length}/10 · 单个最大 10 MB
                     </span>
                   </div>
-                  {Boolean(editedTask?.attachments?.length) && (
+                  {editedFiles.length > 0 && (
                     <div className="grid grid-cols-2 gap-2">
-                      {editedTask?.attachments?.map((attachment) =>
-                        isPreviewableImage(attachment) ? (
-                          <div
-                            key={attachment.id}
-                            className="group/attachment relative overflow-hidden rounded-xl border border-ink/10 bg-canvas"
-                          >
-                            <a
-                              href={attachment.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block"
-                              aria-label={`打开图片 ${attachment.name}`}
+                      {editedTask?.attachments
+                        ?.filter(
+                          (attachment) => attachment.purpose !== 'report',
+                        )
+                        .map((attachment) =>
+                          isPreviewableImage(attachment) ? (
+                            <div
+                              key={attachment.id}
+                              className="group/attachment relative overflow-hidden rounded-xl border border-ink/10 bg-canvas"
                             >
-                              <Image
-                                src={attachment.url}
-                                alt={attachment.name}
-                                width={640}
-                                height={360}
-                                unoptimized
-                                className="h-28 w-full object-cover sm:h-32"
-                              />
-                              <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-                                <span className="truncate text-[11px] font-medium">
-                                  {attachment.name}
-                                </span>
-                                <span className="shrink-0 text-[10px] text-ink-faint">
-                                  {formatFileSize(attachment.size)}
-                                </span>
-                              </div>
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void removeTaskAttachment(attachment)
-                              }
-                              className="absolute right-2 top-2 grid size-7 place-items-center rounded-full bg-ink/70 text-background opacity-100 backdrop-blur-sm transition-opacity hover:bg-ink sm:opacity-0 sm:group-hover/attachment:opacity-100"
-                              aria-label={`删除 ${attachment.name}`}
-                            >
-                              <X className="size-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div
-                            key={attachment.id}
-                            className="col-span-2 flex items-center gap-3 rounded-xl border border-ink/10 bg-canvas p-3"
-                          >
-                            <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-ink/5 text-ink-subtle">
-                              <FileText className="size-4" />
+                              <a
+                                href={attachment.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="block"
+                                aria-label={`打开图片 ${attachment.name}`}
+                              >
+                                <Image
+                                  src={attachment.url}
+                                  alt={attachment.name}
+                                  width={640}
+                                  height={360}
+                                  unoptimized
+                                  className="h-28 w-full object-cover sm:h-32"
+                                />
+                                <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                                  <span className="truncate text-[11px] font-medium">
+                                    {attachment.name}
+                                  </span>
+                                  <span className="shrink-0 text-[10px] text-ink-faint">
+                                    {formatFileSize(attachment.size)}
+                                  </span>
+                                </div>
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void removeTaskAttachment(attachment)
+                                }
+                                className="absolute right-2 top-2 grid size-7 place-items-center rounded-full bg-ink/70 text-background opacity-100 backdrop-blur-sm transition-opacity hover:bg-ink sm:opacity-0 sm:group-hover/attachment:opacity-100"
+                                aria-label={`删除 ${attachment.name}`}
+                              >
+                                <X className="size-3.5" />
+                              </button>
                             </div>
-                            <a
-                              href={attachment.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="min-w-0 flex-1"
+                          ) : (
+                            <div
+                              key={attachment.id}
+                              className="col-span-2 flex items-center gap-3 rounded-xl border border-ink/10 bg-canvas p-3"
                             >
-                              <p className="truncate text-xs font-medium">
-                                {attachment.name}
-                              </p>
-                              <p className="mt-0.5 text-[10px] text-ink-faint">
-                                {formatFileSize(attachment.size)}
-                              </p>
-                            </a>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              className="shrink-0 rounded-full text-ink-faint"
-                              onClick={() =>
-                                void removeTaskAttachment(attachment)
-                              }
-                              aria-label={`删除 ${attachment.name}`}
-                            >
-                              <X />
-                            </Button>
-                          </div>
-                        ),
-                      )}
+                              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-ink/5 text-ink-subtle">
+                                <FileText className="size-4" />
+                              </div>
+                              <a
+                                href={attachment.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="min-w-0 flex-1"
+                              >
+                                <p className="truncate text-xs font-medium">
+                                  {attachment.name}
+                                </p>
+                                <p className="mt-0.5 text-[10px] text-ink-faint">
+                                  {formatFileSize(attachment.size)}
+                                </p>
+                              </a>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                className="shrink-0 rounded-full text-ink-faint"
+                                onClick={() =>
+                                  void removeTaskAttachment(attachment)
+                                }
+                                aria-label={`删除 ${attachment.name}`}
+                              >
+                                <X />
+                              </Button>
+                            </div>
+                          ),
+                        )}
                     </div>
                   )}
                   <button
@@ -5380,6 +5524,63 @@ export function KanbanApp({
                       event.target.files &&
                       void uploadTaskAttachments(event.target.files)
                     }
+                  />
+                </div>
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <Label>验收报告</Label>
+                      <p className="mt-1 text-[10px] text-ink-faint">
+                        不占 10 个附件名额 · 同名再传是新版本 · 共 50 MB
+                      </p>
+                    </div>
+                    <ReportPickButton
+                      busy={reportUploading}
+                      disabled={!editedTask || Boolean(editedTask.archivedAt)}
+                      onPick={(file) => void uploadTaskReport(file)}
+                    />
+                  </div>
+                  {editedReports.length > 0 && (
+                    <ul className="space-y-1.5">
+                      {[...editedReports].reverse().map((report) => (
+                        <li
+                          key={report.id}
+                          className={cn(
+                            'flex items-center gap-2 rounded-xl border border-ink/10 bg-canvas px-3 py-2',
+                            report.latest === false && 'opacity-60',
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setPreviewReport(report)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <p className="truncate text-xs font-medium">
+                              {report.name}
+                            </p>
+                            <p className="mt-0.5 text-[10px] text-ink-faint">
+                              第 {report.version ?? 1} 版
+                              {report.latest === false ? ' · 旧版本' : ''} ·{' '}
+                              {formatFileSize(report.size)}
+                            </p>
+                          </button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            className="shrink-0 rounded-full text-ink-faint"
+                            onClick={() => void removeTaskAttachment(report)}
+                            aria-label={`删除 ${reportLabel(report)}`}
+                          >
+                            <X />
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <ReportPreviewDialog
+                    attachment={previewReport}
+                    onClose={() => setPreviewReport(null)}
                   />
                 </div>
                 <section
@@ -5473,18 +5674,11 @@ export function KanbanApp({
                         <ul className="space-y-1 border-t border-ink/10 pt-2 text-xs text-ink-subtle">
                           {editedTask.submission.evidence.map((evidence) => (
                             <li key={evidence} className="break-all">
-                              {/^https?:\/\/[^\s]+$/i.test(evidence) ? (
-                                <a
-                                  href={evidence}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="underline underline-offset-2"
-                                >
-                                  {evidence}
-                                </a>
-                              ) : (
-                                evidence
-                              )}
+                              <EvidenceText
+                                text={evidence}
+                                attachments={editedAttachmentList}
+                                onOpen={setPreviewReport}
+                              />
                             </li>
                           ))}
                         </ul>
@@ -5554,6 +5748,18 @@ export function KanbanApp({
                                 />
                               </>
                             )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <ReportPickButton
+                                busy={reportUploading}
+                                disabled={reviewSaving}
+                                onPick={(file) => void attachReviewReport(file)}
+                              />
+                              <span className="text-[11px] text-ink-faint">
+                                {reviewDecision.action === 'approve'
+                                  ? '上传后作为验收证据链接'
+                                  : '上传后链接到退回原因'}
+                              </span>
+                            </div>
                             {(reviewVersionChanged ||
                               reviewError ||
                               (reviewDecision.action === 'approve' &&
@@ -5805,7 +6011,11 @@ export function KanbanApp({
                               ) : (
                                 activity.body && (
                                   <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-ink-subtle">
-                                    {activity.body}
+                                    <EvidenceText
+                                      text={activity.body}
+                                      attachments={editedAttachmentList}
+                                      onOpen={setPreviewReport}
+                                    />
                                   </p>
                                 )
                               )}
@@ -5831,18 +6041,11 @@ export function KanbanApp({
                                             key={item}
                                             className="[overflow-wrap:anywhere]"
                                           >
-                                            {/^https?:\/\/\S+$/i.test(item) ? (
-                                              <a
-                                                href={item}
-                                                target="_blank"
-                                                rel="noreferrer"
-                                                className="underline"
-                                              >
-                                                {item}
-                                              </a>
-                                            ) : (
-                                              item
-                                            )}
+                                            <EvidenceText
+                                              text={item}
+                                              attachments={editedAttachmentList}
+                                              onOpen={setPreviewReport}
+                                            />
                                           </li>
                                         ))}
                                     </ul>
