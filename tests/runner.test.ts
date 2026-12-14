@@ -115,3 +115,29 @@ it('rejects other projects, malformed targets and read-only credentials', async 
   db.exec("UPDATE agent_tokens SET scopes='task:read'");
   expect((await call()).status).toBe(401);
 });
+it('refuses malformed requests, missing tasks and stale renewals', async () => {
+  const malformed = (type: string) =>
+    POST(
+      new Request(origin + '/api/v1/runner', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': type },
+        body: '{',
+      }),
+    );
+  expect((await malformed('text/plain')).status).toBe(415);
+  expect((await malformed('application/json')).status).toBe(400);
+  expect((await call({ ref: 'KANBY-99' })).status).toBe(404);
+  seedTask(db, { id: 'blocker' });
+  db.exec(
+    "INSERT INTO task_dependencies VALUES ('project-1','task-00000001','blocker','user-1',1,NULL)",
+  );
+  expect((await call()).state).toBe('idle');
+  db.exec("UPDATE tasks SET status='shipped' WHERE id='blocker'");
+  const { runId } = await call();
+  expect(runId).toBeTruthy();
+  db.exec('UPDATE tasks SET turn_since=555');
+  expect((await call({ action: 'renew', runId })).status).toBe(409);
+  expect((await call({ action: 'finish', runId, success: false })).state).toBe(
+    'finished',
+  );
+});
