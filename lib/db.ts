@@ -136,6 +136,8 @@ export type TaskGitHubLinkRecord = {
   primaryIssue?: boolean;
 };
 
+export type AttachmentPurpose = 'file' | 'report';
+
 export type TaskAttachmentRecord = {
   id: string;
   name: string;
@@ -143,6 +145,12 @@ export type TaskAttachmentRecord = {
   size: number;
   createdAt: number;
   url: string;
+  /** Reports do not count toward the per-card file limit or the delivery snapshot. */
+  purpose: AttachmentPurpose;
+  /** Reports only: 1-based version among reports with the same name. */
+  version?: number;
+  /** Reports only: false once a newer report with the same name exists. */
+  latest?: boolean;
 };
 
 export type StoredTaskAttachment = TaskAttachmentRecord & {
@@ -213,7 +221,19 @@ type TaskAttachmentRow = {
   content_type: string;
   size: number;
   created_at: number;
+  purpose: AttachmentPurpose | null;
+  version: number | null;
+  latest: number | null;
 };
+
+/** Columns for `FROM task_attachments a`, including report versions. */
+const ATTACHMENT_COLUMNS = `a.id, a.project_id, a.task_id, a.object_key, a.file_name, a.content_type, a.size, a.created_at, a.purpose,
+  CASE WHEN a.purpose = 'report' THEN (SELECT COUNT(*) FROM task_attachments v
+    WHERE v.task_id = a.task_id AND v.purpose = 'report' AND v.file_name = a.file_name
+      AND (v.created_at < a.created_at OR (v.created_at = a.created_at AND v.id <= a.id))) END AS version,
+  CASE WHEN a.purpose = 'report' THEN NOT EXISTS (SELECT 1 FROM task_attachments v
+    WHERE v.task_id = a.task_id AND v.purpose = 'report' AND v.file_name = a.file_name
+      AND (v.created_at > a.created_at OR (v.created_at = a.created_at AND v.id > a.id))) END AS latest`;
 
 type TaskAcceptanceCriterionRow = {
   id: string;
@@ -297,7 +317,24 @@ function mapAttachment(row: TaskAttachmentRow): StoredTaskAttachment {
     size: Number(row.size),
     createdAt: Number(row.created_at),
     url: `/api/attachments?id=${encodeURIComponent(row.id)}`,
+    purpose: row.purpose === 'report' ? 'report' : 'file',
+    ...(row.purpose === 'report'
+      ? { version: Number(row.version ?? 1), latest: Boolean(row.latest) }
+      : {}),
   };
+}
+
+/** The public shape of an attachment, without storage details. */
+export function publicAttachment(
+  attachment: StoredTaskAttachment,
+): TaskAttachmentRecord {
+  const {
+    projectId: _projectId,
+    taskId: _taskId,
+    objectKey: _objectKey,
+    ...record
+  } = attachment;
+  return record;
 }
 
 function mapAcceptanceCriterion(
@@ -875,7 +912,7 @@ export async function listTasks(
       .all<TaskRow>(),
     db
       .prepare(
-        `SELECT id, project_id, task_id, object_key, file_name, content_type, size, created_at FROM task_attachments WHERE project_id = ? AND task_id IN (${visibleIds}) ORDER BY created_at ASC`,
+        `SELECT ${ATTACHMENT_COLUMNS} FROM task_attachments a WHERE a.project_id = ? AND a.task_id IN (${visibleIds}) ORDER BY a.created_at ASC`,
       )
       .bind(projectId, projectId)
       .all<TaskAttachmentRow>(),
@@ -2460,7 +2497,7 @@ async function hydrateTask(
     await Promise.all([
       db
         .prepare(
-          'SELECT id, project_id, task_id, object_key, file_name, content_type, size, created_at FROM task_attachments WHERE task_id = ? AND project_id = ? ORDER BY created_at ASC',
+          `SELECT ${ATTACHMENT_COLUMNS} FROM task_attachments a WHERE a.task_id = ? AND a.project_id = ? ORDER BY a.created_at ASC`,
         )
         .bind(task.id, projectId)
         .all<TaskAttachmentRow>(),
@@ -2531,14 +2568,32 @@ export async function countTaskAttachments(
   await ensureSchema();
   const row = await database()
     .prepare(
-      'SELECT COUNT(*) AS count FROM task_attachments WHERE task_id = ? AND project_id = ?',
+      "SELECT COUNT(*) AS count FROM task_attachments WHERE task_id = ? AND project_id = ? AND purpose = 'file'",
     )
     .bind(taskId, projectId)
     .first<{ count: number }>();
   return Number(row?.count ?? 0);
 }
 
+/** Total bytes of every report version on a card. */
+export async function taskReportBytes(
+  taskId: string,
+  projectId: string,
+): Promise<number> {
+  await ensureSchema();
+  const row = await database()
+    .prepare(
+      "SELECT COALESCE(SUM(size), 0) AS bytes FROM task_attachments WHERE task_id = ? AND project_id = ? AND purpose = 'report'",
+    )
+    .bind(taskId, projectId)
+    .first<{ bytes: number }>();
+  return Number(row?.bytes ?? 0);
+}
+
+/** Files only; reports have their own byte budget. */
 export const MAX_ATTACHMENTS_PER_TASK = 10;
+/** Every report version on a card counts toward this budget. */
+export const MAX_REPORT_BYTES_PER_TASK = 50 * 1024 * 1024;
 
 export async function listTaskAttachments(
   taskId: string,
@@ -2547,7 +2602,7 @@ export async function listTaskAttachments(
   await ensureSchema();
   const result = await database()
     .prepare(
-      'SELECT id, project_id, task_id, object_key, file_name, content_type, size, created_at FROM task_attachments WHERE task_id = ? AND project_id = ? ORDER BY created_at ASC, id ASC',
+      `SELECT ${ATTACHMENT_COLUMNS} FROM task_attachments a WHERE a.task_id = ? AND a.project_id = ? ORDER BY a.created_at ASC, a.id ASC`,
     )
     .bind(taskId, projectId)
     .all<TaskAttachmentRow>();
@@ -2562,16 +2617,22 @@ export async function createTaskAttachment(input: {
   contentType: string;
   size: number;
   createdBy: string;
+  purpose?: AttachmentPurpose;
 }): Promise<TaskAttachmentRecord | null> {
   await ensureSchema();
   const db = database();
   const id = crypto.randomUUID();
   const createdAt = Date.now();
+  const purpose = input.purpose ?? 'file';
+  const quota =
+    purpose === 'report'
+      ? `(SELECT COALESCE(SUM(size), 0) FROM task_attachments WHERE task_id = ? AND project_id = ? AND purpose = 'report') + ? <= ?`
+      : `(SELECT COUNT(*) FROM task_attachments WHERE task_id = ? AND project_id = ? AND purpose = 'file') < ?`;
   const result = await db
     .prepare(
-      `INSERT INTO task_attachments (id, project_id, task_id, object_key, file_name, content_type, size, created_by, created_at)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-     WHERE (SELECT COUNT(*) FROM task_attachments WHERE task_id = ? AND project_id = ?) < ?`,
+      `INSERT INTO task_attachments (id, project_id, task_id, object_key, file_name, content_type, size, created_by, created_at, purpose)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE ${quota}`,
     )
     .bind(
       id,
@@ -2583,9 +2644,12 @@ export async function createTaskAttachment(input: {
       input.size,
       input.createdBy,
       createdAt,
+      purpose,
       input.taskId,
       input.projectId,
-      MAX_ATTACHMENTS_PER_TASK,
+      ...(purpose === 'report'
+        ? [input.size, MAX_REPORT_BYTES_PER_TASK]
+        : [MAX_ATTACHMENTS_PER_TASK]),
     )
     .run();
   if (Number(result.meta.changes ?? 0) === 0) return null;
@@ -2593,14 +2657,18 @@ export async function createTaskAttachment(input: {
     .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
     .bind(createdAt, input.projectId)
     .run();
-  return {
-    id,
-    name: input.fileName,
-    contentType: input.contentType,
-    size: input.size,
-    createdAt,
-    url: `/api/attachments?id=${encodeURIComponent(id)}`,
-  };
+  const stored = await getTaskAttachment(id);
+  return stored
+    ? publicAttachment(stored)
+    : {
+        id,
+        name: input.fileName,
+        contentType: input.contentType,
+        size: input.size,
+        createdAt,
+        url: `/api/attachments?id=${encodeURIComponent(id)}`,
+        purpose,
+      };
 }
 
 export async function getTaskAttachment(
@@ -2609,7 +2677,7 @@ export async function getTaskAttachment(
   await ensureSchema();
   const row = await database()
     .prepare(
-      'SELECT id, project_id, task_id, object_key, file_name, content_type, size, created_at FROM task_attachments WHERE id = ?',
+      `SELECT ${ATTACHMENT_COLUMNS} FROM task_attachments a WHERE a.id = ?`,
     )
     .bind(id)
     .first<TaskAttachmentRow>();

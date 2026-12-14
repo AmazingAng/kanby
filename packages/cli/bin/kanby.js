@@ -327,7 +327,74 @@ function size(bytes) {
 }
 
 function attachmentLine(attachment) {
-  return `${attachment.id}\t${size(attachment.size).padStart(9)}\t${attachment.contentType}\t${attachment.name}`;
+  const report =
+    attachment.purpose === 'report'
+      ? `\treport v${attachment.version ?? 1}${attachment.latest === false ? ' (superseded)' : ''}`
+      : '';
+  return `${attachment.id}\t${size(attachment.size).padStart(9)}\t${attachment.contentType}\t${attachment.name}${report}`;
+}
+
+async function uploadFile(reference, path, { purpose, name, type, key }) {
+  const info = await stat(path).catch(() => null);
+  if (!info?.isFile()) throw new Error(`${path} is not a readable file`);
+  if (info.size === 0) throw new Error(`${path} is empty`);
+  if (info.size > MAX_ATTACHMENT_BYTES)
+    throw new Error(`${path} exceeds the 10 MB attachment limit`);
+  const form = new FormData();
+  form.set('task', reference);
+  form.set('purpose', purpose);
+  form.set(
+    'file',
+    new File([await readFile(path)], name ?? basename(path), {
+      type:
+        type ??
+        CONTENT_TYPES[extname(path).toLowerCase()] ??
+        'application/octet-stream',
+    }),
+  );
+  return api('/api/v1/attachments', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': key },
+    body: form,
+  });
+}
+
+/**
+ * Uploads every `--report <file>` as a report of the card. Their
+ * `attachment:<id>` references become evidence of the command that follows.
+ */
+async function uploadReports(reference) {
+  const paths = options('report');
+  if (paths.some((path) => path === true))
+    throw new Error('--report requires a file path');
+  const base = option('idempotency-key', undefined);
+  const reports = [];
+  for (const [index, path] of paths.entries()) {
+    const report = await uploadFile(reference, path, {
+      purpose: 'report',
+      key:
+        typeof base === 'string'
+          ? `${base}-report-${index + 1}`
+          : `report-${randomUUID()}`,
+    });
+    if (!has('json'))
+      console.error(
+        `Uploaded report ${report.name} v${report.version ?? 1} (${report.ref})`,
+      );
+    reports.push(report);
+  }
+  return reports;
+}
+
+/** Runs a command after its reports were uploaded; on failure, says how to reuse them. */
+async function withReports(reports, run) {
+  try {
+    return await run();
+  } catch (error) {
+    if (reports.length && error instanceof Error)
+      error.message += `\nThe reports were uploaded; retry with ${reports.map((report) => `--evidence ${report.ref}`).join(' ')} instead of uploading them again.`;
+    throw error;
+  }
 }
 
 function dispositionFileName(header) {
@@ -533,11 +600,11 @@ Usage:
   kanby task checklist <ref> [--json]
   kanby task checklist add <ref> <criterion> [--verifier human|agent|ci] [--workflow <id>]
   kanby task checklist edit <ref> <item-number-or-id> <criterion>
-  kanby task checklist check|uncheck|remove <ref> <item-number-or-id> [--evidence <text>]
+  kanby task checklist check|uncheck|remove <ref> <item-number-or-id> [--evidence <text>] [--report <file> ...]
   kanby task create <title> [--status <status>] [--note <text>] [--due YYYY-MM-DD]
                          [--ownerId <member-id>] [--turnUserId <member-id>]
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
-  kanby task approve <ref> --note <result> [--evidence <proof> ...] [--revision <n>] [--submission <id>]
+  kanby task approve <ref> --note <result> [--evidence <proof> ...] [--report <file> ...] [--revision <n>] [--submission <id>]
                      [--current-version <v>]   (accept a changed delivery as it is now)
   kanby task approve <ref> --review <stage-id> --note <result> [--revision <n>]
   kanby task review <ref> [--plan <stage.json>] [--json]
@@ -550,10 +617,12 @@ Usage:
   kanby task brief <ref> <current state> | --clear   (rewrites the card's current state as a whole)
   kanby task link <ref> <github-issue-or-pr-url> [--role required|reference]
   kanby task attach <ref> <file> [--name <name>] [--type <mime>]  (10 MB/file, 10 per task)
+  kanby task attach <ref> --report <file> [--name <name>]  (a report: same name = new version, 50 MB/task, not in the 10)
   kanby task attachments <ref> [--json]
   kanby task download <attachment-id> [--output <path>] [--force]
-  kanby task submit <ref> [--to owner|@login] [--note <text>] [--evidence <link-or-description> ...]
-  kanby task evidence add <ref> <link-or-description>
+  kanby task submit <ref> [--to owner|@login] [--note <text>] [--evidence <link-or-description> ...] [--report <file> ...]
+  kanby task evidence add <ref> [<link-or-description>] [--report <file> ...]
+      (--report uploads the file as a report of the card and links it as attachment:<id> evidence)
   kanby task archive <ref> [--reason accepted|cancelled|duplicate]
   kanby task release <ref>
   kanby task depend <ref> --on <ref> [--remove]   (wait for another card; its completion hands the turn back)
@@ -905,7 +974,14 @@ async function main() {
       itemReference,
     );
     const extra = { criterionId: criterion.id };
-    if (first === 'check' && evidence !== undefined) extra.evidence = evidence;
+    const reports = first === 'check' ? await uploadReports(reference) : [];
+    if (first !== 'check' && options('report').length)
+      throw new Error('--report only applies to checklist check');
+    const checkEvidence = [
+      ...(evidence === undefined ? [] : [evidence]),
+      ...reports.map((report) => report.ref),
+    ].join(' ');
+    if (first === 'check' && checkEvidence) extra.evidence = checkEvidence;
     if (first === 'edit') {
       const body = rest.slice(2).join(' ').trim();
       if (!body) throw new Error('Acceptance criterion is required');
@@ -913,7 +989,9 @@ async function main() {
       extra.verifier = verifier;
       extra.workflow = workflow;
     }
-    const data = await mutate(reference, checklistActions[first], extra);
+    const data = await withReports(reports, () =>
+      mutate(reference, checklistActions[first], extra),
+    );
     out(data.acceptanceCriteria ?? [], checklistLines);
     return;
   }
@@ -957,33 +1035,27 @@ async function main() {
     return;
   }
   if (command === 'attach') {
-    const path = rest[0];
+    const report = option('report', undefined);
+    if (report === true) throw new Error('--report requires a file path');
+    const path = report ?? rest[0];
     if (!path) throw new Error('File path is required');
-    const info = await stat(path).catch(() => null);
-    if (!info?.isFile()) throw new Error(`${path} is not a readable file`);
-    if (info.size === 0) throw new Error(`${path} is empty`);
-    if (info.size > MAX_ATTACHMENT_BYTES)
-      throw new Error(`${path} exceeds the 10 MB attachment limit`);
-    const name = option('name', basename(path));
-    const type = option(
-      'type',
-      CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
-    );
+    if (report !== undefined && rest[0])
+      throw new Error('Pass the file either as <file> or as --report <file>');
+    const name = option('name', undefined);
+    const type = option('type', undefined);
     if (name === true || type === true)
       throw new Error('--name and --type require a value');
-    const form = new FormData();
-    form.set('task', first);
-    form.set('file', new File([await readFile(path)], name, { type }));
-    const data = await api('/api/v1/attachments', {
-      method: 'POST',
-      headers: {
-        'Idempotency-Key': String(
-          option('idempotency-key', `attach-${randomUUID()}`),
-        ),
-      },
-      body: form,
+    const data = await uploadFile(first, path, {
+      purpose: report === undefined ? 'file' : 'report',
+      name,
+      type,
+      key: String(option('idempotency-key', `attach-${randomUUID()}`)),
     });
-    out(data, (item) => `Attached ${attachmentLine(item)}`);
+    out(
+      data,
+      (item) =>
+        `Attached ${attachmentLine(item)}${item.purpose === 'report' ? `\nLink it as evidence: ${item.ref}` : ''}`,
+    );
     return;
   }
   if (command === 'update') {
@@ -1148,7 +1220,8 @@ async function main() {
         !selectedReview ||
         pinnedSubmission !== undefined ||
         currentVersion !== undefined ||
-        options('evidence').length
+        options('evidence').length ||
+        options('report').length
       )
         throw new Error(
           'Stage approval uses --review <id> and --note; put verification evidence in the note',
@@ -1174,7 +1247,11 @@ async function main() {
       );
       return;
     }
-    const evidence = options('evidence');
+    const reports = await uploadReports(first);
+    const evidence = [
+      ...options('evidence'),
+      ...reports.map((report) => report.ref),
+    ];
     if (
       evidence.length > maxDeliveryEvidence ||
       evidence.some(
@@ -1204,14 +1281,16 @@ async function main() {
       error.status = 409;
       throw error;
     }
-    const result = await mutate(first, 'approve', {
-      updatedAt: revision ?? task.updatedAt,
-      submissionId,
-      approval: { note: note.trim(), evidence },
-      ...(currentVersion === undefined
-        ? {}
-        : { acceptCurrentVersion: currentVersion }),
-    });
+    const result = await withReports(reports, () =>
+      mutate(first, 'approve', {
+        updatedAt: revision ?? task.updatedAt,
+        submissionId,
+        approval: { note: note.trim(), evidence },
+        ...(currentVersion === undefined
+          ? {}
+          : { acceptCurrentVersion: currentVersion }),
+      }),
+    );
     out(result, (item) => `Approved ${item.ref}: ${item.status}`);
     return;
   }
@@ -1334,18 +1413,21 @@ async function main() {
       return [value];
     });
     if (
-      evidence.length > maxDeliveryEvidence ||
+      evidence.length + options('report').length > maxDeliveryEvidence ||
       evidence.some((value) => value.length > maxDeliveryEvidenceLength)
     )
       throw new Error(
-        `Use up to ${maxDeliveryEvidence} evidence entries of ${maxDeliveryEvidenceLength} characters each`,
+        `Use up to ${maxDeliveryEvidence} evidence entries (reports included) of ${maxDeliveryEvidenceLength} characters each`,
       );
-    const data = await mutate(first, 'submit', {
-      to,
-      note,
-      evidence,
-      release: !has('keep-claim'),
-    });
+    const reports = await uploadReports(first);
+    const data = await withReports(reports, () =>
+      mutate(first, 'submit', {
+        to,
+        note,
+        evidence: [...evidence, ...reports.map((report) => report.ref)],
+        release: !has('keep-claim'),
+      }),
+    );
     out(
       data,
       (item) =>
@@ -1354,17 +1436,28 @@ async function main() {
     return;
   }
   if (command === 'evidence') {
-    if (first !== 'add' || rest.length < 2)
+    const hasReports = options('report').length > 0;
+    if (first !== 'add' || rest.length < (hasReports ? 1 : 2))
       throw new Error(
-        'Usage: kanby task evidence add <ref> <link-or-description>',
+        'Usage: kanby task evidence add <ref> <link-or-description> | --report <file>',
       );
     const [reference, ...description] = rest;
-    const evidence = description.join(' ').trim();
+    const text = description.join(' ').trim();
+    if (text.length > maxDeliveryEvidenceLength)
+      throw new Error(
+        `Evidence must have 1–${maxDeliveryEvidenceLength} characters`,
+      );
+    const reports = await uploadReports(reference);
+    const evidence = [text, ...reports.map((report) => report.ref)]
+      .filter(Boolean)
+      .join(' ');
     if (!evidence || evidence.length > maxDeliveryEvidenceLength)
       throw new Error(
         `Evidence must have 1–${maxDeliveryEvidenceLength} characters`,
       );
-    const data = await mutate(reference, 'evidence.add', { evidence });
+    const data = await withReports(reports, () =>
+      mutate(reference, 'evidence.add', { evidence }),
+    );
     out(data, (item) =>
       item.added
         ? `Evidence added to ${reference}`

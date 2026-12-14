@@ -39,6 +39,7 @@ If the CLI warns on stderr that the server documents a newer version, update it 
 | Link GitHub              | `kanby task link <ref> <issue-or-pr-url> --json`                                                                                      |
 | Route Issue              | `kanby task issue <ref> --repo <owner/repo> --json`                                                                                   |
 | Attach file              | `kanby task attach <ref> <file> [--name "..."] [--type <mime>] --json`                                                                |
+| Attach report            | `kanby task attach <ref> --report <file>`, or `--report <file>` on submit/approve/evidence add/checklist check                        |
 | List attachments         | `kanby task attachments <ref> --json`                                                                                                 |
 | Download file            | `kanby task download <attachment-id> [--output <path>] [--force]`                                                                     |
 | Add evidence             | `kanby task evidence add <ref> <link-or-description> --json`                                                                          |
@@ -133,6 +134,33 @@ kanby task attach <ref> ./screenshots/after.png --json
 kanby task attachments <ref> --json
 kanby task download <attachment-id> --output ./after.png
 ```
+
+### Acceptance reports (CLI 0.17.0+)
+
+A report is a file that shows the result of a check: a test report, a
+screenshot, a log, a Markdown summary or a self-contained HTML page. Upload it
+and link it into the acceptance step in one command:
+
+```bash
+kanby task submit <ref> --note "<what to check>" --report ./report.html
+kanby task approve <ref> --note "<what you verified>" --report ./e2e.md
+kanby task checklist check <ref> 2 --evidence "E2E passes" --report ./e2e.html
+kanby task evidence add <ref> "Load test" --report ./load.pdf
+kanby task attach <ref> --report ./report.html   # upload only; prints attachment:<id>
+```
+
+Each `--report` (repeatable) is uploaded as a report of the card and added to
+that command's evidence as `attachment:<id>`. Reports do not count toward the
+10 files of a card; all report versions of a card share 50 MB, and each file is
+at most 10 MB. A report with the same name as an earlier one becomes its next
+version; the earlier version stays, so past submissions keep pointing at what
+they were checked against. Reports are not part of the delivery snapshot, so a
+reviewer can attach one while approving without making the delivery stale.
+Evidence that names an `attachment:<id>` not on the card is rejected with
+`400 unknown_attachment`. If the command fails after the upload, the error
+names the `--evidence attachment:<id>` to retry with instead of uploading again.
+In the web app, images, PDF, Markdown, text and HTML reports open in the page;
+HTML runs sandboxed without access to Kanby or the network.
 
 ## Turns, comments and handoffs
 

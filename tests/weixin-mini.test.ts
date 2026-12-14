@@ -1242,7 +1242,7 @@ describe('mini board and scoped detail regressions', () => {
         note='Full detail',turn_kind='member',turn_user_id='user-2',
         turn_reason='awaiting_acceptance',turn_since=1 WHERE id='task-00000001';
       INSERT INTO task_assignees VALUES ('project-1','task-00000001','user-2',0,1),('project-1','task-00000001','user-1',1,1);
-      INSERT INTO task_attachments VALUES ('attachment-1','project-1','task-00000001','object-1','proof.txt','text/plain',12,'user-1',1);
+      INSERT INTO task_attachments VALUES ('attachment-1','project-1','task-00000001','object-1','proof.txt','text/plain',12,'user-1',1,'file');
       INSERT INTO task_acceptance_items (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at) VALUES ('criterion-1','project-1','task-00000001','Verify',1,0,'user-1',1,2);
       INSERT INTO github_repositories (id,installation_id,name,full_name,html_url,default_branch,private,updated_at) VALUES ('repo-1','install-1','kanby','org/kanby','https://github.com/org/kanby','main',0,1);
       INSERT INTO github_task_links (task_id,project_id,repository_id,kind,item_number,branch,url,title,state,ci_status,updated_at) VALUES ('task-00000001','project-1','repo-1','pull_request',42,NULL,'https://github.com/org/kanby/pull/42','Fix','open','success',1);
@@ -1426,7 +1426,9 @@ describe('mini board and scoped detail regressions', () => {
           .prepare('INSERT INTO task_assignees VALUES (?,?,?,?,?)')
           .run('project-1', id, 'user-1', 0, 1);
         db.sqlite
-          .prepare('INSERT INTO task_attachments VALUES (?,?,?,?,?,?,?,?,?)')
+          .prepare(
+            "INSERT INTO task_attachments VALUES (?,?,?,?,?,?,?,?,?,'file')",
+          )
           .run(
             `a-${i}`,
             'project-1',

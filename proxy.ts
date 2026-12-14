@@ -1,5 +1,6 @@
-import { NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
 
+import { isAttachmentPreviewRequest } from './lib/attachment-preview';
 import cliPackage from './packages/cli/package.json';
 
 /** The CLI release this server documents; older CLIs warn their user. */
@@ -19,16 +20,22 @@ const contentSecurityPolicy = [
   'upgrade-insecure-requests',
 ].join('; ');
 
-export function proxy() {
+export function proxy(request?: NextRequest) {
   const response = NextResponse.next();
-  response.headers.set('Content-Security-Policy', contentSecurityPolicy);
+  // An attachment preview is framed by the board and sets its own sandboxing
+  // policy; the site-wide one would forbid the frame.
+  const preview = request
+    ? isAttachmentPreviewRequest(new URL(request.url))
+    : false;
+  if (!preview)
+    response.headers.set('Content-Security-Policy', contentSecurityPolicy);
   response.headers.set(CLI_VERSION_HEADER, cliPackage.version);
   response.headers.set(
     'Strict-Transport-Security',
     'max-age=31536000; includeSubDomains',
   );
   response.headers.set('X-Content-Type-Options', 'nosniff');
-  response.headers.set('X-Frame-Options', 'DENY');
+  if (!preview) response.headers.set('X-Frame-Options', 'DENY');
   response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   response.headers.set(
     'Permissions-Policy',

@@ -270,7 +270,7 @@ describe('agent submission and human acceptance', () => {
     // list or Agent session history.
     expect(
       db.queries.filter((sql) =>
-        sql.includes('FROM task_attachments WHERE task_id'),
+        sql.includes('FROM task_attachments a WHERE a.task_id'),
       ),
     ).toHaveLength(1);
     expect(
@@ -1651,6 +1651,7 @@ describe('agent submission and human acceptance', () => {
     applyMigrationFile(db, '0046_task_agent_owner.sql');
     applyMigrationFile(db, '0048_task_dependencies.sql');
     applyMigrationFile(db, '0049_task_brief.sql');
+    applyMigrationFile(db, '0050_report_attachments.sql');
     expect((await getTask(projectId, id))?.submission).toMatchObject({
       id: 'old-snapshot',
       state: 'stale',
@@ -1732,6 +1733,7 @@ describe('agent submission and human acceptance', () => {
       '0046_task_agent_owner.sql',
       '0048_task_dependencies.sql',
       '0049_task_brief.sql',
+      '0050_report_attachments.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

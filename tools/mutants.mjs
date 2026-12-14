@@ -594,11 +594,19 @@ const mutations = [
   },
   {
     name: 'reference PRs stay outside the submitted snapshot',
-    file: 'drizzle/0034_github_pr_delivery_roles.sql',
+    file: 'drizzle/0050_report_attachments.sql',
     from: "AND delivery_role = 'required' ORDER BY",
     to: 'ORDER BY',
     test: 'tests/task-submissions.test.ts',
     testName: 'blocks a closed required PR and keeps reference PRs',
+  },
+  {
+    name: 'acceptance reports stay outside the submitted snapshot',
+    file: 'drizzle/0050_report_attachments.sql',
+    from: "WHERE task_id = t.id AND purpose = 'file' ORDER BY id",
+    to: 'WHERE task_id = t.id ORDER BY id',
+    test: 'tests/report-attachments.test.ts',
+    testName: 'links reports as evidence without making the delivery stale',
   },
   {
     name: 'delivery version rejects a fresh submission',

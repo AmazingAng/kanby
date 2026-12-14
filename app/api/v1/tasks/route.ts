@@ -53,6 +53,7 @@ import {
   taskCommandSchema,
 } from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
+import { unknownAttachmentReferences } from '@/lib/attachments';
 import { takeOwnershipOnClaim } from '@/lib/task-agent-assign';
 import {
   MAX_DECISION_OPTION_LENGTH,
@@ -485,6 +486,28 @@ export async function PATCH(request: Request) {
       'claimed_by_another_agent',
       'Task is actively claimed by another Agent Token',
       409,
+    );
+
+  // `attachment:<id>` in evidence links an attachment (usually a report) of
+  // this card; reject typos before anything is recorded.
+  const evidenceText = [
+    body.evidence,
+    body.approval && typeof body.approval === 'object'
+      ? (body.approval as { evidence?: unknown }).evidence
+      : undefined,
+  ]
+    .flat()
+    .filter((value): value is string => typeof value === 'string');
+  const unknownReports = await unknownAttachmentReferences(
+    auth.projectId,
+    task.id,
+    evidenceText,
+  );
+  if (unknownReports.length)
+    return reject(
+      'unknown_attachment',
+      `Evidence names attachments that are not on this card: ${unknownReports.map((id) => `attachment:${id}`).join(', ')}`,
+      400,
     );
 
   let response: unknown;
