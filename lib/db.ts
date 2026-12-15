@@ -1,3 +1,10 @@
+import {
+  relationColumns,
+  mapRelations,
+  type RelationRow,
+  type WorkFields,
+  type RelationKind,
+} from '@/lib/task-relation-row';
 import { agentActiveSql } from '@/lib/agent-availability';
 import type { TaskApprovalDetails } from '@/lib/task-command-schema';
 import type { CollabActor } from '@/lib/turns';
@@ -73,7 +80,7 @@ export type TaskActivityActor = {
   source?: 'user' | 'agent' | 'system';
 };
 
-export type TaskRecord = {
+export type TaskRecord = WorkFields & {
   id: string;
   number?: number;
   title: string;
@@ -182,7 +189,8 @@ export type ProjectMemberRecord = {
 
 type TaskRow = Partial<TurnRow> &
   AgentOwnerRow &
-  BriefRow & {
+  BriefRow &
+  RelationRow & {
     submission_json?: string | null;
     blocked_by_json?: string | null;
     reopen_requires_submission?: number;
@@ -418,6 +426,7 @@ function mapTask(
     ...(row.reopen_requires_submission
       ? { reopenRequiresSubmission: true }
       : {}),
+    ...mapRelations(row),
     blockedBy: mapTaskBlockers(row.blocked_by_json),
     brief: mapTaskBrief(row),
     turn: mapTurn({
@@ -903,7 +912,7 @@ export async function listTasks(
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}, ${briefColumns}
+           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}, ${briefColumns}, ${relationColumns}
          FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS}
          WHERE t.project_id = ? AND t.archived_at ${archiveFilter}
          ORDER BY ${archived ? 't.archived_at DESC' : "CASE t.status WHEN 'ideas' THEN 0 WHEN 'building' THEN 1 ELSE 2 END, t.position ASC, t.created_at ASC, t.id ASC"}`,
@@ -1058,7 +1067,7 @@ async function getTaskByKey(
   const task = await db
     .prepare(
       `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-         ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}, ${briefColumns}
+         ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}, ${briefColumns}, ${relationColumns}
        FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS}
        WHERE t.project_id = ? ${includeArchived ? '' : 'AND t.archived_at IS NULL'}
          AND ${typeof key === 'number' ? 't.task_number' : 't.id'} = ?`,
@@ -1156,7 +1165,8 @@ async function taskAssigneeProfiles(
 export async function createTask(
   user: AuthUser,
   projectId: string,
-  input: {
+  input: Pick<WorkFields, 'workType' | 'priority'> & {
+    relation?: { kind: RelationKind; target: string };
     title: string;
     status: ColumnId;
     due?: string;
@@ -1170,6 +1180,11 @@ export async function createTask(
   await ensureSchema();
   const db = database();
   const now = Date.now();
+  const target = input.relation
+    ? await (
+        await import('@/lib/task-relations')
+      ).relationTarget(projectId, input.relation.target)
+    : null;
   const ownerIds = input.ownerIds ?? [user.id];
   const firstTurnId = input.turnUserId ?? ownerIds[0];
   const taskMemberIds = [
@@ -1203,6 +1218,13 @@ export async function createTask(
   const task: TaskRecord = {
     id: crypto.randomUUID(),
     title: input.title,
+    workType:
+      input.workType ?? (input.relation?.kind === 'fixes' ? 'bug' : 'task'),
+    priority: input.priority ?? null,
+    relations:
+      target && input.relation
+        ? [{ kind: input.relation.kind, id: target.id }]
+        : [],
     note: input.note || '刚刚创建，补充一点上下文吧',
     tag: '产品',
     due: input.due || undefined,
@@ -1218,10 +1240,11 @@ export async function createTask(
     db
       .prepare(
         `INSERT INTO tasks
-        (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by)
-       SELECT ?, ?, ${NEXT_TASK_NUMBER_SQL}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        (id, project_id, task_number, title, note, tag, owner_id, owner_login, owner_name, owner_avatar_url, due, status, position, created_at, updated_at, created_by,work_type,priority)
+       SELECT ?, ?, ${NEXT_TASK_NUMBER_SQL}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?
        WHERE (SELECT COUNT(*) FROM project_members
-         WHERE project_id = ? AND user_id IN (SELECT value FROM json_each(?))) = ?`,
+         WHERE project_id = ? AND user_id IN (SELECT value FROM json_each(?))) = ?
+         AND (? IS NULL OR EXISTS(SELECT 1 FROM tasks WHERE id=? AND project_id=? AND archived_at IS NULL))`,
       )
       .bind(
         task.id,
@@ -1240,9 +1263,14 @@ export async function createTask(
         now,
         now,
         user.id,
+        task.workType,
+        task.priority,
         projectId,
         JSON.stringify(memberIds),
         memberIds.length,
+        target?.id ?? null,
+        target?.id ?? null,
+        projectId,
       ),
     ...ownerIds.map((id, index) =>
       db
@@ -1275,6 +1303,18 @@ export async function createTask(
       ),
     );
   }
+  if (target && input.relation) {
+    const { createLinkStatements } = await import('@/lib/task-relations');
+    statements.push(
+      ...createLinkStatements(
+        projectId,
+        task.id,
+        target,
+        input.relation.kind,
+        assignmentActor ?? (await import('@/lib/turns')).userCollabActor(user),
+      ),
+    );
+  }
   const turnIndex = statements.length;
   const initialTurn = recipient
     ? (await import('@/lib/task-initial-turn')).prepareTaskInitialTurn(db, {
@@ -1294,7 +1334,15 @@ export async function createTask(
     db.prepare('SELECT task_number FROM tasks WHERE id = ?').bind(task.id),
   );
   const results = await db.batch<{ task_number: number }>(statements);
-  if (!results[0]?.meta.changes) throw new InvalidTaskAssigneeError();
+  if (!results[0]?.meta.changes) {
+    if (target)
+      throw new TaskSubmissionError(
+        409,
+        'relation_conflict',
+        '关联目标或项目成员已变化，请刷新',
+      );
+    throw new InvalidTaskAssigneeError();
+  }
   const turn =
     initialTurn && results[turnIndex]?.meta.changes
       ? initialTurn.turn
@@ -2445,7 +2493,7 @@ export async function updateTask(
     db
       .prepare(
         `SELECT t.id, t.task_number, t.title, t.note, t.tag, t.owner_id, t.owner_login, t.owner_name, t.owner_avatar_url, t.due, t.status, t.position, t.updated_at, t.archived_at, t.archive_reason, t.parent_task_id, t.reviewer_id, (SELECT json_group_array(value) FROM (SELECT value FROM task_delivery_evidence WHERE task_id = t.id ORDER BY value)) AS delivery_evidence_json,
-           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}, ${briefColumns}
+           ${TURN_ROW_COLUMNS}, ${AGENT_OWNER_COLUMNS}, ${submissionColumn}, ${blockedByColumn}, ${briefColumns}, ${relationColumns}
          FROM tasks t ${TURN_ROW_JOINS} ${AGENT_OWNER_JOINS} WHERE t.id = ? AND t.project_id = ? AND t.assignee_revision = ?`,
       )
       .bind(input.id, projectId, assigneeRevision),

@@ -428,12 +428,39 @@ function date(value) {
   return value ? new Date(value).toLocaleString() : 'never';
 }
 
+function workOptions() {
+  const workType = option('type', undefined);
+  const priority = option('priority', undefined);
+  if (
+    workType !== undefined &&
+    !['feature', 'bug', 'improvement', 'task'].includes(workType)
+  )
+    throw new Error('--type must be feature, bug, improvement or task');
+  if (
+    priority !== undefined &&
+    !['P0', 'P1', 'P2', 'P3', 'none'].includes(priority)
+  )
+    throw new Error('--priority must be P0, P1, P2, P3 or none');
+  return { workType, priority: priority === 'none' ? null : priority };
+}
+function relationOption() {
+  const flags = args.filter(
+    (flag) => flag === '--fixes' || flag === '--related',
+  );
+  if (!flags.length) return undefined;
+  const kind = flags[0].slice(2);
+  const target = option(kind);
+  if (flags.length !== 1 || typeof target !== 'string' || !target.trim())
+    throw new Error('Use exactly one --fixes <ref> or --related <ref>');
+  return { kind, target };
+}
+
 function taskLine(task) {
   const ownerLogins = (task.owners?.length ? task.owners : [task.owner])
     .filter((owner) => owner?.login)
     .map((owner) => `@${owner.login}`);
   const owner = ownerLogins.length ? ownerLogins.join(', ') : 'unassigned';
-  return `${task.ref}\t${task.status.padEnd(8)}\t${owner.padEnd(18)}\t${task.title}`;
+  return `${task.ref}\t${task.status.padEnd(8)}\t${owner.padEnd(18)}\t${[task.priority, task.workType !== 'task' && task.workType, task.title].filter(Boolean).join(' ')}`;
 }
 
 function waited(ms) {
@@ -605,6 +632,10 @@ Usage:
   kanby task checklist check|uncheck|remove <ref> <item-number-or-id> [--evidence <text>] [--report <file> ...]
   kanby task create <title> [--status <status>] [--note <text>] [--due YYYY-MM-DD]
                          [--ownerId <member-id>] [--turnUserId <member-id>]
+                         [--type task|feature|bug|improvement] [--priority P0|P1|P2|P3]
+                         [--fixes <ref> | --related <ref>]
+  kanby task classify <ref> [--type <type>] [--priority P0|P1|P2|P3|none]
+  kanby task relate <ref> (--fixes <ref> | --related <ref>) [--remove]
   kanby task update <ref> [--title <title>] [--note <text>] [--status <status>] [--due <date>] [--tag 产品|设计|代码|增长]
   kanby task approve <ref> --note <result> [--evidence <proof> ...] [--report <file> ...] [--revision <n>] [--submission <id>]
                      [--current-version <v>]   (accept a changed delivery as it is now)
@@ -828,6 +859,17 @@ async function main() {
         task.blockedBy?.length
           ? `Waiting for: ${task.blockedBy.map((blocker) => `${blocker.ref}${blocker.done ? ' (done)' : ''}`).join(', ')}`
           : '',
+        ...(task.relatedContext ?? []).map((card) =>
+          [
+            `${card.kind} ${card.ref} · ${card.status} · ${card.title}`,
+            card.summary,
+            ...card.pullRequests.map((pr) =>
+              [pr.role, pr.url, pr.state, pr.head].filter(Boolean).join(' '),
+            ),
+          ]
+            .filter(Boolean)
+            .join('\n  '),
+        ),
         briefLine(task.brief),
         task.note,
         task.submission ? `\n${deliveryLines(task.submission)}` : '',
@@ -917,12 +959,45 @@ async function main() {
       '--due requires a date (YYYY-MM-DD); use --due "" to leave it unset or clear it',
     );
 
+  if (command === 'relate') {
+    const relation = relationOption();
+    if (!first || !relation)
+      throw new Error(
+        'Usage: kanby task relate <ref> (--fixes <ref> | --related <ref>) [--remove]',
+      );
+    const data = await mutate(first, 'relate', {
+      relation,
+      remove: has('remove'),
+    });
+    out(data, (item) =>
+      item.changed ? 'Relation updated' : 'Relation unchanged',
+    );
+    return;
+  }
+  if (command === 'classify') {
+    const { workType, priority } = workOptions();
+    if (!first || (workType === undefined && priority === undefined))
+      throw new Error('Provide a card and --priority or --type');
+    const current = await api(
+      '/api/v1/tasks?' + new URLSearchParams({ id: first, markRead: '0' }),
+    );
+    const expected = { workType: current.workType, priority: current.priority };
+    const data = await mutate(first, 'classify', {
+      expected,
+      workType: workType ?? expected.workType,
+      priority: priority === undefined ? expected.priority : priority,
+    });
+    out(data, () => `Updated classification for ${first}`);
+    return;
+  }
   if (command === 'create') {
     if (!first) throw new Error('Task title is required');
     const ownerId = option('ownerId', undefined);
     const turnUserId = option('turnUserId', undefined);
     if (ownerId === true || turnUserId === true)
       throw new Error('--ownerId and --turnUserId require a member ID');
+    const relation = relationOption();
+    const classification = workOptions();
     const data = await api('/api/v1/tasks', {
       method: 'POST',
       headers: {
@@ -931,6 +1006,8 @@ async function main() {
         ),
       },
       body: JSON.stringify({
+        ...classification,
+        relation,
         title: [first, ...rest].join(' '),
         status: option('status', 'ideas'),
         note: option('note', ''),
@@ -939,6 +1016,17 @@ async function main() {
         turnUserId,
       }),
     });
+    if (
+      (relation && !data.relations?.some((l) => l.kind === relation.kind)) ||
+      (classification.workType !== undefined &&
+        classification.workType !== data.workType) ||
+      (classification.priority !== undefined &&
+        classification.priority !== data.priority)
+    ) {
+      throw new Error(
+        `Created ${data.ref}, but the server did not confirm its classification or relation. Inspect the existing card before retrying.`,
+      );
+    }
     out(data, (item) => `Created ${taskLine(item)}`);
     return;
   }

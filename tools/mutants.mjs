@@ -4,6 +4,55 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Task relations protect stale classifications',
+    file: 'lib/task-relations.ts',
+    from: 'AND s.work_type=? AND s.priority IS ?',
+    to: 'AND (s.work_type=? OR 1) AND (s.priority IS ? OR 1)',
+    test: 'tests/task-relations.test.ts',
+    testName: 'migrates titles',
+  },
+  {
+    name: 'Task relations protect competing claims',
+    file: 'lib/task-relations.ts',
+    from: 'AND c.token_id<>? AND c.lease_expires_at>?',
+    to: 'AND c.token_id<>? AND c.lease_expires_at>? AND 0',
+    test: 'tests/task-relations.test.ts',
+    testName: 'rechecks a competing claim',
+  },
+  {
+    name: 'Task relations prevent orphan creation',
+    file: 'lib/db.ts',
+    from: 'AND (? IS NULL OR EXISTS(SELECT 1 FROM tasks WHERE id=? AND project_id=? AND archived_at IS NULL))',
+    to: 'AND (? IS NULL OR EXISTS(SELECT 1 FROM tasks WHERE id=? AND project_id=?))',
+    test: 'tests/task-relations.test.ts',
+    testName: 'rechecks the destination',
+  },
+  {
+    name: 'Task relations preserve the fix direction',
+    file: 'lib/task-relation-row.ts',
+    from: "THEN 'fixedBy' ELSE r.kind",
+    to: "THEN 'fixes' ELSE r.kind",
+    test: 'tests/task-relations.test.ts',
+    testName: 'creates exactly one independent',
+  },
+  {
+    name: 'Task relations exclude archived destinations',
+    file: 'lib/task-relation-row.ts',
+    from: 'AND other.archived_at IS NULL',
+    to: 'AND 1=1',
+    test: 'tests/task-relations.test.ts',
+    testName: 'limits context',
+  },
+  {
+    name: 'Task relations bound linked PR history',
+    file: 'lib/task-relations.ts',
+    from: 'g.url LIMIT 3',
+    to: 'g.url LIMIT 4',
+    test: 'tests/task-relations.test.ts',
+    testName: 'shows the parent, bounded PR',
+  },
+
+  {
     name: 'Runner stops a program that outlives its turn',
     file: 'packages/cli/bin/runner.js',
     from: 'if (error?.status === 409) {',

@@ -1,5 +1,17 @@
 'use client';
 
+import {
+  TaskRelationsPanel,
+  WorkBadges,
+  type WorkAction,
+} from '@/components/task-relations';
+import {
+  workTypes,
+  typeNames,
+  priorities,
+  type WorkFields,
+  type CardLink,
+} from '@/lib/task-relation-row';
 import { workspacePoll } from '@/lib/workspace-poll';
 import { StageReviewPanel } from '@/components/stage-review-panel';
 import { TaskSplitPlanner } from '@/components/task-split-planner';
@@ -210,7 +222,7 @@ type AuthUser = {
   avatarUrl: string | null;
 };
 
-type Task = {
+type Task = WorkFields & {
   id: string;
   number?: number;
   title: string;
@@ -876,6 +888,7 @@ function TaskCardBody({
         >
           {task.tag}
         </Badge>
+        <WorkBadges task={task} />
         {hierarchy === 'parent' && (
           <span className="inline-flex min-w-0 items-center gap-1 rounded-full border border-acid/50 bg-acid/20 px-2 py-1 text-[10px] font-semibold text-ink">
             <ListTree aria-hidden="true" className="size-3" />
@@ -1369,6 +1382,8 @@ export function KanbanApp({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [mobileColumn, setMobileColumn] = useState<ColumnId>('ideas');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [priorityFilter, setPriorityFilter] = useState('all');
   const [memberFilter, setMemberFilter] = useState('all');
   const [turnQueue, setTurnQueue] = useState<TurnQueueEntry[]>([]);
   const turnQueueCount = new Set(turnQueue.map((entry) => entry.taskId)).size;
@@ -1384,6 +1399,8 @@ export function KanbanApp({
   });
   const pendingDeepLink = useRef(initialTaskLink.reference);
   const [composer, setComposer] = useState<ColumnId | null>(null);
+  const [newType, setNewType] = useState('task');
+  const [newPriority, setNewPriority] = useState('');
   const [newTitle, setNewTitle] = useState('');
   const [newOwnerId, setNewOwnerId] = useState('');
   const [newTurnUserId, setNewTurnUserId] = useState('');
@@ -1535,12 +1552,15 @@ export function KanbanApp({
     return tasks.filter(
       (task) =>
         (memberFilter === 'all' || taskMatchesMember(task, memberFilter)) &&
+        (typeFilter === 'all' || (task.workType ?? 'task') === typeFilter) &&
+        (priorityFilter === 'all' ||
+          (task.priority ?? 'none') === priorityFilter) &&
         (!query ||
-          `${task.title} ${task.note} ${task.tag} ${task.parent?.title ?? ''}`
+          `KANBY-${task.number ?? ''} ${task.title} ${task.note} ${task.tag} ${task.parent?.title ?? ''}`
             .toLowerCase()
             .includes(query)),
     );
-  }, [tasks, memberFilter, search]);
+  }, [tasks, memberFilter, search, typeFilter, priorityFilter]);
   const progressByParent = useMemo(() => {
     const progress = new Map<
       string,
@@ -1602,7 +1622,11 @@ export function KanbanApp({
         : null,
     [editedTask, tasks],
   );
-  const hasFilters = Boolean(search.trim()) || memberFilter !== 'all';
+  const hasFilters =
+    Boolean(search.trim()) ||
+    memberFilter !== 'all' ||
+    typeFilter !== 'all' ||
+    priorityFilter !== 'all';
   const taskHasUnsavedChanges = taskDraft
     ? taskDraftFingerprint(taskDraft) !== lastSavedFingerprint
     : false;
@@ -1676,6 +1700,8 @@ export function KanbanApp({
       if (project) {
         setActiveProjectId(project.id);
         setMemberFilter('all');
+        setTypeFilter('all');
+        setPriorityFilter('all');
       }
     };
     window.addEventListener('popstate', selectFromLocation);
@@ -2102,6 +2128,12 @@ export function KanbanApp({
   }
 
   function changeTaskComposer(column: ColumnId | null) {
+    setNewType(typeFilter === 'all' ? 'task' : typeFilter);
+    setNewPriority(
+      priorityFilter === 'all' || priorityFilter === 'none'
+        ? ''
+        : priorityFilter,
+    );
     setNewOwnerId('');
     setNewTurnUserId('');
     setComposer(column);
@@ -2124,6 +2156,8 @@ export function KanbanApp({
             projectId: activeProjectId,
             title,
             status,
+            workType: newType,
+            priority: newPriority || null,
             ownerId: newOwnerId || undefined,
             turnUserId:
               status !== 'shipped' ? newTurnUserId || undefined : undefined,
@@ -2169,6 +2203,8 @@ export function KanbanApp({
     setActiveProjectId(project.id);
     setProjectMenuOpen(false);
     setMemberFilter('all');
+    setTypeFilter('all');
+    setPriorityFilter('all');
     setArchiveOpen(false);
     setArchivedTasks([]);
   }
@@ -2363,6 +2399,91 @@ export function KanbanApp({
   async function openRelatedTask(task: Task) {
     if (taskDraft && !(await queueTaskSave(taskDraft, true))) return;
     openTask(task);
+  }
+
+  async function saveWork(action: WorkAction) {
+    if (
+      !activeProjectId ||
+      !editedTask ||
+      !taskDraft ||
+      !(await queueTaskSave(taskDraft, true))
+    )
+      throw new Error('请先保存当前卡片。');
+    const source = editedTask.id;
+    const projectId = activeProjectId;
+    const creating = action.action === 'create';
+    mutationInFlight.current = true;
+    try {
+      const response = await fetch(
+        creating ? '/api/tasks' : '/api/task-relations',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId,
+            taskId: source,
+            ...action,
+            ...(creating ? { status: 'ideas' } : {}),
+          }),
+        },
+      );
+      const payload = (await response.json()) as {
+        task?: Task;
+        error?: string;
+      };
+      if (!response.ok)
+        throw new Error(payload.error ?? '无法保存，请刷新重试。');
+      if (taskDraftRef.current?.id !== source) return;
+      const created = payload.task;
+      const replaceLink = (
+        card: Task,
+        id: string,
+        kind: CardLink['kind'],
+        remove = false,
+      ) => {
+        const rest = (card.relations ?? []).filter((l) => l.id !== id);
+        return { ...card, relations: remove ? rest : [...rest, { id, kind }] };
+      };
+      setTasks((current) => {
+        const next = current.map((card) => {
+          if (action.action === 'classify')
+            return card.id === source
+              ? {
+                  ...card,
+                  workType: action.workType,
+                  priority: action.priority,
+                }
+              : card;
+          const reverse =
+            action.relation.kind === 'fixes' ? 'fixedBy' : 'related';
+          if (action.action === 'create')
+            return card.id === source && created
+              ? replaceLink(card, created.id, reverse)
+              : card;
+          if (card.id === source)
+            return replaceLink(
+              card,
+              action.relation.target,
+              action.relation.kind,
+              action.remove,
+            );
+          if (card.id === action.relation.target)
+            return replaceLink(card, source, reverse, action.remove);
+          return card;
+        });
+        return created
+          ? [...next.filter((t) => t.id !== created.id), created]
+          : next;
+      });
+      if (
+        created &&
+        taskDraftFingerprint(taskDraftRef.current) ===
+          taskDraftFingerprint(taskDraft)
+      )
+        openTask(created);
+    } finally {
+      mutationInFlight.current = false;
+    }
   }
 
   function applyAcceptancePayload(
@@ -4004,6 +4125,35 @@ export function KanbanApp({
                 </select>
                 <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-3 -translate-y-1/2 text-ink-subtle" />
               </div>
+              {!isDemo && boardView !== 'turns' && (
+                <>
+                  <select
+                    aria-label="按类型筛选"
+                    value={typeFilter}
+                    onChange={(e) => setTypeFilter(e.target.value)}
+                    className="h-10 rounded-xl border border-ink/10 bg-card px-2 text-xs font-medium"
+                  >
+                    <option value="all">所有类型</option>
+                    {workTypes.map((key) => (
+                      <option key={key} value={key}>
+                        {typeNames[key]}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="按优先级筛选"
+                    value={priorityFilter}
+                    onChange={(e) => setPriorityFilter(e.target.value)}
+                    className="h-10 rounded-xl border border-ink/10 bg-card px-2 text-xs font-medium"
+                  >
+                    <option value="all">所有优先级</option>
+                    {priorities.map((key) => (
+                      <option key={key}>{key}</option>
+                    ))}
+                    <option value="none">未定优先级</option>
+                  </select>
+                </>
+              )}
               {githubConnected && (
                 <Popover key={activeProjectId}>
                   <PopoverTrigger
@@ -4098,6 +4248,8 @@ export function KanbanApp({
                     onClick={() => {
                       setSearch('');
                       setMemberFilter('all');
+                      setTypeFilter('all');
+                      setPriorityFilter('all');
                     }}
                     className="rounded-lg px-2 py-2 font-medium text-ink hover:bg-ink/5"
                   >
@@ -5177,6 +5329,15 @@ export function KanbanApp({
                     </div>
                   )}
                 </section>
+                {editedTask && !isDemo && (
+                  <TaskRelationsPanel
+                    key={editedTask.id}
+                    task={editedTask}
+                    cards={tasks}
+                    onOpen={openRelatedTask}
+                    onSave={saveWork}
+                  />
+                )}
                 {editedTask?.parent ? (
                   <section className="rounded-2xl border border-child-border bg-child-surface p-4">
                     <div className="flex items-center gap-2 text-xs font-medium text-ink-subtle">
@@ -6230,7 +6391,7 @@ export function KanbanApp({
         <div className="fixed inset-0 z-50 grid items-end bg-ink/20 backdrop-blur-[2px] sm:place-items-center sm:p-4">
           <form
             onSubmit={addTask}
-            className="w-full max-w-md rounded-t-[28px] border border-b-0 border-ink/10 bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-[0_24px_80px_rgba(20,20,15,0.18)] sm:rounded-[24px] sm:border-b sm:pb-5"
+            className="max-h-[95dvh] overflow-y-auto w-full max-w-md rounded-t-[28px] border border-b-0 border-ink/10 bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-[0_24px_80px_rgba(20,20,15,0.18)] sm:rounded-[24px] sm:border-b sm:pb-5"
           >
             <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-ink/10 sm:hidden" />
             <div className="mb-5 flex items-center justify-between">
@@ -6261,6 +6422,37 @@ export function KanbanApp({
               placeholder="例如：发布首个可用版本"
               className="h-12 rounded-xl border-ink/15 px-4 text-base focus-visible:border-ink/30 focus-visible:ring-0"
             />
+            {!isDemo && (
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                <label className="grid gap-1.5 text-xs font-medium">
+                  类型
+                  <select
+                    className="h-10 min-w-0 rounded-xl border border-ink/15 bg-card px-2.5 text-sm"
+                    value={newType}
+                    onChange={(e) => setNewType(e.target.value)}
+                  >
+                    {workTypes.map((t) => (
+                      <option key={t} value={t}>
+                        {typeNames[t]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="grid gap-1.5 text-xs font-medium">
+                  优先级
+                  <select
+                    className="h-10 min-w-0 rounded-xl border border-ink/15 bg-card px-2.5 text-sm"
+                    value={newPriority}
+                    onChange={(e) => setNewPriority(e.target.value)}
+                  >
+                    <option value="">未定优先级</option>
+                    {priorities.map((p) => (
+                      <option key={p}>{p}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
             <div className="mt-4 grid gap-3 min-[380px]:grid-cols-2">
               <div className="grid gap-1.5">
                 <Label htmlFor="new-task-owner">负责人</Label>

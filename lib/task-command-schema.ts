@@ -23,6 +23,37 @@ import {
   MAX_DECISION_QUESTION_LENGTH,
 } from '@/lib/task-decision-limits';
 
+import { workTypes, priorities } from '@/lib/task-relation-row';
+
+const classification = z.object({
+  workType: z.enum(workTypes),
+  priority: z.enum(priorities).nullable(),
+});
+const relation = z
+  .object({
+    kind: z.enum(['fixes', 'related']),
+    target: z.string().trim().min(1).max(80),
+  })
+  .strict();
+export const createWorkSchema = classification
+  .partial()
+  .extend({ relation: relation.optional() });
+const classify = classification.extend({
+  type: z.literal('classify'),
+  taskId: z.string().min(1),
+  expected: classification,
+});
+const relate = z.object({
+  type: z.literal('relate'),
+  taskId: z.string().min(1),
+  relation,
+  remove: z.boolean().optional(),
+});
+export function parseWorkAction(taskId: string, body: Record<string, unknown>) {
+  return z
+    .discriminatedUnion('type', [classify, relate])
+    .safeParse({ ...body, type: body.action, taskId });
+}
 export const delegationSchema = z
   .object({
     agentId: z.string().min(1).max(80).nullable(),
@@ -91,6 +122,8 @@ export const approvalDetailsSchema = z.object({
 export type TaskApprovalDetails = z.infer<typeof approvalDetailsSchema>;
 
 export const taskCommandSchema = z.discriminatedUnion('type', [
+  classify,
+  relate,
   z.object({
     type: z.literal('split'),
     ...task,
@@ -99,6 +132,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('create'),
+    ...createWorkSchema.shape,
     title,
     status,
     due,

@@ -1,3 +1,4 @@
+import { relatedContext } from '@/lib/task-relations';
 import { TaskArchiveError } from '@/lib/task-archive';
 import { agentsMayDecide, getProjectAutonomy } from '@/lib/project-autonomy';
 import { listStageReviews } from '@/lib/stage-reviews';
@@ -49,6 +50,8 @@ import {
   taskTags,
 } from '@/packages/cli/bin/task-protocol.js';
 import {
+  createWorkSchema,
+  parseWorkAction,
   parseCreateAssignment,
   taskCommandSchema,
 } from '@/lib/task-command-schema';
@@ -213,7 +216,7 @@ async function detailedTask(
   identity: AgentIdentity,
   options: ThreadOptions,
 ) {
-  const [claim, updates, conversation, githubIssue, stageReviews] =
+  const [claim, updates, conversation, githubIssue, stageReviews, context] =
     await Promise.all([
       getTaskClaim(task.id),
       listAgentUpdates(task.id),
@@ -228,6 +231,7 @@ async function detailedTask(
       }),
       agentGitHubIssueRouting(identity.projectId, task.id),
       listStageReviews(identity.projectId, task.id),
+      relatedContext(identity.projectId, task),
     ]);
   // Only what was delivered counts as read; the rest stays unread.
   if (options.markRead && conversation.unreadEnd)
@@ -239,6 +243,7 @@ async function detailedTask(
     );
   return {
     ...publicTask(task),
+    relatedContext: context,
     stageReviews,
     claim,
     updates,
@@ -374,6 +379,9 @@ export async function POST(request: Request) {
       'Due must be a valid YYYY-MM-DD date or an empty string',
       400,
     );
+  const work = createWorkSchema.safeParse(body);
+  if (!work.success)
+    return fail('invalid_work', 'Invalid work type, priority or relation', 400);
   const assignment = parseCreateAssignment(body);
   if (!assignment.success)
     return fail(
@@ -402,9 +410,15 @@ export async function POST(request: Request) {
         due,
         note: note.slice(0, 2000),
         ...assignment.data,
+        ...work.data,
       },
     );
   } catch (error) {
+    if (error instanceof TaskSubmissionError) {
+      if (idempotency.kind === 'acquired')
+        await abortIdempotentRequest(idempotency.reservation);
+      return fail(error.code, error.message, error.status);
+    }
     if (!(error instanceof InvalidTaskAssigneeError)) throw error;
     if (idempotency.kind === 'acquired')
       await abortIdempotentRequest(idempotency.reservation);
@@ -512,7 +526,21 @@ export async function PATCH(request: Request) {
 
   let response: unknown;
   try {
-    if (action === 'approve') {
+    if (action === 'relate' || action === 'classify') {
+      const command = parseWorkAction(task.id, body);
+      if (!command.success)
+        return reject(
+          'invalid_work',
+          'Invalid classification or relation',
+          400,
+        );
+      const result = await runTaskCommand(
+        auth.projectId,
+        { kind: 'agent', identity: auth },
+        command.data,
+      );
+      response = { ok: true, data: result };
+    } else if (action === 'approve') {
       const command = taskCommandSchema.safeParse({
         type: 'approve',
         taskId: task.id,
@@ -1287,7 +1315,7 @@ export async function PATCH(request: Request) {
     } else {
       return reject(
         'invalid_action',
-        'Action must be approve, update, split, claim, heartbeat, progress, comment, handoff, submit, withdraw, ask, accept, return, archive, evidence.add, release, link, issue.route, or checklist.*',
+        'Action must be approve, update, classify, relate, split, claim, heartbeat, progress, comment, handoff, submit, withdraw, ask, accept, return, archive, evidence.add, release, link, issue.route, or checklist.*',
         400,
       );
     }

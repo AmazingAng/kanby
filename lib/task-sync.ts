@@ -30,6 +30,9 @@ export function shouldCloseTaskEditor(input: {
 }
 
 type LiveFields = {
+  workType?: unknown;
+  priority?: unknown;
+  relations?: unknown;
   updatedAt: number;
   acceptanceCriteria?: unknown;
   agent?: unknown;
@@ -48,6 +51,9 @@ export function mergeLiveFields<T extends LiveFields>(local: T, remote: T): T {
   if (remote.updatedAt !== local.updatedAt) return local;
   return {
     ...local,
+    workType: remote.workType,
+    priority: remote.priority,
+    relations: remote.relations,
     acceptanceCriteria: remote.acceptanceCriteria,
     agent: remote.agent,
     agentState: remote.agentState,

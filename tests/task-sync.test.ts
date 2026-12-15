@@ -246,3 +246,21 @@ describe('task editor synchronization', () => {
     );
   });
 });
+
+it('syncs live classification and links while preserving draft text', () => {
+  const a = {
+    updatedAt: 42,
+    note: 'draft',
+    priority: null as string | null,
+    workType: 'task',
+    relations: [] as string[],
+  };
+  const b = {
+    ...a,
+    note: 'remote',
+    priority: 'P1',
+    workType: 'bug',
+    relations: ['196'],
+  };
+  expect(mergeLiveFields(a, b)).toMatchObject({ ...b, note: 'draft' });
+});

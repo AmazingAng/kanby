@@ -355,3 +355,19 @@ kanby task approve KANBY-143 --current-version <v> --note "Checked the added PR 
 The server refuses if the delivery changed again or was resubmitted after you read that version. Read the context and verify the latest delivery. The approval records that the current version was accepted and lists the changes.
 
 Approving does not check unchecked criteria, rewrite reviewer assignments, silently accept a stale delivery, or close incomplete children/required stages. Plain `update --status shipped` remains rejected; use the approval command. Tokens cannot gain another member's reviewer role by changing CLI arguments. Explicit whole-delivery return uses the same reviewer authority. Existing archive/withdraw, reopening and stage-waiver rules are preserved.
+
+## Related work (CLI 0.19)
+
+Use one independent card for a fix with its own review. It can fix a shipped child and refer to several other batches. Inspect `task list` before creating. The following examples assume an existing KANBY-157 and use KANBY-196 as the example result of creation. Replace it with the returned ref.
+
+```sh
+kanby task create "Correct CLI guidance" --type bug --priority P1 --fixes KANBY-157 --json
+kanby task relate KANBY-196 --related KANBY-159
+kanby task context KANBY-196 --json
+kanby task classify KANBY-196 --priority P2
+kanby task relate KANBY-196 --related KANBY-159 --remove
+```
+
+Use `--type task|feature|bug|improvement` and `--priority P0|P1|P2|P3|none`. Only set values the project has established. Choose one initial link, then add others with `relate`. Fixes are directed from the fix to its source. Related links work in either direction. Remove a link before changing its meaning. A link does not reopen a card, create a subtask or block acceptance. Use `task depend` for a real wait.
+
+`task.relatedContext` in `context --json` summarizes up to 24 linked cards and immediate feature parents with up to three recent PRs each. Verify current details on the referenced card when needed. With an older server, inspect the returned task before retrying creation.
