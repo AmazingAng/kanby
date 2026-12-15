@@ -22,6 +22,7 @@ type Card = WorkFields & {
     url: string;
     kind: string;
     deliveryRole?: string;
+    headSha?: string;
     state?: string;
   }[];
 };
@@ -81,7 +82,7 @@ function linkedCards<T extends Card>(task: T, cards: T[]) {
   const byId = new Map(cards.map((t) => [t.id, t]));
   const rows = new Map<
     string,
-    { card: T; kind: keyof typeof names; via?: T }
+    { card: T; kind: keyof typeof names; via?: T[] }
   >();
   const children = cards.filter((t) => t.parent?.id === task.id);
   const family = new Set([task.id, ...children.map((t) => t.id)]);
@@ -103,8 +104,10 @@ function linkedCards<T extends Card>(task: T, cards: T[]) {
   for (const child of children) {
     for (const link of child.relations ?? []) {
       const card = byId.get(link.id);
-      if (card && !family.has(card.id) && !rows.has(card.id))
-        rows.set(card.id, { card, kind: 'via', via: child });
+      if (!card || family.has(card.id)) continue;
+      const row = rows.get(card.id) ?? { card, kind: 'via' as const, via: [] };
+      (row.via ??= []).push(child);
+      rows.set(card.id, row);
     }
   }
   return [...rows.values()].sort(
@@ -122,7 +125,12 @@ function followUpNote(task: Card, bug: boolean) {
       ?.filter((p) => p.kind === 'pull_request')
       .slice(0, 3)
       .map((p) =>
-        [p.deliveryRole === 'reference' ? '参考 PR' : '交付 PR', p.url, p.state]
+        [
+          p.deliveryRole === 'reference' ? '参考 PR' : '交付 PR',
+          p.url,
+          p.state,
+          p.headSha,
+        ]
           .filter(Boolean)
           .join(' '),
       ) ?? [];
@@ -131,7 +139,7 @@ function followUpNote(task: Card, bug: boolean) {
     ...prs,
     '',
     bug
-      ? '复现步骤\n\n实际结果\n\n预期结果\n\n回归验证'
+      ? '受影响版本或环境\n\n复现步骤\n\n实际结果\n\n预期结果\n\n回归验证'
       : '改进目标\n\n验收方式',
   ].join('\n');
 }
@@ -169,14 +177,18 @@ export function TaskRelationsPanel<T extends Card>({
       card.parent?.id !== task.id,
   );
   const bugs = open.filter((r) => r.card.workType === 'bug');
-  const candidates = cards.filter(
-    (t) =>
-      t.id !== task.id &&
-      !task.relations?.some((l) => l.id === t.id) &&
-      (ref(t) + ' ' + t.title)
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
+  const linkedIds = new Set(task.relations?.map((link) => link.id));
+  const candidates =
+    mode === 'link'
+      ? cards.filter(
+          (t) =>
+            t.id !== task.id &&
+            !linkedIds.has(t.id) &&
+            (ref(t) + ' ' + t.title)
+              .toLowerCase()
+              .includes(query.trim().toLowerCase()),
+        )
+      : [];
   const visible = rows.filter(
     (row) =>
       filter === 'all' || (open.includes(row) && row.card.workType === filter),
@@ -233,7 +245,8 @@ export function TaskRelationsPanel<T extends Card>({
           关联工作{' '}
           <span className="text-xs text-ink-subtle">{rows.length}</span>
         </h3>
-        <div className="flex gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-ink-subtle">本卡</span>
           <select
             className={controls}
             aria-label="当前任务类型"
@@ -309,11 +322,11 @@ export function TaskRelationsPanel<T extends Card>({
               >
                 <button
                   type="button"
-                  className="min-w-0 flex-1 px-1 py-2.5 text-left hover:underline"
+                  className="group min-w-0 flex-1 px-1 py-2.5 text-left"
                   onClick={() => onOpen(card)}
                 >
                   <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-subtle">
-                    <span>{via ? '来自 ' + ref(via) : names[kind]}</span>
+                    <span>{names[kind]}</span>
                     <span>{ref(card)}</span>
                     <WorkBadges task={card} />
                     <span>
@@ -325,9 +338,20 @@ export function TaskRelationsPanel<T extends Card>({
                     </span>
                   </span>
                   <span className="mt-1 flex items-center gap-1 text-xs font-medium">
-                    <span className="truncate">{card.title}</span>
+                    <span className="truncate group-hover:underline">
+                      {card.title}
+                    </span>
                     <ArrowUpRight className="size-3 shrink-0" />
                   </span>
+                  {via && (
+                    <span className="mt-1 block break-words text-[11px] text-ink-subtle">
+                      {'涉及 ' +
+                        [...via]
+                          .sort((a, b) => (a.number ?? 0) - (b.number ?? 0))
+                          .map(ref)
+                          .join('、')}
+                    </span>
+                  )}
                 </button>
                 {(kind === 'fixes' || kind === 'related') && (
                   <button

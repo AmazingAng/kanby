@@ -139,6 +139,7 @@ export type TaskGitHubLinkRecord = {
   title: string;
   state: string;
   ciStatus: string | null;
+  headSha?: string;
   deliveryRole?: GitHubDeliveryRole;
   primaryIssue?: boolean;
 };
@@ -276,6 +277,7 @@ type TaskGitHubLinkRow = {
   title: string;
   state: string;
   ci_status: string | null;
+  head_sha: string | null;
   delivery_role: GitHubDeliveryRole;
   primary_issue: number;
 };
@@ -453,6 +455,9 @@ function mapTaskGitHubLink(row: TaskGitHubLinkRow): TaskGitHubLinkRecord {
     title: row.title,
     state: row.state,
     ciStatus: row.ci_status,
+    ...(row.kind === 'pull_request' && row.head_sha
+      ? { headSha: row.head_sha }
+      : {}),
     ...mapGitHubLinkRole(row),
   };
 }
@@ -942,7 +947,7 @@ export async function listTasks(
       .all<TaskAssigneeRow>(),
     db
       .prepare(
-        `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, ${linkedGitHubRoleColumns}
+        `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.head_sha, ${linkedGitHubRoleColumns}
        FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.project_id = ? AND gtl.task_id IN (${visibleIds})
        ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
       )
@@ -2567,7 +2572,7 @@ async function hydrateTask(
             .all<TaskAssigneeRow>(),
       db
         .prepare(
-          `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, ${linkedGitHubRoleColumns}
+          `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.head_sha, ${linkedGitHubRoleColumns}
      FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.task_id = ? AND gtl.project_id = ?
      ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
         )

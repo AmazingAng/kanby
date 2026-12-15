@@ -307,6 +307,12 @@ it('shows the parent, bounded PR history, current head and delivery roles withou
       )
       .run(i, 'https://github.com/team/repo/pull/' + i, i);
   await link('KANBY-157', 'fixes');
+  for (const original of [
+    await read(157),
+    (await listTasks(project)).find((c) => c.number === 157),
+  ]) {
+    expect(original?.githubLinks?.[0]).toMatchObject({ headSha: 'ab12cd' });
+  }
   const source = (await detail(196)).relatedContext.find(
     (c) => c.ref === 'KANBY-157',
   );

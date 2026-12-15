@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { it, expect } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { TaskRelationsPanel } from '@/components/task-relations';
@@ -62,4 +63,63 @@ it('shows both directions, the feature and actions even on a shipped subtask', (
   const source = panel({ ...child, status: 'shipped' });
   for (const label of ['修复卡', '报告 Bug', '创建改进', '关联已有'])
     expect(source).toContain(label);
+});
+
+it('retains all originating batches even when the parent is also linked', () => {
+  for (const task of [
+    parent,
+    row(143, { relations: [{ kind: 'related', id: '196' }] }),
+  ]) {
+    const html = panel(task);
+    expect(html).toContain('涉及 KANBY-157、KANBY-159');
+    expect(html.match(/Card 196/g)).toHaveLength(1);
+  }
+});
+
+it('counts unique active bugs regardless of the order and overlap of the linked batches', () => {
+  fc.assert(
+    fc.property(
+      fc.array(
+        fc.uniqueArray(fc.integer({ min: 1, max: 12 }), { maxLength: 7 }),
+        { minLength: 1, maxLength: 6 },
+      ),
+      (batches) => {
+        const root = row(100);
+        const all = new Set(batches.flat());
+        const linked = batches.map((numbers, i) =>
+          row(
+            200 + i,
+            {
+              relations: numbers.map((n) => ({
+                kind: 'fixedBy',
+                id: String(n),
+              })),
+            },
+            100,
+          ),
+        );
+        const external = [...all].map((n) => ({
+          ...row(n, { workType: 'bug' }),
+          status: n % 3 ? 'ideas' : 'shipped',
+        }));
+        const view = renderToStaticMarkup(
+          <TaskRelationsPanel
+            task={root}
+            cards={[root, ...linked, ...external]}
+            onOpen={() => {}}
+            onSave={async () => {}}
+          />,
+        );
+        if (!all.size) expect(view).not.toContain('待修复');
+        else
+          expect(view).toContain(
+            '待修复 ' +
+              external.filter((t) => t.status !== 'shipped').length +
+              '<',
+          );
+        expect(view.match(/Card [0-9]+</g)?.length ?? 0).toBe(all.size);
+      },
+    ),
+    { numRuns: 40, seed: 196 },
+  );
 });
