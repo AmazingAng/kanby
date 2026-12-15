@@ -14,7 +14,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as projectsGET } from '@/app/api/v1/projects/route';
 import { appendTaskActivity } from '@/lib/task-activity';
 import { GET as nextGET } from '@/app/api/v1/next/route';
-import { GET as tasksGET, PATCH as tasksPATCH } from '@/app/api/v1/tasks/route';
+import {
+  GET as tasksGET,
+  POST as tasksPOST,
+  PATCH as tasksPATCH,
+} from '@/app/api/v1/tasks/route';
 
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
 import {
@@ -96,7 +100,9 @@ beforeEach(async () => {
                   ? projectsGET
                   : incoming.method === 'PATCH'
                     ? tasksPATCH
-                    : tasksGET;
+                    : incoming.method === 'POST'
+                      ? tasksPOST
+                      : tasksGET;
         const response = await handler(request);
         outgoing.writeHead(response.status, {
           'Content-Type': 'application/json',
@@ -768,4 +774,59 @@ it('runs only the local command on the exact project and delegated turn once', a
       )
       .get(),
   ).toEqual({ n: 1 });
+});
+
+it('creates, classifies, relates and reads an independent fix through the CLI', async () => {
+  const run = (...args: string[]) => runCli(['task', ...args]);
+  const created = await run(
+    'create',
+    'Fix sample',
+    '--type',
+    'bug',
+    '--priority',
+    'P1',
+    '--fixes',
+    'KANBY-7',
+    '--json',
+  );
+  expect(created.status).toBe(0);
+  const card = JSON.parse(created.stdout);
+  expect(card).toMatchObject({
+    title: 'Fix sample',
+    workType: 'bug',
+    priority: 'P1',
+    relations: [{ kind: 'fixes' }],
+  });
+  expect((await run('context', card.ref)).stdout).toContain('fixes KANBY-7');
+  expect(
+    (
+      await run(
+        'classify',
+        card.ref,
+        '--priority',
+        'none',
+        '--type',
+        'improvement',
+      )
+    ).status,
+  ).toBe(0);
+  expect(
+    (await run('relate', card.ref, '--fixes', 'KANBY-7', '--remove')).status,
+  ).toBe(0);
+  expect((await run('relate', card.ref, '--related', 'KANBY-7')).status).toBe(
+    0,
+  );
+  const ctx = JSON.parse((await run('context', card.ref, '--json')).stdout);
+  expect(ctx.task).toMatchObject({
+    workType: 'improvement',
+    priority: null,
+    relatedContext: [{ kind: 'related', ref: 'KANBY-7' }],
+  });
+  expect(
+    (await run('create', 'Bad', '--fixes', 'KANBY-7', '--related', card.ref))
+      .status,
+  ).not.toBe(0);
+  expect((await run('classify', card.ref, '--priority', 'P9')).status).not.toBe(
+    0,
+  );
 });

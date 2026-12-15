@@ -279,3 +279,19 @@ The runner checks every 15 seconds. Each eligible development turn starts the sa
 The program should read `kanby task context "$KANBY_TASK_REF" --json`, check the turn and limit work to this card. The Runner owns the claim and renews every 30 seconds; a failed renewal from a network hiccup is retried. Asking, handing off or submitting ends the run's turn: the program then has 60 seconds to finish and exit by itself before the Runner stops it, and the run counts as finished, not failed, so `--watch` keeps waiting. An answer, given in the decision panel or as a comment on the card, returns the turn and starts a fresh invocation. Do not approve anything automatically.
 
 A failure stops the watcher. Inspect card activity before delegating a new turn. A crash may leave the lease for two minutes. If the program exits without changing turns, the watcher stays idle until a new turn. Terminate with Ctrl+C.
+
+## Related work (CLI 0.19)
+
+Use one independent card for a fix with its own review. It can fix a shipped child and refer to several other batches. Inspect `task list` before creating. The following examples assume an existing KANBY-157 and use KANBY-196 as the example result of creation. Replace it with the returned ref.
+
+```sh
+kanby task create "Correct CLI guidance" --type bug --priority P1 --fixes KANBY-157 --json
+kanby task relate KANBY-196 --related KANBY-159
+kanby task context KANBY-196 --json
+kanby task classify KANBY-196 --priority P2
+kanby task relate KANBY-196 --related KANBY-159 --remove
+```
+
+Use `--type task|feature|bug|improvement` and `--priority P0|P1|P2|P3|none`. Only set values the project has established. Choose one initial link, then add others with `relate`. Fixes are directed from the fix to its source. Related links work in either direction. Remove a link before changing its meaning. A link does not reopen a card, create a subtask or block acceptance. Use `task depend` for a real wait.
+
+`task.relatedContext` in `context --json` summarizes up to 24 linked cards and immediate feature parents with up to three recent PRs each. Verify current details on the referenced card when needed. With an older server, inspect the returned task before retrying creation.

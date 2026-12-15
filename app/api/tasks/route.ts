@@ -19,6 +19,7 @@ import { taskStatuses, taskTags } from '@/packages/cli/bin/task-protocol.js';
 import {
   approvalDetailsSchema,
   parseCreateAssignment,
+  createWorkSchema,
 } from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
 import {
@@ -91,6 +92,14 @@ export async function POST(request: Request) {
     typeof body.status === 'string' && statuses.has(body.status as ColumnId)
       ? (body.status as ColumnId)
       : null;
+  const work = createWorkSchema.safeParse(body);
+  if (!work.success)
+    return Response.json(
+      { error: '任务类型、优先级或关系无效' },
+      { status: 400 },
+    );
+  const note =
+    typeof body.note === 'string' ? body.note.trim().slice(0, 2000) : undefined;
   const assignment = parseCreateAssignment(body);
   if (
     !title ||
@@ -106,10 +115,11 @@ export async function POST(request: Request) {
     const task = await runTaskCommand(
       projectId,
       { kind: 'human', user },
-      { type: 'create', title, status, ...assignment.data },
+      { type: 'create', title, status, note, ...assignment.data, ...work.data },
     );
     return Response.json({ task }, { status: 201 });
   } catch (error) {
+    if (error instanceof TaskSubmissionError) return submissionError(error);
     if (error instanceof InvalidTaskAssigneeError)
       return Response.json(
         { error: error.message, code: 'invalid_owner' },

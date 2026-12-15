@@ -28,6 +28,7 @@ import {
 } from '@/lib/task-submissions';
 import { autoAcceptIfEligible } from '@/lib/task-autonomy';
 import { assignTaskAgent } from '@/lib/task-agent-assign';
+import { editWork } from '@/lib/task-relations';
 import { setTaskDependency } from '@/lib/task-dependencies';
 import { setTaskBrief } from '@/lib/task-brief';
 import {
@@ -64,6 +65,8 @@ async function authorizeTaskCommandActor(
 }
 
 type CommandResults = {
+  classify: Awaited<ReturnType<typeof editWork>>;
+  relate: Awaited<ReturnType<typeof editWork>>;
   split: Awaited<ReturnType<typeof splitTask>>;
   create: Awaited<ReturnType<typeof createTask>>;
   update: Awaited<ReturnType<typeof updateTask>>;
@@ -132,7 +135,9 @@ export async function runTaskCommand(
         'Use kanby task submit for review and explicit approval',
       );
     if (
-      (input.type === 'split' ||
+      (input.type === 'classify' ||
+        input.type === 'relate' ||
+        input.type === 'split' ||
         input.type === 'update' ||
         input.type === 'submit' ||
         input.type === 'checklist.add' ||
@@ -194,6 +199,9 @@ export async function runTaskCommand(
   const collabActor = agent ? agentCollabActor(agent) : userCollabActor(user);
 
   switch (input.type) {
+    case 'relate':
+    case 'classify':
+      return editWork(projectId, input, collabActor);
     case 'split':
       return splitTask(
         user,

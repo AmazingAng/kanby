@@ -119,6 +119,12 @@ export const tasks = sqliteTable(
     }),
     createdBy: text('created_by').notNull(),
     parentTaskId: text('parent_task_id'),
+    workType: text('work_type', {
+      enum: ['task', 'feature', 'bug', 'improvement'],
+    })
+      .notNull()
+      .default('task'),
+    priority: text('priority', { enum: ['P0', 'P1', 'P2', 'P3'] }),
     reviewerId: text('reviewer_id'),
     // Whose turn it is. Orthogonal to status and deliberately not part of
     // updated_at so a handoff never conflicts with an open editor.
@@ -817,6 +823,32 @@ export const taskDependencies = sqliteTable(
   ],
 );
 
+export const taskRelations = sqliteTable(
+  'task_relations',
+  {
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    targetId: text('target_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ['fixes', 'related'] }).notNull(),
+    createdBy: text('created_by').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.taskId, t.targetId] }),
+    index('idx_task_relations_target').on(t.targetId),
+    uniqueIndex('idx_task_relations_pair').on(
+      sql`min(${t.taskId},${t.targetId})`,
+      sql`max(${t.taskId},${t.targetId})`,
+    ),
+    check('distinct_cards', sql`${t.taskId} <> ${t.targetId}`),
+  ],
+);
 export const taskReadCursors = sqliteTable(
   'task_read_cursors',
   {
