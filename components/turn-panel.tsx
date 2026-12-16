@@ -554,7 +554,10 @@ export function TurnEditor({
           onChange={(event) => setTarget(event.target.value)}
           className="h-9 min-w-0 rounded-xl border border-ink/10 bg-card px-2 text-xs"
         >
-          <option value="none">不指定</option>
+          {/* An open card always has a next step; there is no "nobody". */}
+          <option value="none" disabled>
+            选择交给谁
+          </option>
           {active.map((member) => (
             <option key={`m-${member.id}`} value={`member:${member.id}`}>
               {member.name}
@@ -600,18 +603,12 @@ export function TurnEditor({
       <Button
         type="button"
         size="sm"
-        disabled={saving || !projectId || (target === 'none' && !turn)}
+        disabled={saving || !projectId || target === 'none'}
         onClick={() => void submit()}
         className="w-full rounded-xl bg-ink text-background"
       >
         {saving ? <LoaderCircle className="animate-spin" /> : <Hand />}
-        {saving
-          ? '保存中…'
-          : target === 'none'
-            ? '清除轮次'
-            : turn
-              ? '交出'
-              : '保存轮次'}
+        {saving ? '保存中…' : turn ? '交出' : '保存轮次'}
       </Button>
     </section>
   );

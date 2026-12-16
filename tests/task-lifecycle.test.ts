@@ -265,6 +265,7 @@ describe('task archive and permanent deletion', () => {
     applyMigrationFile(database, '0049_task_brief.sql');
     applyMigrationFile(database, '0050_report_attachments.sql');
     applyMigrationFile(database, '0051_task_relations.sql');
+    applyMigrationFile(database, '0052_open_cards_have_a_turn.sql');
     expect((await listTasks('project-1'))[0]).toMatchObject({
       id: active.id,
       status: 'ideas',

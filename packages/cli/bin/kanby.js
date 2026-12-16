@@ -621,7 +621,7 @@ Usage:
                  [--thread-cursor <cursor>] [--thread-limit 1..50] [--json]
   kanby task comment <ref> <text>            (@login or @login/agent mentions notify)
   kanby task mention <ref> @login[/agent] [<text>]
-  kanby task handoff <ref> --to @login|@login/agent|@login/<agent>|owner|self|none
+  kanby task handoff <ref> --to @login|@login/agent|@login/<agent>|owner|self
                      [--reason developing|awaiting_acceptance|awaiting_decision|blocked|awaiting_review]
                      [--note <what to check>] [--keep-claim]
   kanby task ask <ref> <question> [--option <choice> ...] [--to @login]

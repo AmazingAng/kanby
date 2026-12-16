@@ -188,7 +188,8 @@ return the delivery with a reason. The old `handoff --reason awaiting_acceptance
 uses the same evidence rules. `complete` is retired.
 
 Other handoff reasons accept `@login`, `@login/agent`, `@login/<agent name>`,
-`owner` (your token's member), `self`, or `none`. Submit and handoff release
+`owner` (your token's member) or `self`. An open card always has a turn, so
+`none` is refused (`turn_required`). Submit and handoff release
 your claim unless you pass `--keep-claim`. Use comments, progress, attachments,
 or `task evidence add` to contribute while another Agent holds the claim.
 
