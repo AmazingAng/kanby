@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import * as auth from '@/app/api/mini/auth/route';
 import * as account from '@/app/api/mini/account/route';
 import * as tasks from '@/app/api/mini/tasks/route';
+import * as miniAttachments from '@/app/api/mini/attachments/route';
 import { PATCH as agentTask } from '@/app/api/v1/tasks/route';
 import { createSessionToken, SESSION_COOKIE } from '@/lib/auth';
 import { createMigratedDatabase, type TestD1Database } from './support/d1';
@@ -1694,4 +1695,185 @@ it('rolls back a mini stage decision if its event/outbox transaction fails', asy
   expect(
     db.sqlite.prepare('SELECT status FROM task_stage_reviews').get(),
   ).toEqual({ status: 'pending' });
+});
+
+describe('mini screenshot evidence', () => {
+  class MemoryBucket {
+    objects = new Map<string, ArrayBuffer>();
+    async put(key: string, value: ReadableStream) {
+      const bytes = await new Response(value).arrayBuffer();
+      this.objects.set(key, bytes);
+      return { key, size: bytes.byteLength };
+    }
+    async get() {
+      return null;
+    }
+    async delete(key: string) {
+      this.objects.delete(key);
+    }
+  }
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+  const jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const ascii = (text: string) => Array.from(text, (c) => c.charCodeAt(0));
+  const webp = [...ascii('RIFF'), 0, 0, 0, 0, ...ascii('WEBP')];
+  const gif = [...ascii('GIF89a'), 0, 0, 0, 0, 0, 0];
+  let bucket: MemoryBucket;
+  beforeEach(() => {
+    bucket = new MemoryBucket();
+    Object.assign(env, { ATTACHMENTS: bucket });
+  });
+  afterEach(() => {
+    delete (env as Record<string, unknown>).ATTACHMENTS;
+  });
+  async function send(
+    token: string | undefined,
+    fields: Record<string, string | File>,
+    headers: Record<string, string> = {},
+  ) {
+    const form = new FormData();
+    for (const [key, value] of Object.entries(fields)) form.append(key, value);
+    const encoded = new Request(`${origin}/api/mini/attachments`, {
+      method: 'POST',
+      body: form,
+    });
+    const body = await encoded.arrayBuffer();
+    return miniAttachments.POST(
+      new Request(`${origin}/api/mini/attachments`, {
+        method: 'POST',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'Content-Type': encoded.headers.get('content-type') ?? '',
+          'Content-Length': String(body.byteLength),
+          ...headers,
+        },
+        body,
+      }),
+    );
+  }
+  const file = (bytes: number[], name = 'tmp_upload.unknown') =>
+    new File([new Uint8Array(bytes)], name, {
+      type: 'application/octet-stream',
+    });
+  const card = { projectId: 'project-1', taskId: 'task-00000001' };
+
+  it('stores a sniffed image as a report and checks a screenshot item with it', async () => {
+    const token = await paired();
+    const names: string[] = [];
+    for (const [bytes, type] of [
+      [png, 'image/png'],
+      [jpeg, 'image/jpeg'],
+      [webp, 'image/webp'],
+      [gif, 'image/gif'],
+    ] as const) {
+      const response = await send(token, { ...card, file: file([...bytes]) });
+      expect(response.status).toBe(201);
+      const { id, ref } = (await response.json()) as {
+        id: string;
+        ref: string;
+      };
+      expect(ref).toBe(`attachment:${id}`);
+      const row = db.sqlite
+        .prepare(
+          'SELECT file_name AS name, content_type, purpose FROM task_attachments WHERE id = ?',
+        )
+        .get(id) as { name: string; content_type: string; purpose: string };
+      expect(row).toMatchObject({ content_type: type, purpose: 'report' });
+      expect(row.name).toMatch(
+        /^截图-\d{8}-\d{6}-[0-9a-f]{4}\.(png|jpg|webp|gif)$/,
+      );
+      names.push(row.name);
+    }
+    expect(new Set(names).size).toBe(4);
+
+    db.exec(
+      "INSERT INTO task_acceptance_items (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at, verifier, requires_screenshot) VALUES ('shot-item', 'project-1', 'task-00000001', '首页截图', 0, 0, 'user-1', 1, 1, 'human', 1)",
+    );
+    const task = (await (
+      await tasks.GET(
+        request(
+          'tasks?projectId=project-1&taskId=task-00000001',
+          'GET',
+          undefined,
+          token,
+        ),
+      )
+    ).json()) as {
+      task: {
+        updatedAt: number;
+        acceptanceCriteria: Array<{ requiresScreenshot?: true }>;
+      };
+    };
+    expect(task.task.acceptanceCriteria[0]).toMatchObject({
+      requiresScreenshot: true,
+    });
+    const check = (evidence: string) =>
+      tasks.POST(
+        request(
+          'tasks',
+          'POST',
+          {
+            action: 'check',
+            projectId: 'project-1',
+            taskId: 'task-00000001',
+            updatedAt: task.task.updatedAt,
+            id: 'shot-item',
+            itemUpdatedAt: 1,
+            completed: true,
+            evidence,
+          },
+          token,
+        ),
+      );
+    const textOnly = await check('看过了');
+    expect(textOnly.status).toBe(400);
+    expect(await textOnly.json()).toMatchObject({
+      error: '这个验收项需要截图，请先添加截图',
+    });
+    const shot = (await (
+      await send(token, { ...card, file: file(png) })
+    ).json()) as { ref: string };
+    expect((await check(`首页正常\n${shot.ref}`)).status).toBe(200);
+  });
+
+  it('rejects uploads that are not a member image within limits', async () => {
+    const token = await paired();
+    expect((await send(undefined, { ...card, file: file(png) })).status).toBe(
+      401,
+    );
+    const text = await send(token, {
+      ...card,
+      file: file(ascii('hello world!')),
+    });
+    expect(text.status).toBe(415);
+    expect((await send(token, { ...card })).status).toBe(400);
+    expect(
+      (
+        await send(token, {
+          projectId: 'project-1',
+          taskId: 'missing',
+          file: file(png),
+        })
+      ).status,
+    ).toBe(403);
+    const tooBig = await send(
+      token,
+      { ...card, file: file(png) },
+      {
+        'Content-Length': String(20 * 1024 * 1024),
+      },
+    );
+    expect(tooBig.status).toBe(413);
+    const notForm = await miniAttachments.POST(
+      request('attachments', 'POST', { ...card }, token),
+    );
+    expect(notForm.status).toBe(400);
+    const large = new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'big.png');
+    expect((await send(token, { ...card, file: large })).status).toBe(413);
+    db.exec(
+      "INSERT INTO task_attachments VALUES ('full', 'project-1', 'task-00000001', 'k', 'full.pdf', 'application/pdf', 52428800, 'user-1', 1, 'report')",
+    );
+    const full = await send(token, { ...card, file: file(png) });
+    expect(full.status).toBe(409);
+    expect(bucket.objects.size).toBe(0);
+  });
 });

@@ -1,4 +1,4 @@
-const { api, tokenKey } = require('../../utils/api');
+const { api, tokenKey, uploadScreenshot } = require('../../utils/api');
 const { createReviewDemo } = require('../../utils/review-demo');
 const { groupTurnQueue, waitingLabel } = require('../../utils/turn-queue');
 const listFreshnessMs = 30_000;
@@ -42,11 +42,28 @@ function agentPresenceView(session) {
   if (session.stale) labels.push('活动信号过期');
   return { ...session, label: labels.join(' · ') };
 }
+// Screenshots cannot be shown without the card's web session; name them.
+function evidenceView(text) {
+  if (!text) return text;
+  let shots = 0;
+  const rest = text
+    .replace(/attachment:[0-9a-f-]{36}/gi, () => {
+      shots += 1;
+      return '';
+    })
+    .replace(/\s+\n/g, '\n')
+    .trim();
+  return [rest, shots ? `已附 ${shots} 张截图` : '']
+    .filter(Boolean)
+    .join(' · ');
+}
 function taskView(task) {
   const criteria = (task.acceptanceCriteria || []).map((item) => ({
     ...item,
     verifierLabel:
-      { human: '人工', agent: 'Agent', ci: 'GitHub CI' }[item.verifier] || '',
+      ({ human: '人工', agent: 'Agent', ci: 'GitHub CI' }[item.verifier] ||
+        '') + (item.requiresScreenshot ? ' · 需要截图' : ''),
+    evidence: evidenceView(item.evidence),
   }));
   return {
     ...task,
@@ -623,16 +640,7 @@ Page({
     await this.run(async (context) => {
       let evidence;
       if (item.verifier === 'human' && !item.completed) {
-        evidence = await new Promise((resolve) =>
-          wx.showModal({
-            title: '记录验收证据',
-            editable: true,
-            placeholderText: '验证结果或链接',
-            success: (result) =>
-              resolve(result.confirm ? (result.content || '').trim() : ''),
-            fail: () => resolve(''),
-          }),
-        );
+        evidence = await this.collectEvidence(context, task, item);
         if (!evidence || !this.isCurrent(context) || !this.matchesTask(task))
           return;
       }
@@ -648,6 +656,63 @@ Page({
       });
       if (this.isCurrent(context)) await this.loadContent();
     }, true);
+  },
+  // Text and/or screenshots for a human check. A check that requires a
+  // screenshot starts with the picker; the note is then optional.
+  async collectEvidence(context, task, item) {
+    let withShots = Boolean(item.requiresScreenshot);
+    if (!withShots) {
+      const choice = await new Promise((resolve) =>
+        wx.showActionSheet({
+          itemList: ['写验证结果', '添加截图'],
+          success: (result) => resolve(result.tapIndex),
+          fail: () => resolve(-1),
+        }),
+      );
+      if (choice < 0) return '';
+      withShots = choice === 1;
+    }
+    const refs = [];
+    if (withShots) {
+      const files = await new Promise((resolve) =>
+        wx.chooseMedia({
+          count: 9,
+          mediaType: ['image'],
+          sourceType: ['album', 'camera'],
+          sizeType: ['compressed'],
+          success: (result) => resolve(result.tempFiles || []),
+          fail: () => resolve([]),
+        }),
+      );
+      if (!files.length || !this.isCurrent(context)) return '';
+      wx.showLoading({ title: '正在上传截图', mask: true });
+      try {
+        for (const file of files)
+          refs.push(
+            await uploadScreenshot(
+              context.projectId,
+              task.id,
+              file.tempFilePath,
+            ),
+          );
+      } finally {
+        wx.hideLoading();
+      }
+    }
+    const text = await new Promise((resolve) =>
+      wx.showModal({
+        title: withShots ? `已添加 ${refs.length} 张截图` : '记录验收证据',
+        editable: true,
+        placeholderText: withShots ? '补充说明（可选）' : '写下验证结果',
+        success: (result) =>
+          resolve(
+            result.confirm ? { value: (result.content || '').trim() } : null,
+          ),
+        fail: () => resolve(null),
+      }),
+    );
+    if (!text) return '';
+    return [text.value, ...refs].filter(Boolean).join('\n');
   },
   async decideStage(event) {
     if (!this.canWrite()) return;
