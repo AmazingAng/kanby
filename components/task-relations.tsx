@@ -1,5 +1,7 @@
 'use client';
-import { useState } from 'react';
+import { relatedWork } from '@/lib/related-work';
+import { editDraft } from '@/lib/related-drafts';
+import { useState, useReducer } from 'react';
 import { ArrowUpRight, Bug, Link2, Plus, X } from 'lucide-react';
 import {
   priorities,
@@ -33,6 +35,7 @@ export type WorkAction =
   | { action: 'relate'; relation: Relation; remove: boolean }
   | ({
       action: 'create';
+      idempotencyKey: string;
       title: string;
       note: string;
       relation: Relation;
@@ -76,49 +79,6 @@ export function WorkBadges({ task }: { task: WorkFields }) {
   );
 }
 
-// Project one level of child work only. A direct edge takes precedence over
-// the same card discovered through one or more batches.
-function linkedCards<T extends Card>(task: T, cards: T[]) {
-  const byId = new Map(cards.map((t) => [t.id, t]));
-  const rows = new Map<
-    string,
-    { card: T; kind: keyof typeof names; via?: T[] }
-  >();
-  const children = cards.filter((t) => t.parent?.id === task.id);
-  const family = new Set([task.id, ...children.map((t) => t.id)]);
-  for (const link of task.relations ?? []) {
-    const card = byId.get(link.id);
-    if (card) rows.set(card.id, { card, kind: link.kind });
-  }
-  for (const link of task.relations ?? []) {
-    const parent = byId.get(link.id)?.parent;
-    const card = parent && byId.get(parent.id);
-    if (
-      card &&
-      !family.has(card.id) &&
-      !rows.has(card.id) &&
-      task.parent?.id !== card.id
-    )
-      rows.set(card.id, { card, kind: 'feature' });
-  }
-  for (const child of children) {
-    for (const link of child.relations ?? []) {
-      const card = byId.get(link.id);
-      if (!card || family.has(card.id)) continue;
-      const row = rows.get(card.id) ?? { card, kind: 'via' as const, via: [] };
-      (row.via ??= []).push(child);
-      rows.set(card.id, row);
-    }
-  }
-  return [...rows.values()].sort(
-    (a, b) =>
-      Number(a.card.status === 'shipped') -
-        Number(b.card.status === 'shipped') ||
-      (a.card.priority ?? 'Z').localeCompare(b.card.priority ?? 'Z') ||
-      (a.card.number ?? 0) - (b.card.number ?? 0),
-  );
-}
-
 function followUpNote(task: Card, bug: boolean) {
   const prs =
     task.githubLinks
@@ -153,12 +113,12 @@ export function TaskRelationsPanel<T extends Card>({
   task: T;
   cards: T[];
   onOpen: (card: T) => void;
-  onSave: (a: WorkAction) => Promise<void>;
+  onSave: (a: WorkAction, openCreated?: boolean) => Promise<void>;
 }) {
   const [mode, setMode] = useState<'bug' | 'improvement' | 'link' | null>(null);
-  const [title, setTitle] = useState('');
-  const [note, setNote] = useState('');
-  const [priority, setPriority] = useState<Priority | null>(null);
+  const [drafts, dispatch] = useReducer(editDraft, {});
+  const draft = mode && mode !== 'link' ? drafts[mode] : undefined;
+  const otherDraft = drafts[mode === 'bug' ? 'improvement' : 'bug'];
   const [kind, setKind] = useState<RelationKind>('related');
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
@@ -168,15 +128,7 @@ export function TaskRelationsPanel<T extends Card>({
     workType: task.workType ?? 'task',
     priority: task.priority ?? null,
   };
-  const rows = linkedCards(task, cards);
-  const open = rows.filter(
-    ({ card, kind }) =>
-      kind !== 'feature' &&
-      kind !== 'fixes' &&
-      card.status !== 'shipped' &&
-      card.parent?.id !== task.id,
-  );
-  const bugs = open.filter((r) => r.card.workType === 'bug');
+  const { rows, open, quality } = relatedWork(task, cards);
   const linkedIds = new Set(task.relations?.map((link) => link.id));
   const candidates =
     mode === 'link'
@@ -193,21 +145,30 @@ export function TaskRelationsPanel<T extends Card>({
     (row) =>
       filter === 'all' || (open.includes(row) && row.card.workType === filter),
   );
-  function start(next: typeof mode) {
+  function start(next: NonNullable<typeof mode>) {
     setMode(mode === next ? null : next);
     setError('');
-    setTitle('');
     setQuery('');
-    setPriority(null);
     setKind('related');
-    setNote(followUpNote(task, next === 'bug'));
+    if (next !== 'link' && !drafts[next])
+      dispatch({
+        mode: next,
+        start: {
+          title: '',
+          note: followUpNote(task, next === 'bug'),
+          priority: null,
+          idempotencyKey: crypto.randomUUID(),
+        },
+      });
   }
   async function save(input: WorkAction) {
     if (busy) return;
     setBusy(true);
     setError('');
     try {
-      await onSave(input);
+      await onSave(input, !otherDraft);
+      if (input.action === 'create' && mode && mode !== 'link')
+        dispatch({ mode, clear: true });
       if (input.action !== 'classify') {
         setMode(null);
         setFilter('all');
@@ -299,14 +260,12 @@ export function TaskRelationsPanel<T extends Card>({
                 {f === 'all'
                   ? '全部'
                   : f === 'bug'
-                    ? '待修复 ' + bugs.length
-                    : '待改进 ' +
-                      open.filter((r) => r.card.workType === 'improvement')
-                        .length}
+                    ? '待修复 ' + quality.bugs
+                    : '待改进 ' + quality.improvements}
               </button>
             ))}
             {priorities.map((p) => {
-              const count = open.filter((r) => r.card.priority === p).length;
+              const count = quality.priorities[p];
               return count ? (
                 <span key={p} className="ml-1 text-ink-subtle">
                   {p + ' · ' + count}
@@ -346,10 +305,7 @@ export function TaskRelationsPanel<T extends Card>({
                   {via && (
                     <span className="mt-1 block break-words text-[11px] text-ink-subtle">
                       {'涉及 ' +
-                        [...via]
-                          .sort((a, b) => (a.number ?? 0) - (b.number ?? 0))
-                          .map(ref)
-                          .join('、')}
+                        via.map((origin) => ref(origin.card)).join('、')}
                     </span>
                   )}
                 </button>
@@ -458,59 +414,88 @@ export function TaskRelationsPanel<T extends Card>({
               </div>
             </>
           ) : (
-            <>
-              <input
-                aria-label="新卡标题"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') e.preventDefault();
-                }}
-                className={controls + ' w-full'}
-                maxLength={160}
-                placeholder={mode === 'bug' ? '简述遇到的问题' : '简述改进目标'}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-              <textarea
-                aria-label="新卡描述"
-                className={controls + ' w-full leading-5'}
-                rows={6}
-                maxLength={2000}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-              />
-              <div className="flex flex-wrap justify-between gap-2">
-                <select
-                  className={controls}
-                  value={priority ?? ''}
-                  aria-label="新卡优先级"
+            draft && (
+              <>
+                <input
+                  disabled={busy}
+                  aria-label="新卡标题"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.preventDefault();
+                  }}
+                  className={controls + ' w-full'}
+                  maxLength={160}
+                  placeholder={
+                    mode === 'bug' ? '简述遇到的问题' : '简述改进目标'
+                  }
+                  value={draft.title}
                   onChange={(e) =>
-                    setPriority((e.target.value || null) as Priority | null)
+                    dispatch({ mode, update: { title: e.target.value } })
                   }
-                >
-                  {options}
-                </select>
-                <button
-                  type="button"
-                  className="rounded-lg bg-ink px-3 py-2 text-xs font-medium text-background disabled:opacity-50"
-                  disabled={busy || !title.trim()}
-                  onClick={() =>
-                    void save({
-                      action: 'create',
-                      title: title.trim(),
-                      note,
-                      workType: mode,
-                      priority,
-                      relation: {
-                        target: task.id,
-                        kind: mode === 'bug' ? 'fixes' : 'related',
-                      },
-                    })
+                />
+                <textarea
+                  disabled={busy}
+                  aria-label="新卡描述"
+                  className={controls + ' w-full leading-5'}
+                  rows={6}
+                  maxLength={2000}
+                  value={draft.note}
+                  onChange={(e) =>
+                    dispatch({ mode, update: { note: e.target.value } })
                   }
-                >
-                  创建并打开
-                </button>
-              </div>
-            </>
+                />
+                <div className="flex flex-wrap justify-between gap-2">
+                  <select
+                    className={controls}
+                    disabled={busy}
+                    value={draft.priority ?? ''}
+                    aria-label="新卡优先级"
+                    onChange={(e) =>
+                      dispatch({
+                        mode,
+                        update: {
+                          priority: (e.target.value || null) as Priority | null,
+                        },
+                      })
+                    }
+                  >
+                    {options}
+                  </select>
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={busy}
+                    onClick={() => {
+                      if (window.confirm('丢弃当前草稿？')) {
+                        dispatch({ mode, clear: true });
+                        setMode(null);
+                        setError('');
+                      }
+                    }}
+                  >
+                    丢弃草稿
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-lg bg-ink px-3 py-2 text-xs font-medium text-background disabled:opacity-50"
+                    disabled={busy || !draft.title.trim()}
+                    onClick={() =>
+                      void save({
+                        action: 'create',
+                        ...draft,
+                        title: draft.title.trim(),
+                        workType: mode,
+                        relation: {
+                          target: task.id,
+                          kind: mode === 'bug' ? 'fixes' : 'related',
+                        },
+                      })
+                    }
+                  >
+                    {otherDraft ? '创建并保留另一份草稿' : '创建并打开'}
+                  </button>
+                </div>
+              </>
+            )
           )}
         </div>
       )}

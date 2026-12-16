@@ -2,7 +2,14 @@ import { database, type TaskRecord } from '@/lib/db';
 import { prepareTaskActivityStatement } from '@/lib/task-activity';
 import { TaskSubmissionError } from '@/lib/task-submissions';
 import { actorDisplayName, taskRef, type CollabActor } from '@/lib/turns';
-import { typeNames, type RelationKind } from '@/lib/task-relation-row';
+import { relatedWork, type RelatedCard } from '@/lib/related-work';
+import {
+  typeNames,
+  type RelationKind,
+  mapRelations,
+  relationColumns,
+  type RelationRow,
+} from '@/lib/task-relation-row';
 import type { TaskCommand } from '@/lib/task-command-schema';
 
 type Target = { id: string; task_number: number | null };
@@ -201,37 +208,79 @@ export async function editWork(
   return { changed: !!results[0].meta.changes };
 }
 
-// One bounded read. Only explicit neighbours, their immediate parents and
-// this card's parent are eligible. Never traverse a neighbour's own links.
+// Collect lightweight rows first. Never expand a neighbour's own links.
+// Only the 24 selected cards need text and PR history.
 export async function relatedContext(projectId: string, task: TaskRecord) {
-  const direct = task.relations ?? [];
-  if (!direct.length && !task.parent) return [];
-  const result = await database()
-    .prepare(`WITH direct AS (
- SELECT t.id,t.parent_task_id,json_extract(j.value,'$.kind') kind
- FROM json_each(?) j JOIN tasks t ON t.id=json_extract(j.value,'$.id')
+  const db = database();
+  const neighbours = await db
+    .prepare(`WITH children AS (
+ SELECT t.id,t.status,t.task_number,t.parent_task_id,${relationColumns}
+ FROM tasks t WHERE t.project_id=? AND t.parent_task_id=? AND t.archived_at IS NULL
+), direct AS (
+ SELECT t.id,t.parent_task_id FROM tasks t JOIN json_each(?) j ON j.value=t.id
  WHERE t.project_id=? AND t.archived_at IS NULL
- ), candidates AS (
+), candidates AS (
  SELECT id FROM direct UNION SELECT parent_task_id FROM direct UNION SELECT ?
- )
- SELECT t.id,t.task_number,t.title,t.status,t.work_type AS workType,t.priority,
- coalesce(d.kind,'feature') AS kind,substr(coalesce(nullif(t.brief,''),t.note),1,320) AS summary,
- (SELECT json_group_array(json_object('url',url,'state',state,'head',head_sha,'role',delivery_role)) FROM
- (SELECT url,state,head_sha,delivery_role FROM github_task_links g WHERE g.task_id=t.id AND g.project_id=t.project_id AND g.kind='pull_request' ORDER BY g.updated_at DESC,g.url LIMIT 3)) AS links
- FROM candidates c JOIN tasks t ON t.id=c.id LEFT JOIN direct d ON d.id=t.id
- WHERE t.id<>? AND t.project_id=? AND t.archived_at IS NULL
- ORDER BY d.kind IS NULL,t.task_number,t.id LIMIT 24`)
+ UNION SELECT json_extract(j.value,'$.id') FROM children c,json_each(c.relations_json) j
+)
+SELECT * FROM children UNION ALL
+SELECT t.id,t.status,t.task_number,t.parent_task_id,t.work_type,t.priority,NULL
+FROM candidates c JOIN tasks t ON t.id=c.id
+WHERE t.id<>? AND t.project_id=? AND t.archived_at IS NULL AND t.id NOT IN (SELECT id FROM children)`)
     .bind(
-      JSON.stringify(direct),
+      projectId,
+      task.id,
+      JSON.stringify(task.relations?.map((link) => link.id) ?? []),
       projectId,
       task.parent?.id ?? null,
       task.id,
       projectId,
     )
-    .all<Target & { links: string }>();
-  return result.results.map(({ task_number, id, links, ...row }) => ({
-    ...row,
-    ref: taskRef({ id, task_number }),
-    pullRequests: JSON.parse(links),
+    .all<
+      Target & RelationRow & { parent_task_id: string | null; status: string }
+    >();
+  const cards: RelatedCard[] = neighbours.results.map((row) => ({
+    id: row.id,
+    number: row.task_number ?? undefined,
+    status: row.status,
+    parent: row.parent_task_id ? { id: row.parent_task_id } : undefined,
+    ...mapRelations(row),
   }));
+  const { rows, quality } = relatedWork(task, cards);
+  const parent =
+    task.parent && cards.find((card) => card.id === task.parent?.id);
+  if (parent && !rows.some((row) => row.card.id === parent.id))
+    rows.push({ card: parent, kind: 'feature' });
+  const selected = rows.slice(0, 24);
+  if (!selected.length) return { relatedContext: [], relatedQuality: quality };
+  const result = await db
+    .prepare(`SELECT t.id,t.task_number,t.title,t.status,t.work_type AS workType,t.priority,
+ substr(coalesce(nullif(t.brief,''),t.note),1,320) AS summary,
+ (SELECT json_group_array(json_object('url',url,'state',state,'head',head_sha,'role',delivery_role)) FROM
+ (SELECT url,state,head_sha,delivery_role FROM github_task_links g WHERE g.task_id=t.id AND g.project_id=t.project_id AND g.kind='pull_request' ORDER BY g.updated_at DESC,g.url LIMIT 3)) AS links
+ FROM tasks t WHERE t.id IN(SELECT value FROM json_each(?)) AND t.project_id=? AND t.archived_at IS NULL`)
+    .bind(JSON.stringify(selected.map((row) => row.card.id)), projectId)
+    .all<Target & { links: string }>();
+  const byId = new Map(result.results.map((row) => [row.id, row]));
+  const relatedContext = selected.flatMap(({ card, kind, via }) => {
+    const detail = byId.get(card.id);
+    if (!detail) return [];
+    const { task_number, id, links, ...row } = detail;
+    return [
+      {
+        ...row,
+        ref: taskRef({ id, task_number }),
+        kind,
+        via: via?.map((origin) => ({
+          ref: taskRef({
+            id: origin.card.id,
+            task_number: origin.card.number ?? null,
+          }),
+          kind: origin.kind,
+        })),
+        pullRequests: JSON.parse(links),
+      },
+    ];
+  });
+  return { relatedContext, relatedQuality: quality };
 }

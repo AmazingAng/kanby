@@ -4,6 +4,30 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'One member report survives a concurrent retry',
+    file: 'lib/db.ts',
+    from: 'AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM task_events WHERE project_id=? AND dedupe_key=?))',
+    to: 'AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM task_events WHERE project_id=? AND dedupe_key=? AND 0))',
+    test: 'tests/task-relations.test.ts',
+    testName: 'guards the insert when a competing report',
+  },
+  {
+    name: 'Outgoing child fixes are context only',
+    file: 'lib/related-work.ts',
+    from: "origin.kind !== 'fixes'",
+    to: "origin.kind !== 'fixedBy'",
+    test: 'tests/task-relations.test.ts',
+    testName: 'keeps the direction of each batch',
+  },
+  {
+    name: 'Mode changes retain the submission key',
+    file: 'lib/related-drafts.ts',
+    from: 'return current ? drafts :',
+    to: 'return false ? drafts :',
+    test: 'tests/task-relations-panel.test.tsx',
+    testName: 'preserves edits and submission keys',
+  },
+  {
     name: 'Task relations protect stale classifications',
     file: 'lib/task-relations.ts',
     from: 'AND s.work_type=? AND s.priority IS ?',

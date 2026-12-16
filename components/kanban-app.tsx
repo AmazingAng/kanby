@@ -2401,7 +2401,7 @@ export function KanbanApp({
     openTask(task);
   }
 
-  async function saveWork(action: WorkAction) {
+  async function saveWork(action: WorkAction, openCreated = true) {
     if (
       !activeProjectId ||
       !editedTask ||
@@ -2418,12 +2418,15 @@ export function KanbanApp({
         creating ? '/api/tasks' : '/api/task-relations',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(creating ? { 'Idempotency-Key': action.idempotencyKey } : {}),
+          },
           body: JSON.stringify({
             projectId,
             taskId: source,
             ...action,
-            ...(creating ? { status: 'ideas' } : {}),
+            ...(creating ? { status: 'ideas', idempotencyKey: undefined } : {}),
           }),
         },
       );
@@ -2456,10 +2459,20 @@ export function KanbanApp({
               : card;
           const reverse =
             action.relation.kind === 'fixes' ? 'fixedBy' : 'related';
-          if (action.action === 'create')
-            return card.id === source && created
-              ? replaceLink(card, created.id, reverse)
-              : card;
+          if (action.action === 'create') {
+            if (card.id !== source || !created) return card;
+            const link = created.relations?.find((link) => link.id === source);
+            return replaceLink(
+              card,
+              created.id,
+              link?.kind === 'fixes'
+                ? 'fixedBy'
+                : link?.kind === 'fixedBy'
+                  ? 'fixes'
+                  : 'related',
+              !link,
+            );
+          }
           if (card.id === source)
             return replaceLink(
               card,
@@ -2476,6 +2489,7 @@ export function KanbanApp({
           : next;
       });
       if (
+        openCreated &&
         created &&
         taskDraftFingerprint(taskDraftRef.current) ===
           taskDraftFingerprint(taskDraft)

@@ -830,3 +830,47 @@ it('creates, classifies, relates and reads an independent fix through the CLI', 
     0,
   );
 });
+
+it('replays a classification intent without undoing later edits', async () => {
+  const change = (p: string, key: string) =>
+    runCli([
+      'task',
+      'classify',
+      'KANBY-7',
+      '--priority',
+      p,
+      '--idempotency-key',
+      key,
+    ]);
+  expect((await change('P1', 'review-111')).status).toBe(0);
+  expect((await change('P2', 'review-222')).status).toBe(0);
+  expect((await change('P1', 'review-111')).status).toBe(0);
+  expect((await change('P0', 'review-111')).status).not.toBe(0);
+  expect(
+    database.sqlite
+      .prepare('SELECT priority FROM tasks WHERE task_number=7')
+      .get(),
+  ).toEqual({ priority: 'P2' });
+  expect(
+    database.sqlite
+      .prepare(
+        "SELECT count(*) n FROM task_events WHERE kind='task.classified'",
+      )
+      .get(),
+  ).toEqual({ n: 2 });
+});
+it('explains inverse removal and shows an outstanding fix on its feature', async () => {
+  const run = (...args: string[]) => runCli(['task', ...args]);
+  const split = await run('split', 'KANBY-7', 'Batch', '--json');
+  expect(split.status, split.stderr).toBe(0);
+  const child = JSON.parse(split.stdout).tasks[0].ref;
+  const fix = JSON.parse(
+    (await run('create', 'Fix batch', '--fixes', child, '--json')).stdout,
+  );
+  const inverse = await run('relate', child, '--fixes', fix.ref, '--remove');
+  expect(inverse.status).not.toBe(0);
+  expect(inverse.stderr).toContain(fix.ref);
+  const context = await run('context', 'KANBY-7');
+  for (const label of ['Open bugs: 1', child, fix.ref])
+    expect(context.stdout).toContain(label);
+});

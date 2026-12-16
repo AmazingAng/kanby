@@ -29,6 +29,14 @@ const classification = z.object({
   workType: z.enum(workTypes),
   priority: z.enum(priorities).nullable(),
 });
+export const webCreateKeySchema = z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/);
+const classificationChanges = classification
+  .partial()
+  .strict()
+  .refine(
+    (changes) =>
+      changes.workType !== undefined || changes.priority !== undefined,
+  );
 const relation = z
   .object({
     kind: z.enum(['fixes', 'related']),
@@ -53,6 +61,33 @@ export function parseWorkAction(taskId: string, body: Record<string, unknown>) {
   return z
     .discriminatedUnion('type', [classify, relate])
     .safeParse({ ...body, type: body.action, taskId });
+}
+// Hash only the caller's intent for replay. Resolve omitted values from the
+// snapshot read by PATCH and keep the same compare-and-set as explicit edits.
+export function parseAgentWorkAction(
+  task: { id: string } & Partial<z.infer<typeof classification>>,
+  body: Record<string, unknown>,
+) {
+  if (body.action !== 'classify' || !('changes' in body))
+    return parseWorkAction(task.id, body);
+  const changes = classificationChanges.safeParse(body.changes);
+  if (
+    !changes.success ||
+    'expected' in body ||
+    'workType' in body ||
+    'priority' in body
+  )
+    return { success: false as const };
+  const expected = {
+    workType: task.workType ?? 'task',
+    priority: task.priority ?? null,
+  };
+  return parseWorkAction(task.id, {
+    action: 'classify',
+    expected,
+    ...expected,
+    ...changes.data,
+  });
 }
 export const delegationSchema = z
   .object({
@@ -133,6 +168,7 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('create'),
     ...createWorkSchema.shape,
+    webCreateKey: webCreateKeySchema.optional(),
     title,
     status,
     due,
