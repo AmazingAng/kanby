@@ -23,7 +23,11 @@ type ClientTask = {
 };
 type CardEvent = { currentTarget: { dataset: { id?: string; view?: string } } };
 type Modal = { success(this: void, result: { confirm: boolean }): void };
-function page(api: ReturnType<typeof vi.fn>, token = 'token') {
+function page(
+  api: ReturnType<typeof vi.fn>,
+  token = 'token',
+  uploadScreenshot: ReturnType<typeof vi.fn> = vi.fn(),
+) {
   type Data = {
     authenticated: boolean;
     projectId: string;
@@ -76,6 +80,12 @@ function page(api: ReturnType<typeof vi.fn>, token = 'token') {
     comment(): Promise<void>;
     accept(): Promise<void>;
     check(event: CardEvent): Promise<void>;
+    requestContext(): Record<string, unknown>;
+    collectEvidence(
+      context: Record<string, unknown>,
+      task: { id: string },
+      item: { requiresScreenshot?: boolean },
+    ): Promise<string>;
     switchView(event: CardEvent): Promise<void>;
     toggleAgentQueue(): void;
     selectBoardColumn(event: {
@@ -104,6 +114,13 @@ function page(api: ReturnType<typeof vi.fn>, token = 'token') {
         success({ code: 'code' }),
     ),
     showModal: vi.fn(({ success }: Modal) => success({ confirm: true })),
+    showActionSheet: vi.fn(
+      ({ success }: { success(this: void, r: { tapIndex: number }): void }) =>
+        success({ tapIndex: 0 }),
+    ),
+    chooseMedia: vi.fn(),
+    showLoading: vi.fn(),
+    hideLoading: vi.fn(),
     setClipboardData: vi.fn(),
     stopPullDownRefresh: vi.fn(),
   };
@@ -116,7 +133,7 @@ function page(api: ReturnType<typeof vi.fn>, token = 'token') {
         ? reviewDemo.exports
         : id === '../../utils/turn-queue'
           ? turnQueue
-          : { api, tokenKey: 'miniToken' },
+          : { api, tokenKey: 'miniToken', uploadScreenshot },
     wx,
     console,
   });
@@ -1050,5 +1067,114 @@ describe('mini request transport', () => {
       readFileSync('miniprogram/project.config.json', 'utf8'),
     ) as { setting: { urlCheck: boolean } };
     expect(config.setting.urlCheck).toBe(true);
+  });
+});
+
+describe('mini screenshot evidence picker', () => {
+  type Sheet = {
+    success(this: void, r: { tapIndex: number }): void;
+    fail?(this: void): void;
+  };
+  type Media = {
+    success(
+      this: void,
+      r: { tempFiles?: Array<{ tempFilePath: string }> },
+    ): void;
+    fail?(this: void): void;
+  };
+  type Edit = {
+    success(this: void, r: { confirm: boolean; content?: string }): void;
+    fail?(this: void): void;
+  };
+  function picker() {
+    const upload = vi.fn(async (_p: string, _t: string, path: string) =>
+      path === 'bad'
+        ? Promise.reject(new Error('上传失败'))
+        : `attachment:${path}`,
+    );
+    const result = readyPage(vi.fn());
+    const { instance, wx } = page(vi.fn(), 'token', upload);
+    instance.setData(result.instance.data);
+    return { instance, wx, upload };
+  }
+  const task = { id: 't' };
+
+  it('collects text, screenshots or both, and starts with the picker when one is required', async () => {
+    const { instance, wx, upload } = picker();
+    wx.showModal.mockImplementation(({ success }: Edit) =>
+      success({ confirm: true, content: ' 正常 ' }),
+    );
+    expect(
+      await instance.collectEvidence(instance.requestContext(), task, {}),
+    ).toBe('正常');
+
+    wx.showActionSheet.mockImplementation(({ success }: Sheet) =>
+      success({ tapIndex: 1 }),
+    );
+    wx.chooseMedia.mockImplementation(({ success }: Media) =>
+      success({ tempFiles: [{ tempFilePath: 'a' }, { tempFilePath: 'b' }] }),
+    );
+    expect(
+      await instance.collectEvidence(instance.requestContext(), task, {}),
+    ).toBe('正常\nattachment:a\nattachment:b');
+    expect(upload).toHaveBeenCalledWith('p', 't', 'a');
+    expect(wx.hideLoading).toHaveBeenCalled();
+
+    wx.showActionSheet.mockClear();
+    wx.showModal.mockImplementation(({ success }: Edit) =>
+      success({ confirm: true }),
+    );
+    expect(
+      await instance.collectEvidence(instance.requestContext(), task, {
+        requiresScreenshot: true,
+      }),
+    ).toBe('attachment:a\nattachment:b');
+    expect(wx.showActionSheet).not.toHaveBeenCalled();
+  });
+
+  it('records nothing when the person backs out or an upload fails', async () => {
+    const { instance, wx } = picker();
+    wx.showActionSheet.mockImplementation(({ fail }: Sheet) => fail?.());
+    expect(
+      await instance.collectEvidence(instance.requestContext(), task, {}),
+    ).toBe('');
+    wx.chooseMedia.mockImplementation(({ fail }: Media) => fail?.());
+    expect(
+      await instance.collectEvidence(instance.requestContext(), task, {
+        requiresScreenshot: true,
+      }),
+    ).toBe('');
+    wx.chooseMedia.mockImplementation(({ success }: Media) => success({}));
+    expect(
+      await instance.collectEvidence(instance.requestContext(), task, {
+        requiresScreenshot: true,
+      }),
+    ).toBe('');
+    wx.chooseMedia.mockImplementation(({ success }: Media) =>
+      success({ tempFiles: [{ tempFilePath: 'a' }] }),
+    );
+    wx.showModal.mockImplementation(({ fail }: Edit) => fail?.());
+    expect(
+      await instance.collectEvidence(instance.requestContext(), task, {
+        requiresScreenshot: true,
+      }),
+    ).toBe('');
+    wx.showModal.mockImplementation(({ success }: Edit) =>
+      success({ confirm: false }),
+    );
+    expect(
+      await instance.collectEvidence(instance.requestContext(), task, {
+        requiresScreenshot: true,
+      }),
+    ).toBe('');
+    wx.chooseMedia.mockImplementation(({ success }: Media) =>
+      success({ tempFiles: [{ tempFilePath: 'bad' }] }),
+    );
+    await expect(
+      instance.collectEvidence(instance.requestContext(), task, {
+        requiresScreenshot: true,
+      }),
+    ).rejects.toThrow('上传失败');
+    expect(wx.hideLoading).toHaveBeenCalled();
   });
 });

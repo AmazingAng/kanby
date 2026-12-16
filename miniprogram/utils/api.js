@@ -41,4 +41,38 @@ function api(path, method = 'GET', data) {
     });
   });
 }
-module.exports = { api, tokenKey };
+/** Uploads one screenshot of a card; resolves with its `attachment:<id>`. */
+function uploadScreenshot(projectId, taskId, filePath) {
+  return new Promise((resolve, reject) => {
+    if (!/^https:\/\/[^/]+$/.test(origin)) {
+      reject(new Error('小程序地址配置无效'));
+      return;
+    }
+    const token = wx.getStorageSync(tokenKey);
+    wx.uploadFile({
+      url: `${origin}/api/mini/attachments`,
+      filePath,
+      name: 'file',
+      formData: { projectId, taskId },
+      timeout: 60000,
+      header: token ? { Authorization: `Bearer ${token}` } : {},
+      success(response) {
+        let data = null;
+        try {
+          data = JSON.parse(response.data);
+        } catch {
+          data = null;
+        }
+        if (response.statusCode === 201 && data?.ref) {
+          resolve(data.ref);
+          return;
+        }
+        reject(new Error(data?.error || '截图上传失败，请重试'));
+      },
+      fail() {
+        reject(new Error('网络连接失败，请检查网络后重试'));
+      },
+    });
+  });
+}
+module.exports = { api, tokenKey, uploadScreenshot };

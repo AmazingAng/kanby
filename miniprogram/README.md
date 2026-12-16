@@ -22,7 +22,8 @@
    部署包含 `/api/mini/*`、`/mini` 的 Worker，以对应发布记录确认迁移状态。
    0020 只添加四张 mini 表和索引，保留所有用户、项目、任务及 iLink 绑定。
 5. `config.js` 中的 `origin` 指向后端 HTTPS 域名，默认 `https://kanby.dev`。
-   将同一域名添加为小程序的 request 合法域名；核实后台的备案、证书和访问要求。
+   将同一域名添加为小程序的 request 合法域名和 uploadFile 合法域名（验收截图
+   通过 `wx.uploadFile` 上传）；核实后台的备案、证书和访问要求。
    现有海外 Worker/kanby.dev 尚未验证能满足该配置。不要依赖开发工具“关闭域名
    校验”选项作为发布方案；必要时单独准备合规的 API 域名和部署方案。
 6. `/api/mini/*` 使用独立 bearer 会话，不需要向原来的网页接口开放 CORS。
@@ -107,6 +108,8 @@ npx --yes --package miniprogram-ci@2.1.31 miniprogram-ci upload \
 - 网页同时修改卡片时小程序提示冲突；弱网、401、限流时可以恢复。
 - 直接路径启动并登录，仍打开指定卡片；验证通知入口后再变更通知内容。
 - 完成隐私声明、主体/类目/域名配置和平台审核，才发布正式版。
+- 验收截图使用 `wx.chooseMedia`（相册与拍照）：在后台的用户隐私保护指引中声明
+  「选中的照片或视频信息」和「摄像头」，否则真机上无法选图。
 
 回退时先回退 Worker 并停用小程序版本；四张 mini 表可保留以便再次上线。
 如需永久删除此功能数据，先确认备份，再按 sessions → pairs → identities → limits
