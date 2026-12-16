@@ -51,7 +51,7 @@ import {
 } from '@/packages/cli/bin/task-protocol.js';
 import {
   createWorkSchema,
-  parseWorkAction,
+  parseAgentWorkAction,
   parseCreateAssignment,
   taskCommandSchema,
 } from '@/lib/task-command-schema';
@@ -243,7 +243,7 @@ async function detailedTask(
     );
   return {
     ...publicTask(task),
-    relatedContext: context,
+    ...context,
     stageReviews,
     claim,
     updates,
@@ -527,7 +527,7 @@ export async function PATCH(request: Request) {
   let response: unknown;
   try {
     if (action === 'relate' || action === 'classify') {
-      const command = parseWorkAction(task.id, body);
+      const command = parseAgentWorkAction(task, body);
       if (!command.success)
         return reject(
           'invalid_work',

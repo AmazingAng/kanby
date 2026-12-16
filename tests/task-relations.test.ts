@@ -90,15 +90,22 @@ const detail = async (n: number) =>
       )
     ).json()) as { data: { relatedContext: { ref: string }[] } }
   ).data;
-async function member(body: object, route = web, from = origin) {
+async function member(
+  body: object,
+  route = web,
+  from = origin,
+  key?: string,
+  userId = 'user-1',
+) {
   const cookie = await createSessionToken(
-    { id: 'user-1', login: 'alice', name: 'Alice', avatarUrl: null },
+    { id: userId, login: 'alice', name: 'Alice', avatarUrl: null },
     sessionSecret,
   );
   return route(
     new Request(origin + '/api/task-relations', {
       method: 'POST',
       headers: {
+        ...(key ? { 'Idempotency-Key': key } : {}),
         Cookie: SESSION_COOKIE + '=' + cookie,
         Origin: from,
         'Content-Type': 'application/json',
@@ -279,6 +286,9 @@ it('guards human changes and creates a linked improvement through the web', asyn
 });
 it('rejects invalid classification, malformed links and read-only credentials', async () => {
   for (const input of [
+    { action: 'classify', changes: {} },
+    { action: 'classify', changes: { priority: 'P1', bad: true } },
+    { ...classify, changes: { priority: 'P1' } },
     { ...classify, priority: 'P7' },
     { ...classify, workType: 'other' },
     { action: 'relate', relation: { ...fixes, kind: 'blocks' } },
@@ -429,4 +439,186 @@ it('retains valid defaults when creating a fix with no explicit type', async () 
       )
     ).status,
   ).toBe(404);
+});
+
+const report = {
+  title: 'Broken help',
+  status: 'ideas',
+  relation: fixes,
+  workType: 'bug',
+  priority: 'P1',
+};
+const sendReport = (key: string, user?: string) =>
+  member(report, createWeb, origin, key, user);
+it('commits one report and one set of events for concurrent submissions and lost responses', async () => {
+  const key = crypto.randomUUID();
+  const [a, b] = await Promise.all([sendReport(key), sendReport(key)]);
+  expect([a.status, b.status]).toEqual([201, 201]);
+  const { task } = (await a.json()) as { task: { id: string } };
+  expect(await b.json()).toMatchObject({ task: { id: task.id } });
+  expect(db.sqlite.prepare('SELECT count(*) n FROM tasks').get()).toEqual({
+    n: 6,
+  });
+  expect(
+    db.sqlite
+      .prepare('SELECT kind FROM task_events ORDER BY kind')
+      .all()
+      .map((r) => r.kind),
+  ).toEqual(['relation.added', 'task.created', 'turn.changed']);
+  expect(
+    (await member({ ...report, title: 'changed' }, createWeb, origin, key))
+      .status,
+  ).toBe(409);
+  expect((await sendReport('tiny')).status).toBe(400);
+  db.exec('UPDATE tasks SET archived_at=1 WHERE task_number=157');
+  expect(await (await sendReport(key)).json()).toMatchObject({
+    task: { id: task.id, relations: [] },
+  });
+  db.sqlite.prepare('UPDATE tasks SET archived_at=1 WHERE id=?').run(task.id);
+  expect((await sendReport(key)).status).toBe(409);
+});
+it('rolls back the receipt on failure and scopes it to the member', async () => {
+  const key = crypto.randomUUID();
+  db.exec(
+    "CREATE TRIGGER refuse BEFORE INSERT ON task_relations BEGIN SELECT RAISE(ABORT,'simulated failure'); END;",
+  );
+  await expect(sendReport(key)).rejects.toThrow(/simulated failure/);
+  db.exec(
+    "DROP TRIGGER refuse; INSERT INTO users(id,login,name,created_at,updated_at) VALUES ('user-2','bob','Bob',1,1); INSERT INTO project_members(project_id,user_id,role,created_at) VALUES ('project-1','user-2','member',1)",
+  );
+  const a = (await (await sendReport(key)).json()) as { task: { id: string } };
+  const b = (await (await sendReport(key, 'user-2')).json()) as {
+    task: { id: string };
+  };
+  expect(b.task.id).not.toBe(a.task.id);
+  expect(await (await sendReport(key)).json()).toMatchObject({
+    task: { id: a.task.id },
+  });
+});
+it('reports the fixing card to members without writing inverse events', async () => {
+  await link('KANBY-157', 'fixes');
+  for (const remove of [false, true]) {
+    const res = await member({
+      taskId: 'task-157',
+      action: 'relate',
+      relation: { kind: 'fixes', target: 'task-196' },
+      remove,
+    });
+    expect(res.status).toBe(remove ? 400 : 409);
+    expect(await res.json()).toMatchObject({
+      code: 'relation_direction',
+      error: expect.stringContaining('KANBY-196'),
+    });
+  }
+  expect((await read(157))?.relations).toEqual([
+    { id: 'task-196', kind: 'fixedBy' },
+  ]);
+  expect(db.sqlite.prepare('SELECT kind FROM task_events').all()).toEqual([
+    { kind: 'relation.added' },
+  ]);
+});
+it('keeps the direction of each batch and counts only incoming fixes or related bugs', async () => {
+  await patch(classify);
+  await link('KANBY-196', 'fixes', false, 'KANBY-157');
+  expect(await detail(143)).toMatchObject({
+    relatedQuality: { bugs: 0 },
+    relatedContext: [
+      {
+        ref: 'KANBY-196',
+        kind: 'via',
+        via: [{ ref: 'KANBY-157', kind: 'fixes' }],
+      },
+    ],
+  });
+  await link('KANBY-159');
+  await link('KANBY-172', 'fixes');
+  await link('KANBY-143');
+  expect(await detail(143)).toMatchObject({
+    relatedQuality: { bugs: 1, improvements: 0, priorities: { P1: 1 } },
+    relatedContext: [
+      {
+        ref: 'KANBY-196',
+        kind: 'related',
+        via: [
+          { ref: 'KANBY-157', kind: 'fixes' },
+          { ref: 'KANBY-159', kind: 'related' },
+          { ref: 'KANBY-172', kind: 'fixedBy' },
+        ],
+      },
+    ],
+  });
+  db.exec('UPDATE tasks SET archived_at=1 WHERE task_number=196');
+  expect(await detail(143)).toMatchObject({
+    relatedQuality: { bugs: 0 },
+    relatedContext: [],
+  });
+});
+it('counts all follow-ups while limiting excerpts to 24 and surfacing urgent work first', async () => {
+  for (let n = 201; n <= 226; n++) {
+    seedTask(db, { id: 'task-' + n, title: 'Fix ' + n });
+    db.sqlite
+      .prepare(
+        "UPDATE tasks SET task_number=?,work_type='bug',priority=? WHERE id=?",
+      )
+      .run(n, n === 226 ? 'P0' : 'P3', 'task-' + n);
+    expect((await link('KANBY-157', 'fixes', false, 'KANBY-' + n)).status).toBe(
+      200,
+    );
+  }
+  const context = await detail(143);
+  expect(context).toMatchObject({
+    relatedQuality: { bugs: 26, priorities: { P0: 1, P3: 25 } },
+  });
+  expect(context.relatedContext).toHaveLength(24);
+  expect(context.relatedContext[0].ref).toBe('KANBY-226');
+});
+
+it('guards the insert when a competing report wins after the receipt lookup', async () => {
+  const key = crypto.randomUUID();
+  const batch = db.batch.bind(db);
+  let winnerId: string | undefined;
+  db.batch = async (statements) => {
+    if (statements[0].query.includes('INSERT INTO tasks')) {
+      db.batch = batch;
+      winnerId = (
+        (await (await sendReport(key)).json()) as { task: { id: string } }
+      ).task.id;
+    }
+    return batch(statements);
+  };
+  const res = await sendReport(key);
+  expect(winnerId).toEqual(expect.any(String));
+  expect(await res.json()).toMatchObject({
+    task: {
+      id: winnerId,
+      title: report.title,
+      relations: [{ id: 'task-157', kind: 'fixes' }],
+    },
+  });
+  expect(db.sqlite.prepare('SELECT count(*) n FROM tasks').get()).toEqual({
+    n: 6,
+  });
+  expect(db.sqlite.prepare('SELECT count(*) n FROM task_events').get()).toEqual(
+    { n: 3 },
+  );
+});
+it('excludes internal, archived, delivered and second-hop work from the parent totals', async () => {
+  await patch({ ...classify, workType: 'improvement' });
+  await link('KANBY-157');
+  await link('KANBY-159', 'related', false, 'KANBY-157');
+  await patch(classify, 'KANBY-159');
+  expect(await detail(143)).toMatchObject({
+    relatedQuality: { bugs: 0, improvements: 1 },
+    relatedContext: [{ ref: 'KANBY-196' }],
+  });
+  db.exec("UPDATE tasks SET status='shipped' WHERE task_number=196");
+  expect(await detail(143)).toMatchObject({
+    relatedQuality: { bugs: 0, improvements: 0 },
+    relatedContext: [{ ref: 'KANBY-196' }],
+  });
+  db.exec('UPDATE tasks SET archived_at=1 WHERE task_number=157');
+  expect(await detail(143)).toMatchObject({
+    relatedQuality: { bugs: 0, improvements: 0 },
+    relatedContext: [],
+  });
 });

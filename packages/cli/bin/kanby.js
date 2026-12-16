@@ -859,9 +859,19 @@ async function main() {
         task.blockedBy?.length
           ? `Waiting for: ${task.blockedBy.map((blocker) => `${blocker.ref}${blocker.done ? ' (done)' : ''}`).join(', ')}`
           : '',
+        task.relatedQuality && task.relatedContext?.length
+          ? `Open bugs: ${task.relatedQuality.bugs} · Improvements: ${task.relatedQuality.improvements} · ${Object.entries(
+              task.relatedQuality.priorities,
+            )
+              .map(([p, n]) => p + ' ' + n)
+              .join(' · ')}`
+          : '',
         ...(task.relatedContext ?? []).map((card) =>
           [
             `${card.kind} ${card.ref} · ${card.status} · ${card.title}`,
+            card.via
+              ?.map((origin) => origin.ref + ' ' + origin.kind)
+              .join(', '),
             card.summary,
             ...card.pullRequests.map((pr) =>
               [pr.role, pr.url, pr.state, pr.head].filter(Boolean).join(' '),
@@ -978,14 +988,8 @@ async function main() {
     const { workType, priority } = workOptions();
     if (!first || (workType === undefined && priority === undefined))
       throw new Error('Provide a card and --priority or --type');
-    const current = await api(
-      '/api/v1/tasks?' + new URLSearchParams({ id: first, markRead: '0' }),
-    );
-    const expected = { workType: current.workType, priority: current.priority };
     const data = await mutate(first, 'classify', {
-      expected,
-      workType: workType ?? expected.workType,
-      priority: priority === undefined ? expected.priority : priority,
+      changes: { workType, priority },
     });
     out(data, () => `Updated classification for ${first}`);
     return;

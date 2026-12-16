@@ -29,7 +29,7 @@ import {
 } from '@/lib/github-link-role';
 import { env } from 'cloudflare:workers';
 
-import type { AuthUser } from '@/lib/auth';
+import { sha256Base64Url, type AuthUser } from '@/lib/auth';
 import type { TaskAgentState } from '@/lib/task-activity';
 import {
   AGENT_OWNER_COLUMNS,
@@ -1171,6 +1171,7 @@ export async function createTask(
   user: AuthUser,
   projectId: string,
   input: Pick<WorkFields, 'workType' | 'priority'> & {
+    webCreateKey?: string;
     relation?: { kind: RelationKind; target: string };
     title: string;
     status: ColumnId;
@@ -1185,6 +1186,40 @@ export async function createTask(
   await ensureSchema();
   const db = database();
   const now = Date.now();
+  // The creation event and every effect of this insert commit in one batch.
+  // Check before resolving mutable references, then again if another writer won.
+  const key = activityActor && input.webCreateKey;
+  const dedupeKey = key
+    ? 'web-create:' + (await sha256Base64Url(JSON.stringify([user.id, key])))
+    : null;
+  const requestHash = key
+    ? await sha256Base64Url(JSON.stringify(input))
+    : undefined;
+  async function replay() {
+    if (!dedupeKey) return null;
+    const receipt = await db
+      .prepare(`SELECT task_id,json_extract(metadata,'$.requestHash') AS hash FROM task_events
+      WHERE project_id=? AND dedupe_key=? AND kind='task.created' AND source='user' AND actor_id=?`)
+      .bind(projectId, dedupeKey, user.id)
+      .first<{ task_id: string; hash: string }>();
+    if (!receipt) return null;
+    if (receipt.hash !== requestHash)
+      throw new TaskSubmissionError(
+        409,
+        'idempotency_conflict',
+        '这份草稿已提交，请先查看已创建的卡片。',
+      );
+    const existing = await getTaskById(projectId, receipt.task_id);
+    if (!existing)
+      throw new TaskSubmissionError(
+        409,
+        'idempotency_conflict',
+        '已创建的卡片已归档。',
+      );
+    return existing;
+  }
+  const existing = await replay();
+  if (existing) return existing;
   const target = input.relation
     ? await (
         await import('@/lib/task-relations')
@@ -1249,6 +1284,7 @@ export async function createTask(
        SELECT ?, ?, ${NEXT_TASK_NUMBER_SQL}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?
        WHERE (SELECT COUNT(*) FROM project_members
          WHERE project_id = ? AND user_id IN (SELECT value FROM json_each(?))) = ?
+         AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM task_events WHERE project_id=? AND dedupe_key=?))
          AND (? IS NULL OR EXISTS(SELECT 1 FROM tasks WHERE id=? AND project_id=? AND archived_at IS NULL))`,
       )
       .bind(
@@ -1273,6 +1309,9 @@ export async function createTask(
         projectId,
         JSON.stringify(memberIds),
         memberIds.length,
+        dedupeKey,
+        projectId,
+        dedupeKey,
         target?.id ?? null,
         target?.id ?? null,
         projectId,
@@ -1301,7 +1340,8 @@ export async function createTask(
           kind: 'task.created',
           ...activityActor,
           summary: `${activityActor.actorName} 创建了任务`,
-          metadata: { status: input.status },
+          dedupeKey,
+          metadata: { status: input.status, requestHash },
           createdAt: now,
         },
         { onlyIfTaskUpdatedAt: now },
@@ -1340,6 +1380,8 @@ export async function createTask(
   );
   const results = await db.batch<{ task_number: number }>(statements);
   if (!results[0]?.meta.changes) {
+    const winner = await replay();
+    if (winner) return winner;
     if (target)
       throw new TaskSubmissionError(
         409,

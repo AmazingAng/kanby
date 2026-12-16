@@ -20,6 +20,7 @@ import {
   approvalDetailsSchema,
   parseCreateAssignment,
   createWorkSchema,
+  webCreateKeySchema,
 } from '@/lib/task-command-schema';
 import { runTaskCommand } from '@/lib/task-commands';
 import {
@@ -92,6 +93,11 @@ export async function POST(request: Request) {
     typeof body.status === 'string' && statuses.has(body.status as ColumnId)
       ? (body.status as ColumnId)
       : null;
+  const key = webCreateKeySchema
+    .optional()
+    .safeParse(request.headers.get('Idempotency-Key') ?? undefined);
+  if (!key.success)
+    return Response.json({ error: 'Invalid Idempotency-Key' }, { status: 400 });
   const work = createWorkSchema.safeParse(body);
   if (!work.success)
     return Response.json(
@@ -115,7 +121,15 @@ export async function POST(request: Request) {
     const task = await runTaskCommand(
       projectId,
       { kind: 'human', user },
-      { type: 'create', title, status, note, ...assignment.data, ...work.data },
+      {
+        type: 'create',
+        webCreateKey: key.data,
+        title,
+        status,
+        note,
+        ...assignment.data,
+        ...work.data,
+      },
     );
     return Response.json({ task }, { status: 201 });
   } catch (error) {
