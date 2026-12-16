@@ -368,6 +368,6 @@ kanby task classify KANBY-196 --priority P2
 kanby task relate KANBY-196 --related KANBY-159 --remove
 ```
 
-Use `--type task|feature|bug|improvement` and `--priority P0|P1|P2|P3|none`. Only set values the project has established. Choose one initial link, then add others with `relate`. Fixes are directed from the fix to its source. Related links work in either direction. Remove a link before changing its meaning. A link does not reopen a card, create a subtask or block acceptance. Use `task depend` for a real wait.
+Use `--type task|feature|bug|improvement` and `--priority P0|P1|P2|P3|none`. Only set values the project has established. Choose one initial link, then add others with `relate`. Fixes are directed from the fix to its source and are managed only on the fixing card; on the fixed card, `relation_direction` names the card to use. Related links work in either direction. Remove a link before changing its meaning. A link does not reopen a card, create a subtask or block acceptance. Use `task depend` for a real wait.
 
 `task.relatedContext` in `context --json` summarizes up to 24 linked cards and immediate feature parents with up to three recent PRs each. Verify current details on the referenced card when needed. With an older server, inspect the returned task before retrying creation.

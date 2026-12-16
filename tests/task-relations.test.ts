@@ -177,9 +177,21 @@ it('rejects cross-project, missing, archived and self targets without an orphan'
 });
 it('deduplicates symmetric relations, fences inverse fixes and removes from either side', async () => {
   expect((await link('KANBY-157', 'fixes')).status).toBe(200);
-  expect((await link('KANBY-196', 'fixes', false, 'KANBY-157')).status).toBe(
-    409,
-  );
+  const inverse = await link('KANBY-196', 'fixes', false, 'KANBY-157');
+  expect(inverse.status).toBe(409);
+  expect(await inverse.json()).toMatchObject({
+    error: { code: 'relation_direction' },
+  });
+  // Removing a fix from the fixed card names the fixing card; nothing changes.
+  const fromTarget = await link('KANBY-196', 'fixes', true, 'KANBY-157');
+  expect(fromTarget.status).toBe(400);
+  expect(await fromTarget.json()).toMatchObject({
+    error: {
+      code: 'relation_direction',
+      message: expect.stringContaining('只能在 KANBY-196 上解除'),
+    },
+  });
+  expect((await read(157))?.relations).toHaveLength(1);
   expect((await link('KANBY-157')).status).toBe(409);
   const pair = await Promise.all([
     link('KANBY-159'),
