@@ -944,14 +944,17 @@ describe('handoff', () => {
       turn_user_id: 'user-2',
       turn_token_id: null,
     });
-    await patch(aliceToken, {
+    const cleared = await patch(aliceToken, {
       id: 'task-00000001',
       action: 'handoff',
       to: 'none',
     });
+    expect(cleared.status).toBe(400);
     expect(
-      database.sqlite.prepare('SELECT turn_kind, turn_since FROM tasks').get(),
-    ).toEqual({ turn_kind: null, turn_since: null });
+      database.sqlite
+        .prepare('SELECT turn_kind, turn_user_id FROM tasks')
+        .get(),
+    ).toEqual({ turn_kind: 'agent', turn_user_id: 'user-2' });
     const forbidden = await turnPOST(
       new Request(`${origin}/api/task-turn`, {
         method: 'POST',

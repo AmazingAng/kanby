@@ -70,7 +70,8 @@ kanby task submit <ref> --to owner --note "看登录和退出两条路径" --evi
 
 `handoff` reasons are `developing`, `awaiting_acceptance`, `awaiting_decision`,
 `blocked` and `awaiting_review`; `--to` accepts `@login`, `@login/agent`,
-`@login/<agent name>`, `owner`, `self` or `none`. A handoff releases your claim
+`@login/<agent name>`, `owner` or `self`. An open card always has a turn, so
+`none` is refused (`turn_required`). A handoff releases your claim
 unless `--keep-claim` is passed. Comments, mentions, handoffs, progress and
 attachments do not need the claim; it only guards code work and card edits.
 

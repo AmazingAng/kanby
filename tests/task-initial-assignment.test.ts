@@ -219,15 +219,16 @@ describe('initial task assignment', () => {
     );
   });
 
-  it('preserves an explicit clear before the first owner change', async () => {
+  it('starts the first turn only once per card', async () => {
     const task = await legacyTaskWithoutTurn();
-    expect(
-      (
-        await agentUpdate(
-          agent('PATCH', { id: task.id, action: 'handoff', to: 'none' }),
-        )
-      ).status,
-    ).toBe(200);
+    // A card that already had turns (for example one cleared by an older
+    // version) is not treated as new when its owner changes.
+    db.sqlite
+      .prepare(
+        `INSERT INTO task_events (id, project_id, task_id, source, kind, actor_name, summary, created_at)
+         VALUES ('old-turn', 'project-1', ?, 'user', 'turn.changed', 'Alice', 'Alice 清除了轮次', 1)`,
+      )
+      .run(task.id);
     const response = await agentUpdate(
       agent('PATCH', { id: task.id, action: 'update', ownerId: primary }),
     );
@@ -235,6 +236,18 @@ describe('initial task assignment', () => {
     expect(
       ((await response.json()) as { data: TaskRecord }).data.turn,
     ).toBeUndefined();
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it('refuses to clear the turn of an open card', async () => {
+    const task = await legacyTaskWithoutTurn();
+    const cleared = await agentUpdate(
+      agent('PATCH', { id: task.id, action: 'handoff', to: 'none' }),
+    );
+    expect(cleared.status).toBe(400);
+    expect(await cleared.json()).toMatchObject({
+      error: { code: 'turn_required' },
+    });
     expect(sent).not.toHaveBeenCalled();
   });
 

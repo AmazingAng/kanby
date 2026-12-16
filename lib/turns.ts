@@ -356,6 +356,14 @@ export async function setTaskTurn(input: {
       'invalid_delegation',
       '请由成员选择具体的开发 Agent',
     );
+  // An open card always has someone for its next step: hand it to a person
+  // or agent instead of clearing it. Finishing a card clears its turn.
+  if (!target && context.status !== 'shipped')
+    throw new TaskSubmissionError(
+      400,
+      'turn_required',
+      '未完成的卡必须轮到某个人或 Agent，请选择交给谁。',
+    );
   const reason = target ? (input.reason ?? 'developing') : null;
   const note = target
     ? input.note?.trim().slice(0, MAX_TURN_NOTE_LENGTH) || null

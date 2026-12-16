@@ -224,7 +224,7 @@ const mutations = [
     from: "e.kind IN ('turn.changed', 'turn.rejected')",
     to: "e.kind IN ('turn.rejected')",
     test: 'tests/task-initial-assignment.test.ts',
-    testName: 'preserves an explicit clear',
+    testName: 'starts the first turn only once per card',
   },
   {
     name: 'initial assignment suppresses self-notification',
@@ -1786,6 +1786,27 @@ const mutations = [
     from: "source = readFileSync(resolve(repo, file), 'utf8');",
     to: "source = readFileSync(resolve(process.cwd(), file), 'utf8');",
     test: 'tests/public-release.test.ts',
+  },
+  {
+    name: 'open card turn cannot be cleared',
+    file: 'lib/turns.ts',
+    from: "if (!target && context.status !== 'shipped')",
+    to: "if (!target && context.status === 'never')",
+    test: 'tests/turn-required.test.ts',
+  },
+  {
+    name: 'reopened card turn goes to its owner',
+    file: 'drizzle/0052_open_cards_have_a_turn.sql',
+    from: "AND (OLD.status = 'shipped' OR OLD.archived_at IS NOT NULL)",
+    to: "AND (OLD.status = 'never' OR OLD.archived_at IS NOT NULL)",
+    test: 'tests/turn-required.test.ts',
+  },
+  {
+    name: 'turn backfill leaves pending deliveries alone',
+    file: 'drizzle/0052_open_cards_have_a_turn.sql',
+    from: "  AND NOT EXISTS (SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id AND s.status = 'pending')",
+    to: '',
+    test: 'tests/turn-required.test.ts',
   },
 ];
 
