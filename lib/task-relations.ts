@@ -183,6 +183,14 @@ export async function editWork(
       .bind(target.id, ...guard(projectId, taskId, actor)),
   ]);
   const row = results[2].results[0];
+  // A fix is edited only on the fixing card, whose claim guards it. Name that
+  // card instead of asking for a refresh that cannot help.
+  if (row?.kind === 'fixes' && row.direction === target.id && kind === 'fixes')
+    throw new TaskSubmissionError(
+      input.remove ? 400 : 409,
+      'relation_direction',
+      `${taskRef(target)} 修复这张卡。修复关系只能在 ${taskRef(target)} 上${input.remove ? '解除' : '修改'}。`,
+    );
   if (
     !row ||
     (input.remove
