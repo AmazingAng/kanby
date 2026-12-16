@@ -175,7 +175,12 @@ Checklist mutations use `PATCH /api/v1/tasks` with `id` and `action`:
 `checklist.check`, `checklist.uncheck`, and `checklist.remove` take `criterionId`.
 An item's `verifier` decides who may check it: `agent` items only by an agent
 with evidence, `ci` items only by CI, `human` items only by a current project member. Untyped legacy items can be
-checked by anyone. Read the current items, verify each criterion, check it, and
+checked by anyone. `checklist.add` and `checklist.edit` accept `requires: "screenshot"` (or `"any"`) on a
+`human` item: checking it then needs evidence that references at least one image attached to the card
+(`attachment:<id>`), or it returns `400 screenshot_required`. Items carry `requiresScreenshot: true`. Human
+evidence may reference only this card's attachments (`unknown_attachment`) and at most 9 images
+(`too_many_screenshots`); a person adds them as text plus screenshots on the web. Changing the requirement
+reopens a checked item. Read the current items, verify each criterion, check it, and
 re-read before `submit`.
 
 Every successful Agent mutation is also written to the task's unified activity timeline. Repeated heartbeats for the same claim are coalesced, while progress messages remain visible to teammates and power the compact “Agent 正在处理” state on the board card. Releasing the claim, or submitting, clears the live card state; its history remains in the timeline.

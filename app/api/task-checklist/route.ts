@@ -119,6 +119,7 @@ export async function POST(request: Request) {
   const configuration = criterionConfiguration(
     parsed.body.verifier,
     parsed.body.workflow,
+    parsed.body.requires,
   );
   const body =
     typeof parsed.body.body === 'string' ? parsed.body.body.trim() : '';
@@ -131,6 +132,7 @@ export async function POST(request: Request) {
       'taskUpdatedAt',
       'verifier',
       'workflow',
+      'requires',
     ]) ||
     configuration === null ||
     !body ||
@@ -169,6 +171,7 @@ export async function PATCH(request: Request) {
   const configuration = criterionConfiguration(
     parsed.body.verifier,
     parsed.body.workflow,
+    parsed.body.requires,
   );
   const evidence = criterionEvidence(parsed.body.evidence);
   const id = typeof parsed.body.id === 'string' ? parsed.body.id : '';
@@ -198,6 +201,7 @@ export async function PATCH(request: Request) {
       'taskUpdatedAt',
       'verifier',
       'workflow',
+      'requires',
       'evidence',
     ]) ||
     !id ||

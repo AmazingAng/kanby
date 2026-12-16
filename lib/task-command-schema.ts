@@ -114,9 +114,16 @@ const configuration = z
   .object({
     verifier: z.enum(criterionVerifiers),
     workflow: z.string().optional(),
+    screenshot: z.literal(true).optional(),
   })
   .refine((value) =>
-    Boolean(criterionConfiguration(value.verifier, value.workflow)),
+    Boolean(
+      criterionConfiguration(
+        value.verifier,
+        value.workflow,
+        value.screenshot ? 'screenshot' : undefined,
+      ),
+    ),
   )
   .optional();
 const target = z.object({

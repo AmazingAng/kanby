@@ -4,7 +4,12 @@ export type CriterionVerifier = (typeof criterionVerifiers)[number];
 export type CriterionConfiguration = {
   verifier: CriterionVerifier;
   workflow?: string;
+  /** A human check that needs at least one screenshot in its evidence. */
+  screenshot?: true;
 };
+
+/** Most screenshots one check's evidence can reference. */
+export const MAX_CRITERION_SCREENSHOTS = 9;
 
 export const criterionVerifierLabels: Record<CriterionVerifier, string> = {
   human: '人工',
@@ -15,9 +20,19 @@ export const criterionVerifierLabels: Record<CriterionVerifier, string> = {
 export function criterionConfiguration(
   verifier: unknown,
   workflow: unknown,
+  requires?: unknown,
 ): CriterionConfiguration | null | undefined {
-  if (verifier === undefined && workflow === undefined) return undefined;
+  if (
+    verifier === undefined &&
+    workflow === undefined &&
+    requires === undefined
+  )
+    return undefined;
   if (!criterionVerifiers.some((option) => option === verifier)) return null;
+  // Only a person can attach a screenshot, so only human checks require one.
+  if (requires !== undefined && requires !== 'any' && requires !== 'screenshot')
+    return null;
+  if (requires === 'screenshot' && verifier !== 'human') return null;
   if (verifier === 'ci') {
     return typeof workflow === 'string' &&
       /^[1-9][0-9]{0,15}$/.test(workflow) &&
@@ -25,9 +40,10 @@ export function criterionConfiguration(
       ? { verifier, workflow }
       : null;
   }
-  return workflow === undefined
-    ? { verifier: verifier as CriterionVerifier }
-    : null;
+  if (workflow !== undefined) return null;
+  return requires === 'screenshot'
+    ? { verifier: verifier as CriterionVerifier, screenshot: true }
+    : { verifier: verifier as CriterionVerifier };
 }
 
 export function criterionEvidence(value: unknown): string | null | undefined {
