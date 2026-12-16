@@ -1808,6 +1808,34 @@ const mutations = [
     to: '',
     test: 'tests/turn-required.test.ts',
   },
+  {
+    name: 'screenshot check needs an image',
+    file: 'lib/db.ts',
+    from: 'if (required && !images.length)',
+    to: 'if (required && !rows.length)',
+    test: 'tests/screenshot-evidence.test.ts',
+  },
+  {
+    name: 'screenshot evidence stays on its card',
+    file: 'lib/db.ts',
+    from: 'if (rows.length !== ids.length)',
+    to: 'if (rows.length > ids.length)',
+    test: 'tests/screenshot-evidence.test.ts',
+  },
+  {
+    name: 'screenshot requirement is part of the check contract',
+    file: 'lib/db.ts',
+    from: '    requiresScreenshot !== Boolean(current.requires_screenshot);',
+    to: '    false;',
+    test: 'tests/screenshot-evidence.test.ts',
+  },
+  {
+    name: 'only human checks require screenshots',
+    file: 'lib/acceptance-verification.ts',
+    from: "if (requires === 'screenshot' && verifier !== 'human') return null;",
+    to: '',
+    test: 'tests/screenshot-evidence.test.ts',
+  },
 ];
 
 function hash(value) {

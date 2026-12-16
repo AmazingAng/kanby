@@ -140,13 +140,18 @@ import { TaskGitHubLinks } from '@/components/task-github-links';
 import type { GitHubDeliveryRole } from '@/lib/github-link-role';
 import type { TaskGitHubLinkRecord } from '@/lib/db';
 import { TaskMarkdown } from '@/components/task-markdown';
-import { attachmentPreviewKind } from '@/lib/attachment-preview';
+import {
+  attachmentPreviewKind,
+  attachmentReferences,
+} from '@/lib/attachment-preview';
 import {
   EvidenceText,
   ReportPickButton,
   ReportPreviewDialog,
   reportLabel,
 } from '@/components/report-attachments';
+import { ScreenshotEvidence } from '@/components/screenshot-evidence';
+import { imageFiles, prepareScreenshot } from '@/lib/screenshot-file';
 import {
   AgentOwnerEditor,
   agentOwnerHint,
@@ -273,6 +278,7 @@ type TaskAcceptanceCriterion = {
   completed: boolean;
   verifier?: CriterionVerifier;
   workflow?: string;
+  requiresScreenshot?: true;
   evidence?: string;
   position: number;
   createdAt: number;
@@ -1463,6 +1469,11 @@ export function KanbanApp({
   const [criterionProof, setCriterionProof] = useState<Record<string, string>>(
     {},
   );
+  // Screenshots uploaded for a human check that is not checked yet.
+  const [criterionShots, setCriterionShots] = useState<
+    Record<string, TaskAttachment[]>
+  >({});
+  const [criterionNeedsShot, setCriterionNeedsShot] = useState(false);
   const [acceptanceDraft, setAcceptanceDraft] = useState('');
   const [acceptanceSaving, setAcceptanceSaving] = useState('');
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(
@@ -2532,6 +2543,9 @@ export function KanbanApp({
     const configuration = criterionConfiguration(
       criterionVerifier,
       criterionVerifier === 'ci' ? criterionWorkflow.trim() : undefined,
+      criterionVerifier === 'human' && criterionNeedsShot
+        ? 'screenshot'
+        : undefined,
     );
     if (!configuration) {
       setSyncError('GitHub CI 验收需要数字 Workflow ID。');
@@ -2557,7 +2571,11 @@ export function KanbanApp({
           id: `acceptance-${crypto.randomUUID()}`,
           body,
           completed: false,
-          ...configuration,
+          verifier: configuration.verifier,
+          ...(configuration.workflow
+            ? { workflow: configuration.workflow }
+            : {}),
+          ...(configuration.screenshot ? { requiresScreenshot: true } : {}),
           position: editedTask?.acceptanceCriteria?.length ?? 0,
           createdAt: now,
           updatedAt: now,
@@ -2575,7 +2593,9 @@ export function KanbanApp({
             projectId: activeProjectId,
             taskId: taskDraft.id,
             body,
-            ...configuration,
+            verifier: configuration.verifier,
+            workflow: configuration.workflow,
+            requires: configuration.screenshot ? 'screenshot' : undefined,
             taskUpdatedAt,
           }),
         });
@@ -2590,6 +2610,7 @@ export function KanbanApp({
         );
       }
       setAcceptanceDraft('');
+      setCriterionNeedsShot(false);
     } catch (error) {
       setSyncError(
         error instanceof Error && error.message === 'conflict'
@@ -2659,6 +2680,17 @@ export function KanbanApp({
             taskUpdatedAt,
           }),
         });
+        if (response.status === 400) {
+          const payload = (await response.json().catch(() => null)) as {
+            error?: unknown;
+            code?: unknown;
+          } | null;
+          if (
+            typeof payload?.code === 'string' &&
+            typeof payload.error === 'string'
+          )
+            throw new Error(`message:${payload.error}`);
+        }
         if (!response.ok)
           throw new Error(response.status === 409 ? 'conflict' : 'update');
         applyAcceptancePayload(
@@ -2671,9 +2703,11 @@ export function KanbanApp({
       }
     } catch (error) {
       setSyncError(
-        error instanceof Error && error.message === 'conflict'
-          ? '这条验收条件刚被其他成员修改，请等待同步后再试。'
-          : '验收条件保存失败，请重试。',
+        error instanceof Error && error.message.startsWith('message:')
+          ? error.message.slice('message:'.length)
+          : error instanceof Error && error.message === 'conflict'
+            ? '这条验收条件刚被其他成员修改，请等待同步后再试。'
+            : '验收条件保存失败，请重试。',
       );
     } finally {
       setAcceptanceSaving('');
@@ -3841,6 +3875,59 @@ export function KanbanApp({
       setReviewText((current) =>
         current.trim() ? `${current.trimEnd()}\n${reference}` : reference,
       );
+  }
+
+  async function addCriterionShots(
+    item: TaskAcceptanceCriterion,
+    files: File[],
+  ) {
+    for (const file of files) {
+      const prepared = await prepareScreenshot(file);
+      if (!prepared) continue;
+      const shot = await uploadTaskReport(prepared);
+      if (!shot) return;
+      setCriterionShots((current) => ({
+        ...current,
+        [item.id]: [...(current[item.id] ?? []), shot],
+      }));
+    }
+  }
+
+  function dropCriterionShot(
+    item: TaskAcceptanceCriterion,
+    shot: TaskAttachment,
+  ) {
+    setCriterionShots((current) => ({
+      ...current,
+      [item.id]: (current[item.id] ?? []).filter(
+        (entry) => entry.id !== shot.id,
+      ),
+    }));
+    void removeTaskAttachment(shot);
+  }
+
+  async function attachReviewScreenshots(files: File[]) {
+    for (const file of files) {
+      const prepared = await prepareScreenshot(file);
+      if (prepared) await attachReviewReport(prepared);
+    }
+  }
+
+  /** The text and screenshot references recorded when checking an item. */
+  function criterionEvidenceText(item: TaskAcceptanceCriterion) {
+    return [
+      (criterionProof[item.id] ?? '').trim(),
+      ...(criterionShots[item.id] ?? []).map((shot) => `attachment:${shot.id}`),
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  function criterionReady(item: TaskAcceptanceCriterion) {
+    const shots = criterionShots[item.id]?.length ?? 0;
+    return item.requiresScreenshot
+      ? shots > 0
+      : shots > 0 || Boolean((criterionProof[item.id] ?? '').trim());
   }
 
   async function removeTaskAttachment(attachment: TaskAttachment) {
@@ -5133,18 +5220,22 @@ export function KanbanApp({
                                 item.verifier === 'ci' ||
                                 (item.verifier === 'human' &&
                                   !item.completed &&
-                                  !(criterionProof[item.id] ?? '').trim())
+                                  !criterionReady(item))
                               }
                               onCheckedChange={(checked) =>
                                 void updateAcceptanceItem(item, {
                                   completed: checked,
                                   ...(checked && item.verifier === 'human'
-                                    ? {
-                                        evidence:
-                                          criterionProof[item.id]?.trim(),
-                                      }
+                                    ? { evidence: criterionEvidenceText(item) }
                                     : {}),
-                                })
+                                }).then(() =>
+                                  setCriterionShots((current) => {
+                                    if (!checked) return current;
+                                    const next = { ...current };
+                                    delete next[item.id];
+                                    return next;
+                                  }),
+                                )
                               }
                               className="size-5 rounded-md data-checked:border-acid data-checked:bg-acid data-checked:text-ink"
                               aria-label={
@@ -5219,6 +5310,11 @@ export function KanbanApp({
                               {item.workflow && (
                                 <span>Workflow {item.workflow}</span>
                               )}
+                              {item.requiresScreenshot && (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-900">
+                                  需要截图
+                                </span>
+                              )}
                               {item.evidence &&
                                 (/^https?:\/\/[^\s]+$/i.test(item.evidence) ? (
                                   <a
@@ -5241,18 +5337,26 @@ export function KanbanApp({
                               {item.verifier === 'human' &&
                                 !item.completed &&
                                 activeProject?.role && (
-                                  <Input
-                                    className="h-7 w-full sm:w-48"
-                                    maxLength={1000}
-                                    placeholder="验证结果或链接"
-                                    aria-label={`验证证据：${item.body}`}
-                                    value={criterionProof[item.id] ?? ''}
-                                    onChange={(event) =>
+                                  <ScreenshotEvidence
+                                    label={`验证证据：${item.body}`}
+                                    text={criterionProof[item.id] ?? ''}
+                                    onText={(value) =>
                                       setCriterionProof((current) => ({
                                         ...current,
-                                        [item.id]: event.target.value,
+                                        [item.id]: value,
                                       }))
                                     }
+                                    shots={criterionShots[item.id] ?? []}
+                                    onAdd={(files) =>
+                                      void addCriterionShots(item, files)
+                                    }
+                                    onRemove={(shot) =>
+                                      dropCriterionShot(item, shot)
+                                    }
+                                    onOpen={setPreviewReport}
+                                    busy={reportUploading}
+                                    disabled={Boolean(acceptanceSaving)}
+                                    required={item.requiresScreenshot}
                                   />
                                 )}
                             </div>
@@ -5299,6 +5403,21 @@ export function KanbanApp({
                             setCriterionWorkflow(event.target.value)
                           }
                         />
+                      )}
+                      {criterionVerifier === 'human' && (
+                        <label
+                          htmlFor="criterion-needs-screenshot"
+                          className="flex h-10 items-center gap-1.5 rounded-xl border border-ink/15 bg-card px-2 text-xs"
+                        >
+                          <Checkbox
+                            id="criterion-needs-screenshot"
+                            checked={criterionNeedsShot}
+                            onCheckedChange={(checked) =>
+                              setCriterionNeedsShot(checked === true)
+                            }
+                          />
+                          需要截图
+                        </label>
                       )}
                       <Input
                         value={acceptanceDraft}
@@ -5960,10 +6079,26 @@ export function KanbanApp({
                               onChange={(event) =>
                                 setReviewText(event.target.value)
                               }
+                              onPaste={(event) => {
+                                const files = imageFiles(
+                                  event.clipboardData?.files,
+                                );
+                                if (!files.length) return;
+                                event.preventDefault();
+                                void attachReviewScreenshots(files);
+                              }}
+                              onDrop={(event) => {
+                                const files = imageFiles(
+                                  event.dataTransfer.files,
+                                );
+                                if (!files.length) return;
+                                event.preventDefault();
+                                void attachReviewScreenshots(files);
+                              }}
                               placeholder={
                                 reviewDecision.action === 'approve'
                                   ? '记录验证范围、结果或备注'
-                                  : undefined
+                                  : '写明要改什么，可粘贴或拖入截图'
                               }
                             />
                             {reviewDecision.action === 'approve' && (
@@ -5983,7 +6118,23 @@ export function KanbanApp({
                                   onChange={(event) =>
                                     setReviewEvidence(event.target.value)
                                   }
-                                  placeholder="每行一条，填写链接或验证结果"
+                                  onPaste={(event) => {
+                                    const files = imageFiles(
+                                      event.clipboardData?.files,
+                                    );
+                                    if (!files.length) return;
+                                    event.preventDefault();
+                                    void attachReviewScreenshots(files);
+                                  }}
+                                  onDrop={(event) => {
+                                    const files = imageFiles(
+                                      event.dataTransfer.files,
+                                    );
+                                    if (!files.length) return;
+                                    event.preventDefault();
+                                    void attachReviewScreenshots(files);
+                                  }}
+                                  placeholder="每行一条验证结果，可粘贴或拖入截图"
                                 />
                               </>
                             )}
@@ -5991,14 +6142,39 @@ export function KanbanApp({
                               <ReportPickButton
                                 busy={reportUploading}
                                 disabled={reviewSaving}
-                                onPick={(file) => void attachReviewReport(file)}
+                                onPick={(file) =>
+                                  void (file.type.startsWith('image/')
+                                    ? attachReviewScreenshots([file])
+                                    : attachReviewReport(file))
+                                }
                               />
                               <span className="text-[11px] text-ink-faint">
                                 {reviewDecision.action === 'approve'
-                                  ? '上传后作为验收证据链接'
-                                  : '上传后链接到退回原因'}
+                                  ? '截图和报告会附在验收证据里'
+                                  : '截图和报告会附在退回原因里'}
                               </span>
                             </div>
+                            {attachmentReferences([
+                              reviewText,
+                              reviewDecision.action === 'approve'
+                                ? reviewEvidence
+                                : '',
+                            ]).length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                                <EvidenceText
+                                  text={attachmentReferences([
+                                    reviewText,
+                                    reviewDecision.action === 'approve'
+                                      ? reviewEvidence
+                                      : '',
+                                  ])
+                                    .map((id) => `attachment:${id}`)
+                                    .join(' ')}
+                                  attachments={editedAttachmentList}
+                                  onOpen={setPreviewReport}
+                                />
+                              </div>
+                            )}
                             {(reviewVersionChanged ||
                               reviewError ||
                               (reviewDecision.action === 'approve' &&

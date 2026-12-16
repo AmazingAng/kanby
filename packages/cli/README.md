@@ -82,8 +82,14 @@ kanby task list --json
 kanby task claim <ref> --lease 15 --json
 kanby task get <ref> --json
 kanby task checklist add <ref> "Tests pass" --json
+kanby task checklist add <ref> "Home page fits a 390px screen" --require screenshot --json
 kanby task checklist <ref> --json
 ```
+
+`--require screenshot` makes a human check (the default for it) that the person
+must check with at least one screenshot; `checklist edit --require any` removes
+the requirement. Use it when the result is visual. Leave it off when a sentence
+is enough.
 
 Run the required tests first. Only after they pass, use the corresponding checklist item ID:
 

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { FileTextIcon, PaperclipIcon } from 'lucide-react';
 
+import { ScreenshotThumb } from '@/components/screenshot-evidence';
 import { TaskMarkdown } from '@/components/task-markdown';
 import { Button } from '@/components/ui/button';
 import {
@@ -75,6 +76,16 @@ export function EvidenceText<T extends ReportAttachment>({
           return (
             <span key={index} className="text-ink-subtle">
               已删除的附件
+            </span>
+          );
+        // Screenshots show as thumbnails; other reports by name.
+        if (
+          attachmentPreviewKind(attachment.name, attachment.contentType) ===
+          'image'
+        )
+          return (
+            <span key={index} className="my-1 mr-1 inline-flex align-top">
+              <ScreenshotThumb attachment={attachment} onOpen={onOpen} />
             </span>
           );
         return (

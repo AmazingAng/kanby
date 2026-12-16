@@ -62,9 +62,11 @@ import {
 
 import {
   CriterionVerificationError,
+  MAX_CRITERION_SCREENSHOTS,
   type CriterionVerifier,
   type CriterionConfiguration,
 } from '@/lib/acceptance-verification';
+import { attachmentReferences } from '@/lib/attachment-preview';
 
 export type ColumnId = 'ideas' | 'building' | 'shipped';
 export type TaskTag = '产品' | '设计' | '代码' | '增长';
@@ -124,6 +126,8 @@ export type TaskAcceptanceCriterionRecord = {
   completed: boolean;
   verifier?: CriterionVerifier;
   workflow?: string;
+  /** Checking it needs a screenshot in the evidence. */
+  requiresScreenshot?: true;
   evidence?: string;
   verifiedBy?: string;
   position: number;
@@ -252,6 +256,7 @@ type TaskAcceptanceCriterionRow = {
   completed: number;
   verifier: CriterionVerifier | null;
   workflow: string | null;
+  requires_screenshot?: number;
   evidence: string | null;
   verified_by: string | null;
   position: number;
@@ -356,6 +361,7 @@ function mapAcceptanceCriterion(
     completed: Boolean(row.completed),
     ...(row.verifier ? { verifier: row.verifier } : {}),
     ...(row.workflow ? { workflow: row.workflow } : {}),
+    ...(row.requires_screenshot ? { requiresScreenshot: true as const } : {}),
     ...(row.evidence ? { evidence: row.evidence } : {}),
     ...(row.verified_by ? { verifiedBy: row.verified_by } : {}),
     position: Number(row.position),
@@ -932,7 +938,7 @@ export async function listTasks(
       .all<TaskAttachmentRow>(),
     db
       .prepare(
-        `SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE project_id = ? AND task_id IN (${visibleIds}) ORDER BY task_id, position, created_at, id`,
+        `SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, requires_screenshot, evidence, verified_by FROM task_acceptance_items WHERE project_id = ? AND task_id IN (${visibleIds}) ORDER BY task_id, position, created_at, id`,
       )
       .bind(projectId, projectId)
       .all<TaskAcceptanceCriterionRow>(),
@@ -1452,7 +1458,7 @@ function prepareAcceptanceRead(
 ) {
   return db
     .prepare(
-      'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, evidence, verified_by FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
+      'SELECT id, task_id, body, completed, position, created_at, updated_at, verifier, workflow, requires_screenshot, evidence, verified_by FROM task_acceptance_items WHERE task_id = ? AND project_id = ? ORDER BY position, created_at, id',
     )
     .bind(taskId, projectId);
 }
@@ -1579,8 +1585,8 @@ export async function createAcceptanceCriterion(
     db
       .prepare(
         `INSERT INTO task_acceptance_items
-         (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at, verifier, workflow)
-         SELECT ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?
+         (id, project_id, task_id, body, completed, position, created_by, created_at, updated_at, verifier, workflow, requires_screenshot)
+         SELECT ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?
          WHERE EXISTS (
            SELECT 1 FROM tasks
            WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ?
@@ -1599,6 +1605,7 @@ export async function createAcceptanceCriterion(
         now,
         configuration?.verifier ?? null,
         configuration?.workflow ?? null,
+        configuration?.screenshot ? 1 : 0,
         taskId,
         projectId,
         expectedTaskUpdatedAt,
@@ -1666,6 +1673,49 @@ export async function createAcceptanceCriterion(
   return acceptanceWriteResult(results.at(-1)!, now);
 }
 
+/**
+ * Evidence may reference attachments of this card only. A check that requires
+ * a screenshot needs at least one image among them.
+ */
+async function checkCriterionScreenshots(
+  db: D1Database,
+  projectId: string,
+  taskId: string,
+  evidence: string,
+  required: boolean,
+) {
+  const ids = attachmentReferences([evidence]);
+  const rows = ids.length
+    ? (
+        await db
+          .prepare(
+            `SELECT id, content_type FROM task_attachments WHERE project_id = ? AND task_id = ? AND id IN (${ids.map(() => '?').join(', ')})`,
+          )
+          .bind(projectId, taskId, ...ids)
+          .all<{ id: string; content_type: string }>()
+      ).results
+    : [];
+  if (rows.length !== ids.length)
+    throw new CriterionVerificationError(
+      400,
+      'unknown_attachment',
+      '证据引用了不在这张卡上的附件，请重新上传截图',
+    );
+  const images = rows.filter((row) => row.content_type.startsWith('image/'));
+  if (images.length > MAX_CRITERION_SCREENSHOTS)
+    throw new CriterionVerificationError(
+      400,
+      'too_many_screenshots',
+      `每个验收项最多 ${MAX_CRITERION_SCREENSHOTS} 张截图`,
+    );
+  if (required && !images.length)
+    throw new CriterionVerificationError(
+      400,
+      'screenshot_required',
+      '这个验收项需要截图，请先添加截图',
+    );
+}
+
 export async function updateAcceptanceCriterion(
   projectId: string,
   taskId: string,
@@ -1684,7 +1734,7 @@ export async function updateAcceptanceCriterion(
   const db = database();
   const current = await db
     .prepare(
-      'SELECT body, completed, verifier, workflow, evidence, verified_by, created_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
+      'SELECT body, completed, verifier, workflow, requires_screenshot, evidence, verified_by, created_by FROM task_acceptance_items WHERE id = ? AND task_id = ? AND project_id = ?',
     )
     .bind(input.id, taskId, projectId)
     .first<
@@ -1694,6 +1744,7 @@ export async function updateAcceptanceCriterion(
         | 'completed'
         | 'verifier'
         | 'workflow'
+        | 'requires_screenshot'
         | 'evidence'
         | 'verified_by'
         | 'created_by'
@@ -1710,10 +1761,14 @@ export async function updateAcceptanceCriterion(
   const workflow = input.configuration
     ? (input.configuration.workflow ?? null)
     : current.workflow;
+  const requiresScreenshot = input.configuration
+    ? Boolean(input.configuration.screenshot)
+    : Boolean(current.requires_screenshot);
   const contractChanged =
     nextBody !== current.body ||
     verifier !== current.verifier ||
-    workflow !== current.workflow;
+    workflow !== current.workflow ||
+    requiresScreenshot !== Boolean(current.requires_screenshot);
   const pending = await pendingCriterionReview(db, projectId, taskId);
   if (pending && contractChanged) throw criterionContractLocked();
   if (contractChanged) {
@@ -1771,6 +1826,14 @@ export async function updateAcceptanceCriterion(
         '请填写此验收项的验证证据',
       );
   }
+  if (checking && verifier === 'human' && input.evidence !== undefined)
+    await checkCriterionScreenshots(
+      db,
+      projectId,
+      taskId,
+      input.evidence,
+      requiresScreenshot,
+    );
   const nextCompleted =
     input.completed ??
     (!contractChanged || !verifier ? Boolean(current.completed) : false);
@@ -1788,7 +1851,7 @@ export async function updateAcceptanceCriterion(
   const results = await db.batch<TaskAcceptanceCriterionRow>([
     db
       .prepare(
-        `UPDATE task_acceptance_items SET body = ?, completed = ?, updated_at = ?, verifier = ?, workflow = ?, evidence = ?, verified_by = ?,
+        `UPDATE task_acceptance_items SET body = ?, completed = ?, updated_at = ?, verifier = ?, workflow = ?, requires_screenshot = ?, evidence = ?, verified_by = ?,
          ci_head_sha = CASE WHEN ? THEN NULL ELSE ci_head_sha END,
          ci_repository_id = CASE WHEN ? THEN NULL ELSE ci_repository_id END,
          ci_updated_at = CASE WHEN ? THEN NULL ELSE ci_updated_at END
@@ -1804,6 +1867,7 @@ export async function updateAcceptanceCriterion(
         now,
         verifier,
         workflow,
+        requiresScreenshot ? 1 : 0,
         evidence,
         verifiedBy,
         Number(contractChanged),

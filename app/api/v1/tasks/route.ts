@@ -954,12 +954,13 @@ export async function PATCH(request: Request) {
       const configuration = criterionConfiguration(
         body.verifier,
         body.workflow,
+        body.requires,
       );
       const evidence = criterionEvidence(body.evidence);
       if (configuration === null || evidence === null)
         return reject(
           'invalid_verification',
-          'Provide a supported verifier, workflow ID for CI, and nonempty evidence',
+          'Provide a supported verifier, workflow ID for CI, requires screenshot only on a human check, and nonempty evidence',
           400,
         );
       if (

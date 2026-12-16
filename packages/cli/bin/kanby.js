@@ -567,7 +567,7 @@ function checklistLines(criteria = []) {
     ? criteria
         .map(
           (criterion, index) =>
-            `${index + 1}. [${criterion.completed ? 'x' : ' '}] ${criterion.body}\t${criterion.id.slice(0, 8)}`,
+            `${index + 1}. [${criterion.completed ? 'x' : ' '}] ${criterion.body}${criterion.requiresScreenshot ? ' [needs screenshot]' : ''}\t${criterion.id.slice(0, 8)}`,
         )
         .join('\n')
     : 'No acceptance criteria';
@@ -628,7 +628,8 @@ Usage:
                  (hands the card to a person for a decision; their answer hands it back)
   kanby task checklist <ref> [--json]
   kanby task checklist add <ref> <criterion> [--verifier human|agent|ci] [--workflow <id>]
-  kanby task checklist edit <ref> <item-number-or-id> <criterion>
+                         [--require screenshot]   (a human check that needs a screenshot)
+  kanby task checklist edit <ref> <item-number-or-id> <criterion> [--require screenshot|any]
   kanby task checklist check|uncheck|remove <ref> <item-number-or-id> [--evidence <text>] [--report <file> ...]
   kanby task create <title> [--status <status>] [--note <text>] [--due YYYY-MM-DD]
                          [--ownerId <member-id>] [--turnUserId <member-id>]
@@ -1044,8 +1045,20 @@ async function main() {
     const verifier = option('verifier', undefined);
     const workflow = option('workflow', undefined);
     const evidence = option('evidence', undefined);
-    if (verifier === true || workflow === true || evidence === true)
-      throw new Error('--verifier, --workflow, and --evidence require a value');
+    const requires = option('require', undefined);
+    if (
+      verifier === true ||
+      workflow === true ||
+      evidence === true ||
+      requires === true
+    )
+      throw new Error(
+        '--verifier, --workflow, --evidence and --require require a value',
+      );
+    if (requires !== undefined && !['screenshot', 'any'].includes(requires))
+      throw new Error('--require must be screenshot or any');
+    if (requires !== undefined && first !== 'add' && first !== 'edit')
+      throw new Error('--require only applies to checklist add and edit');
     if (verifier !== undefined && !criterionVerifiers.includes(verifier))
       throw new Error(
         `Verifier must be one of: ${criterionVerifiers.join(', ')}`,
@@ -1057,8 +1070,10 @@ async function main() {
       if (!body) throw new Error('Acceptance criterion is required');
       const data = await mutate(reference, checklistActions.add, {
         body,
-        verifier,
+        // Only a person can attach a screenshot.
+        verifier: verifier ?? (requires === 'screenshot' ? 'human' : undefined),
         workflow,
+        requires,
       });
       out(data.acceptanceCriteria ?? [], checklistLines);
       return;
@@ -1084,8 +1099,12 @@ async function main() {
       const body = rest.slice(2).join(' ').trim();
       if (!body) throw new Error('Acceptance criterion is required');
       extra.body = body;
-      extra.verifier = verifier;
-      extra.workflow = workflow;
+      extra.verifier =
+        verifier ?? (requires !== undefined ? criterion.verifier : undefined);
+      extra.workflow =
+        workflow ??
+        (requires !== undefined && !verifier ? criterion.workflow : undefined);
+      extra.requires = requires;
     }
     const data = await withReports(reports, () =>
       mutate(reference, checklistActions[first], extra),
