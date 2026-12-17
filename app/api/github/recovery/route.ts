@@ -23,6 +23,7 @@ import {
 } from '@/lib/request-limits';
 import { releaseTaskDependencies } from '@/lib/task-dependencies';
 import { reconcileTaskEvents } from '@/lib/task-event-reconciliation';
+import { runReviewReminders } from '@/lib/review-reminders';
 import { runTaskSubmissionNotifications } from '@/lib/task-submissions';
 import { runWeixinReports } from '@/lib/weixin-reports';
 import { runWeixinBotTick } from '@/lib/weixin';
@@ -58,13 +59,17 @@ export async function POST(request: Request) {
     );
     if (!valid) return Response.json({ error: 'Forbidden' }, { status: 403 });
     if (isWeixinBotTick) {
-      // The per-minute tick also hands back cards whose waits are over.
-      const [bot, dependencies] = await Promise.allSettled([
+      // The per-minute tick also hands back cards whose waits are over and
+      // sends acceptance reminders that are due.
+      const [bot, dependencies, reminders] = await Promise.allSettled([
         runWeixinBotTick(),
         releaseTaskDependencies(),
+        runReviewReminders(),
       ]);
       if (dependencies.status === 'rejected')
         console.error('Kanby dependency release tick failed');
+      if (reminders.status === 'rejected')
+        console.error('Kanby review reminder tick failed');
       if (bot.status === 'rejected') throw bot.reason;
       return Response.json({ ok: true });
     }
