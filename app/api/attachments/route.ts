@@ -17,6 +17,7 @@ import {
   readAttachmentForm,
   storeTaskAttachment,
 } from '@/lib/attachments';
+import { TaskSubmissionError } from '@/lib/task-submissions';
 import { attachmentStorage } from '@/lib/storage';
 import {
   isJsonContentType,
@@ -120,7 +121,17 @@ export async function DELETE(request: Request) {
   const id = typeof body.id === 'string' ? body.id : '';
   if (!projectId || !id || !(await getProjectRole(projectId, user.id)))
     return Response.json({ error: 'Forbidden' }, { status: 403 });
-  const attachment = await deleteTaskAttachment(id, projectId);
+  let attachment;
+  try {
+    attachment = await deleteTaskAttachment(id, projectId);
+  } catch (error) {
+    if (error instanceof TaskSubmissionError)
+      return Response.json(
+        { error: error.message, code: error.code },
+        { status: error.status },
+      );
+    throw error;
+  }
   if (!attachment)
     return Response.json({ error: 'Not found' }, { status: 404 });
   await attachmentStorage().delete(attachment.objectKey);

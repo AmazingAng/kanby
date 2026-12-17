@@ -175,4 +175,27 @@ describe('an open card always has a turn', () => {
     expect(turn(shipped)).toMatchObject({ turn_kind: null });
     expect(turn(pending)).toMatchObject({ turn_kind: null });
   });
+
+  it('cannot clear a turn assigned by a concurrent reopen', async () => {
+    const { id } = seedTask(db);
+    db.exec("UPDATE tasks SET status='shipped'");
+    const batch = db.batch.bind(db);
+    db.batch = async (statements) => {
+      if (statements[0].query.includes('turn_kind = ?, turn_user_id = ?')) {
+        db.exec("UPDATE tasks SET status='building', updated_at=updated_at+1");
+        expect(turn(id)).toMatchObject({ turn_kind: 'member' });
+      }
+      return batch(statements);
+    };
+    const res = await handoff(id, null);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'turn_required' });
+    expect(turn(id)).toMatchObject({
+      turn_kind: 'member',
+      turn_user_id: 'user-1',
+    });
+    expect(
+      db.sqlite.prepare('SELECT count(*) n FROM task_events').get(),
+    ).toEqual({ n: 0 });
+  });
 });

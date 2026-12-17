@@ -2,7 +2,10 @@ import { splitPlanSchema } from '@/lib/task-split-schema';
 import { z } from 'zod';
 import { MAX_TASK_BRIEF_LENGTH } from '@/lib/task-brief-row';
 
-import { criterionConfiguration } from '@/lib/acceptance-verification';
+import {
+  criterionEvidence,
+  criterionConfiguration,
+} from '@/lib/acceptance-verification';
 import {
   archiveReasons,
   criterionVerifiers,
@@ -316,7 +319,10 @@ export const taskCommandSchema = z.discriminatedUnion('type', [
     body: z.string().min(1).max(240).optional(),
     completed: z.boolean().optional(),
     configuration,
-    evidence: z.string().min(1).max(1000).optional(),
+    evidence: z
+      .string()
+      .refine((value) => Boolean(criterionEvidence(value)))
+      .optional(),
   }),
   z.object({ type: z.literal('checklist.remove'), ...check }),
 ]);

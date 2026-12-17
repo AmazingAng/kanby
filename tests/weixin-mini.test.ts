@@ -1833,6 +1833,18 @@ describe('mini screenshot evidence', () => {
       await send(token, { ...card, file: file(png) })
     ).json()) as { ref: string };
     expect((await check(`首页正常\n${shot.ref}`)).status).toBe(200);
+    expect(
+      (
+        await miniAttachments.DELETE(
+          request(
+            'attachments',
+            'DELETE',
+            { ...card, id: shot.ref.slice(11) },
+            token,
+          ),
+        )
+      ).status,
+    ).toBe(409);
   });
 
   it('rejects uploads that are not a member image within limits', async () => {
@@ -1875,5 +1887,59 @@ describe('mini screenshot evidence', () => {
     const full = await send(token, { ...card, file: file(png) });
     expect(full.status).toBe(409);
     expect(bucket.objects.size).toBe(0);
+  });
+
+  it('only rolls back recent unused mini images of the current uploader on this card', async () => {
+    const token = await paired();
+    const shot = (await (
+      await send(token, { ...card, file: file(png) })
+    ).json()) as { id: string; ref: string };
+    const remove = (
+      id = shot.id,
+      taskId = card.taskId,
+      projectId = card.projectId,
+    ) =>
+      miniAttachments.DELETE(
+        request('attachments', 'DELETE', { id, taskId, projectId }, token),
+      );
+    expect((await remove(shot.id, card.taskId, 'other')).status).toBe(403);
+    expect((await remove('missing')).status).toBe(404);
+    expect((await remove(shot.id, 'another')).status).toBe(409);
+    const change = (field: string, val: string | number) =>
+      db.sqlite
+        .prepare('UPDATE task_attachments SET ' + field + '=? WHERE id=?')
+        .run(val, shot.id);
+    const stored = db.sqlite
+      .prepare(
+        'SELECT object_key,created_by,created_at FROM task_attachments WHERE id=?',
+      )
+      .get(shot.id)!;
+    for (const [field, value] of [
+      ['created_by', 'another'],
+      ['created_at', 1],
+      ['object_key', 'web-upload'],
+    ] as const) {
+      change(field, value);
+      expect((await remove()).status).toBe(409);
+      change(field, stored[field] as string | number);
+    }
+    expect(bucket.objects.size).toBe(1);
+    expect((await remove()).status).toBe(200);
+    expect(bucket.objects.size).toBe(0);
+    expect((await remove()).status).toBe(404);
+  });
+  it('handles a storage failure during rollback', async () => {
+    const token = await paired();
+    const shot = (await (
+      await send(token, { ...card, file: file(png) })
+    ).json()) as { id: string };
+    vi.spyOn(bucket, 'delete').mockRejectedValueOnce(new Error('offline'));
+    expect(
+      (
+        await miniAttachments.DELETE(
+          request('attachments', 'DELETE', { ...card, id: shot.id }, token),
+        )
+      ).status,
+    ).toBe(500);
   });
 });

@@ -48,9 +48,23 @@ export function criterionConfiguration(
 
 export function criterionEvidence(value: unknown): string | null | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'string' || !value.trim() || value.trim().length > 1000)
+  if (typeof value !== 'string') return null;
+  const proof = value.trim();
+  if (!proof || proof.length > 1000 + MAX_CRITERION_SCREENSHOTS * 48)
     return null;
-  return value.trim();
+  // The web and mini clients append each image as a separate 47-character
+  // attachment token plus a newline. Keep the text budget independent.
+  const lines = proof.split('\n');
+  for (
+    let i = 0;
+    i < MAX_CRITERION_SCREENSHOTS &&
+    /^attachment:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(
+      lines.at(-1) ?? '',
+    );
+    i++
+  )
+    lines.pop();
+  return lines.join('\n').length <= 1000 ? proof : null;
 }
 
 export class CriterionVerificationError extends Error {

@@ -181,7 +181,7 @@ export async function POST(request: Request) {
       if (body.action === 'check') {
         const evidence = criterionEvidence(body.evidence);
         if (evidence === null)
-          throw new MiniError(400, '验收证据必须是 1–1000 字的内容');
+          throw new MiniError(400, '请提供验收证据，文字最多 1000 字');
         if (typeof body.completed !== 'boolean')
           throw new MiniError(400, '无效的验收项状态');
         const result = await runTaskCommand(

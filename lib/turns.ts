@@ -457,7 +457,7 @@ export async function setTaskTurn(input: {
     db
       .prepare(
         `UPDATE tasks SET ${delegate ? 'agent_id=?,' : ''} turn_kind = ?, turn_user_id = ?, turn_token_id = ?, turn_reason = ?, turn_note = ?, turn_since = ?
-         WHERE id = ? AND project_id = ? AND archived_at IS NULL AND NOT ${pendingSubmissionSql}${guard}`,
+         WHERE id = ? AND project_id = ? AND archived_at IS NULL AND NOT ${pendingSubmissionSql}${target ? '' : " AND status = 'shipped'"}${guard}`,
       )
       .bind(
         ...(delegate ? [target!.tokenId] : []),
@@ -532,6 +532,12 @@ export async function setTaskTurn(input: {
       409,
       'delegation_conflict',
       '卡片已变化、正在处理或 Agent 无写权限，请刷新后重试。',
+    );
+  if (!change?.meta.changes && !target)
+    throw new TaskSubmissionError(
+      409,
+      'turn_required',
+      '卡片已重新打开，请刷新后选择交给谁。',
     );
   if (!change?.meta.changes) throw submissionPendingError();
   const turn = await getTaskTurn(input.projectId, input.taskId);

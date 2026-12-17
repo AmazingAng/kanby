@@ -1,4 +1,10 @@
-import { getProjectRole, taskBelongsToProject } from '@/lib/db';
+import { TaskSubmissionError } from '@/lib/task-submissions';
+import { attachmentStorage } from '@/lib/storage';
+import {
+  deleteTaskAttachment,
+  getProjectRole,
+  taskBelongsToProject,
+} from '@/lib/db';
 import {
   attachmentFile,
   readAttachmentForm,
@@ -7,6 +13,7 @@ import {
 import {
   MiniError,
   miniBoundary,
+  miniBody,
   miniJson,
   miniRateLimit,
   miniString,
@@ -76,6 +83,7 @@ export async function POST(request: Request) {
       file,
       createdBy: user.id,
       purpose: 'report',
+      miniScreenshot: true,
     });
     if (!attachment)
       throw new MiniError(409, '这张卡的验收报告和截图已超过 50 MB');
@@ -83,5 +91,33 @@ export async function POST(request: Request) {
       { id: attachment.id, ref: `attachment:${attachment.id}` },
       201,
     );
+  });
+}
+
+/** Compensate for a failed upload batch or check. The delete statement
+ * restricts rollback to recent, unreferenced mini uploads by this user. */
+export async function DELETE(request: Request) {
+  return miniBoundary(async () => {
+    const user = await miniUser(request);
+    await miniRateLimit('rollback:' + user.id, 60);
+    const body = await miniBody(request);
+    const projectId = miniString(body.projectId);
+    const taskId = miniString(body.taskId);
+    const id = miniString(body.id);
+    if (!(await getProjectRole(projectId, user.id)))
+      throw new MiniError(403, '没有此项目的访问权限');
+    try {
+      const removed = await deleteTaskAttachment(id, projectId, {
+        userId: user.id,
+        taskId,
+      });
+      if (!removed) throw new MiniError(404, '截图不存在');
+      await attachmentStorage().delete(removed.objectKey);
+      return miniJson({ ok: true });
+    } catch (error) {
+      if (error instanceof TaskSubmissionError)
+        throw new MiniError(error.status, error.message);
+      throw error;
+    }
   });
 }

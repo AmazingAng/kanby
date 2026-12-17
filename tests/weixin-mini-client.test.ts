@@ -19,6 +19,8 @@ type ClientTask = {
     id: string;
     completed: boolean;
     updatedAt?: number;
+    verifier?: string;
+    requiresScreenshot?: boolean;
   }>;
 };
 type CardEvent = { currentTarget: { dataset: { id?: string; view?: string } } };
@@ -1013,6 +1015,16 @@ describe('mini request transport', () => {
     await expect(forbidden.api('tasks')).rejects.toMatchObject({ status: 403 });
     expect(forbidden.remove).not.toHaveBeenCalled();
   });
+  it('allows only the rollback method for mini attachments', async () => {
+    const good = transport();
+    await good.api('attachments', 'DELETE', { id: 'a' });
+    expect(good.calls[0]).toMatchObject({
+      url: 'https://kanby.test/api/mini/attachments',
+      method: 'DELETE',
+      data: { id: 'a' },
+    });
+    await expect(good.api('attachments')).rejects.toThrow();
+  });
   it('does not erase a newer login when an old request returns 401', async () => {
     let token = 'old-session';
     let respond: (response: { statusCode: number; data: unknown }) => void;
@@ -1133,7 +1145,7 @@ describe('mini screenshot evidence picker', () => {
   });
 
   it('records nothing when the person backs out or an upload fails', async () => {
-    const { instance, wx } = picker();
+    const { instance, wx, upload } = picker();
     wx.showActionSheet.mockImplementation(({ fail }: Sheet) => fail?.());
     expect(
       await instance.collectEvidence(instance.requestContext(), task, {}),
@@ -1167,6 +1179,10 @@ describe('mini screenshot evidence picker', () => {
         requiresScreenshot: true,
       }),
     ).toBe('');
+    expect(upload).not.toHaveBeenCalled();
+    wx.showModal.mockImplementation(({ success }: Edit) =>
+      success({ confirm: true }),
+    );
     wx.chooseMedia.mockImplementation(({ success }: Media) =>
       success({ tempFiles: [{ tempFilePath: 'bad' }] }),
     );
@@ -1177,4 +1193,56 @@ describe('mini screenshot evidence picker', () => {
     ).rejects.toThrow('上传失败');
     expect(wx.hideLoading).toHaveBeenCalled();
   });
+
+  it.each(['partial', 'conflict', 'cleanup', 'success'])(
+    'handles a %s result when submitting multiple images',
+    async (scenario) => {
+      const api = vi.fn(async (path, method) => {
+        if (method === 'DELETE' && scenario === 'cleanup')
+          throw new Error('offline');
+        if (path === 'tasks' && method === 'POST' && scenario !== 'success')
+          throw new Error('conflict');
+        return {};
+      });
+      const upload = vi.fn(async (_p, _t, path) => {
+        if (scenario === 'partial' && path === 'b') throw new Error('failed');
+        return 'attachment:' + path;
+      });
+      const { instance, wx } = page(api, 'token', upload);
+      instance.setData({
+        ...readyPage(vi.fn()).instance.data,
+        detailReady: true,
+        taskId: 't',
+        task: {
+          id: 't',
+          updatedAt: 2,
+          acceptanceCriteria: [
+            {
+              id: 'c',
+              updatedAt: 1,
+              completed: false,
+              verifier: 'human',
+              requiresScreenshot: true,
+            },
+          ],
+        },
+      });
+      wx.chooseMedia.mockImplementation(({ success }: Media) =>
+        success({ tempFiles: [{ tempFilePath: 'a' }, { tempFilePath: 'b' }] }),
+      );
+      await instance.check({ currentTarget: { dataset: { id: 'c' } } });
+      const cleanup = api.mock.calls.filter((c) => c[1] === 'DELETE');
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(cleanup).toHaveLength(
+        scenario === 'partial' ? 1 : scenario === 'success' ? 0 : 2,
+      );
+      if (scenario !== 'success')
+        expect(cleanup[0]).toEqual([
+          'attachments',
+          'DELETE',
+          { projectId: 'p', taskId: 't', id: 'a' },
+        ]);
+      if (scenario === 'cleanup') expect(instance.data.error).toContain('清理');
+    },
+  );
 });

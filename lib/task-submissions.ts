@@ -1,3 +1,4 @@
+import { criterionIncompleteSql } from '@/lib/acceptance-sql';
 import {
   deliveryVersion,
   describeDeliveryChanges,
@@ -142,7 +143,7 @@ const childTasksCompleteSql = `NOT EXISTS (SELECT 1 FROM tasks child WHERE child
 const childrenCompleteSql = `${stageCompleteSql} AND ${childTasksCompleteSql}`;
 
 const checklistCompleteSql = `NOT EXISTS (
-  SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0
+  SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND ${criterionIncompleteSql}
 )`;
 
 const reviewablePrStates = "('open', 'merged')";
@@ -162,7 +163,7 @@ const anySubmissionSql =
   'EXISTS (SELECT 1 FROM task_submissions s WHERE s.task_id = tasks.id)';
 
 const uncheckedTypedCriterionSql = `EXISTS (
-  SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.verifier IS NOT NULL AND c.completed = 0
+  SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.verifier IS NOT NULL AND ${criterionIncompleteSql}
 )`;
 
 function conflict(): TaskSubmissionError {

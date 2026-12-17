@@ -123,6 +123,7 @@ export async function storeTaskAttachment(input: {
   createdBy: string;
   purpose?: AttachmentPurpose;
   metadata?: Record<string, string>;
+  miniScreenshot?: boolean;
 }): Promise<TaskAttachmentRecord | null> {
   const purpose = input.purpose ?? 'file';
   if (
@@ -134,7 +135,7 @@ export async function storeTaskAttachment(input: {
         MAX_ATTACHMENTS_PER_TASK
   )
     return null;
-  const objectKey = `${input.projectId}/${input.taskId}/${crypto.randomUUID()}`;
+  const objectKey = `${input.miniScreenshot ? 'mini/' : ''}${input.projectId}/${input.taskId}/${crypto.randomUUID()}`;
   const contentType = normalizedContentType(input.file.type);
   const bucket = attachmentStorage();
   await bucket.put(objectKey, input.file.stream(), {

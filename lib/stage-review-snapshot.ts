@@ -1,7 +1,10 @@
+import { criterionIncompleteSql } from '@/lib/acceptance-sql';
+// Preserve the exact legacy representation when screenshots are optional.
 // r is either the stored stage request or a one-row candidate plan. Missing
 // selected records remain NULL entries, so unlink/delete invalidates approval.
 export const stageSnapshotSql = `json_object(
-  'checks', json((SELECT json_group_array(json_array(selected.value, c.body, c.verifier, c.workflow,
+  'checks', json((SELECT json_group_array(json_array(selected.value, c.body,
+    CASE WHEN c.requires_screenshot = 1 THEN 'human:screenshot' ELSE c.verifier END, c.workflow,
     CASE WHEN c.verifier IN ('agent','ci') THEN c.completed END,
     CASE WHEN c.verifier IN ('agent','ci') THEN c.evidence END))
     FROM (SELECT value FROM json_each(r.plan, '$.acceptanceIds') ORDER BY value) selected
@@ -17,6 +20,6 @@ export const stageInputsExistSql = `NOT EXISTS (
     SELECT 1 FROM github_task_links l WHERE l.url = chosen.value AND l.task_id = r.task_id AND l.project_id = r.project_id AND l.kind = 'pull_request' AND l.head_sha IS NOT NULL AND l.head_sha <> '' AND l.state IN ('open','merged')))`;
 export const stageChecksCompleteSql = `NOT EXISTS (SELECT 1 FROM task_acceptance_items c
  WHERE c.task_id = r.task_id AND c.id IN (SELECT value FROM json_each(r.plan, '$.acceptanceIds'))
- AND (c.completed = 0 OR (c.verifier IN ('agent','ci') AND (c.evidence IS NULL OR c.evidence = ''))))`;
+ AND (${criterionIncompleteSql} OR (c.verifier IN ('agent','ci') AND (c.evidence IS NULL OR c.evidence = ''))))`;
 export const stageCompleteSql = `NOT EXISTS (SELECT 1 FROM task_stage_reviews r WHERE r.task_id = tasks.id AND r.project_id = tasks.project_id
  AND json_extract(r.plan, '$.required') = 1 AND (r.status <> 'accepted' OR r.snapshot <> (${stageSnapshotSql}) OR NOT (${stageInputsExistSql}) OR NOT (${stageChecksCompleteSql})))`;

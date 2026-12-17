@@ -66,6 +66,10 @@ import {
   type CriterionVerifier,
   type CriterionConfiguration,
 } from '@/lib/acceptance-verification';
+import {
+  criterionIncompleteSql,
+  referencesAttachmentSql,
+} from '@/lib/acceptance-sql';
 import { attachmentReferences } from '@/lib/attachment-preview';
 
 export type ColumnId = 'ideas' | 'building' | 'shipped';
@@ -1714,6 +1718,7 @@ async function checkCriterionScreenshots(
       'screenshot_required',
       '这个验收项需要截图，请先添加截图',
     );
+  return ids;
 }
 
 export async function updateAcceptanceCriterion(
@@ -1826,14 +1831,16 @@ export async function updateAcceptanceCriterion(
         '请填写此验收项的验证证据',
       );
   }
-  if (checking && verifier === 'human' && input.evidence !== undefined)
-    await checkCriterionScreenshots(
-      db,
-      projectId,
-      taskId,
-      input.evidence,
-      requiresScreenshot,
-    );
+  const checkedIds =
+    checking && verifier === 'human' && input.evidence !== undefined
+      ? await checkCriterionScreenshots(
+          db,
+          projectId,
+          taskId,
+          input.evidence,
+          requiresScreenshot,
+        )
+      : [];
   const nextCompleted =
     input.completed ??
     (!contractChanged || !verifier ? Boolean(current.completed) : false);
@@ -1859,7 +1866,15 @@ export async function updateAcceptanceCriterion(
            AND EXISTS (
              SELECT 1 FROM tasks
              WHERE id = ? AND project_id = ? AND archived_at IS NULL AND updated_at = ?
-           ) ${checking && verifier === 'human' ? 'AND EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)' : ''}`,
+           )
+           ${
+             checkedIds.length
+               ? `AND (SELECT count(*) FROM task_attachments a
+              WHERE a.task_id = task_acceptance_items.task_id AND a.project_id = task_acceptance_items.project_id
+              AND a.id IN (SELECT value FROM json_each(?))) = ?`
+               : ''
+           }
+           ${checking && verifier === 'human' ? 'AND EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)' : ''}`,
       )
       .bind(
         nextBody,
@@ -1880,6 +1895,9 @@ export async function updateAcceptanceCriterion(
         taskId,
         projectId,
         input.expectedTaskUpdatedAt,
+        ...(checkedIds.length
+          ? [JSON.stringify(checkedIds), checkedIds.length]
+          : []),
         ...(checking && verifier === 'human' ? [projectId, actor.actorId] : []),
       ),
     db
@@ -2409,7 +2427,7 @@ export async function updateTask(
   if (!review && input.requireCompleteChecklist) {
     const incomplete = await db
       .prepare(
-        'SELECT 1 FROM task_acceptance_items WHERE task_id = ? AND project_id = ? AND completed = 0 LIMIT 1',
+        `SELECT 1 FROM task_acceptance_items c WHERE task_id = ? AND project_id = ? AND ${criterionIncompleteSql} LIMIT 1`,
       )
       .bind(input.id, projectId)
       .first();
@@ -2468,7 +2486,7 @@ export async function updateTask(
       `UPDATE tasks SET title = ?, note = ?, tag = ?, owner_id = ?, owner_login = ?, owner_name = ?, owner_avatar_url = ?, due = ?, status = ?, position = ?, updated_at = ?, assignee_revision = ?
      WHERE id = ? AND project_id = ? AND updated_at = ? AND archived_at IS NULL
        AND ${guard.sql}
-       AND (? = 0 OR NOT EXISTS (SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND c.completed = 0))
+       AND (? = 0 OR NOT EXISTS (SELECT 1 FROM task_acceptance_items c WHERE c.task_id = tasks.id AND ${criterionIncompleteSql}))
        AND (SELECT COUNT(*) FROM project_members WHERE project_id = ? AND user_id IN (${memberPlaceholders})) = ?
        AND (? IS NULL OR NOT EXISTS (
          SELECT 1 FROM task_agent_claims
@@ -2846,20 +2864,47 @@ export async function getTaskAttachment(
 export async function deleteTaskAttachment(
   id: string,
   projectId: string,
+  miniUpload?: { userId: string; taskId: string },
 ): Promise<StoredTaskAttachment | null> {
   await ensureSchema();
   const db = database();
   const attachment = await getTaskAttachment(id);
   if (!attachment || attachment.projectId !== projectId) return null;
   const now = Date.now();
-  await db.batch([
+  // The check write verifies its attachment ids in the same statement.
+  // Whichever operation commits first, the other cannot leave a dangling check.
+  const [removed] = await db.batch([
     db
-      .prepare('DELETE FROM task_attachments WHERE id = ? AND project_id = ?')
-      .bind(id, projectId),
+      .prepare(`DELETE FROM task_attachments AS a WHERE a.id = ? AND a.project_id = ?
+      ${
+        miniUpload
+          ? `AND a.task_id=? AND a.created_by=? AND a.purpose='report'
+       AND a.object_key LIKE 'mini/%' AND a.created_at >= ?
+       AND EXISTS(SELECT 1 FROM project_members WHERE project_id=a.project_id AND user_id=a.created_by)`
+          : ''
+      }
+      AND NOT EXISTS(SELECT 1 FROM task_acceptance_items c
+        WHERE c.task_id=a.task_id AND c.project_id=a.project_id AND c.completed=1
+        AND ${referencesAttachmentSql})`)
+      .bind(
+        id,
+        projectId,
+        ...(miniUpload
+          ? [miniUpload.taskId, miniUpload.userId, now - 15 * 60_000]
+          : []),
+      ),
     db
-      .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
+      .prepare(
+        'UPDATE projects SET updated_at = ? WHERE id = ? AND changes() > 0',
+      )
       .bind(now, projectId),
   ]);
+  if (!removed.meta.changes)
+    throw new TaskSubmissionError(
+      409,
+      'attachment_in_use',
+      '附件已被验收项引用或不可删除，请先检查相关验收项。',
+    );
   return attachment;
 }
 

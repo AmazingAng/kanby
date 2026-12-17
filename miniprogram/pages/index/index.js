@@ -638,28 +638,57 @@ Page({
     );
     if (!item || item.verifier === 'agent' || item.verifier === 'ci') return;
     await this.run(async (context) => {
-      let evidence;
-      if (item.verifier === 'human' && !item.completed) {
-        evidence = await this.collectEvidence(context, task, item);
-        if (!evidence || !this.isCurrent(context) || !this.matchesTask(task))
-          return;
+      const uploaded = [];
+      let committed = false;
+      try {
+        let evidence;
+        if (item.verifier === 'human' && !item.completed) {
+          evidence = await this.collectEvidence(context, task, item, uploaded);
+          if (!evidence || !this.isCurrent(context) || !this.matchesTask(task))
+            return;
+        }
+        await this.requestTasks('tasks', 'POST', {
+          action: 'check',
+          projectId: context.projectId,
+          taskId: task.id,
+          updatedAt: task.updatedAt,
+          id: item.id,
+          itemUpdatedAt: item.updatedAt,
+          completed: !item.completed,
+          ...(evidence ? { evidence } : {}),
+        });
+
+        committed = true;
+      } finally {
+        if (!committed && uploaded.length)
+          await this.rollbackScreenshots(context, task, uploaded);
       }
-      await this.requestTasks('tasks', 'POST', {
-        action: 'check',
-        projectId: context.projectId,
-        taskId: task.id,
-        updatedAt: task.updatedAt,
-        id: item.id,
-        itemUpdatedAt: item.updatedAt,
-        completed: !item.completed,
-        ...(evidence ? { evidence } : {}),
-      });
       if (this.isCurrent(context)) await this.loadContent();
     }, true);
   },
+  async rollbackScreenshots(context, task, refs) {
+    let failed = false;
+    for (const ref of refs) {
+      if (this.sessionToken() !== context.token) {
+        failed = true;
+        break;
+      }
+      try {
+        await this.requestTasks('attachments', 'DELETE', {
+          projectId: context.projectId,
+          taskId: task.id,
+          id: ref.slice('attachment:'.length),
+        });
+      } catch (error) {
+        if (error.status !== 404) failed = true;
+      }
+    }
+    if (failed)
+      throw new Error('无法确认所有截图已清理，请刷新并检查卡片的验收报告。');
+  },
   // Text and/or screenshots for a human check. A check that requires a
   // screenshot starts with the picker; the note is then optional.
-  async collectEvidence(context, task, item) {
+  async collectEvidence(context, task, item, refs = []) {
     let withShots = Boolean(item.requiresScreenshot);
     if (!withShots) {
       const choice = await new Promise((resolve) =>
@@ -672,9 +701,9 @@ Page({
       if (choice < 0) return '';
       withShots = choice === 1;
     }
-    const refs = [];
+    let files = [];
     if (withShots) {
-      const files = await new Promise((resolve) =>
+      files = await new Promise((resolve) =>
         wx.chooseMedia({
           count: 9,
           mediaType: ['image'],
@@ -685,23 +714,10 @@ Page({
         }),
       );
       if (!files.length || !this.isCurrent(context)) return '';
-      wx.showLoading({ title: '正在上传截图', mask: true });
-      try {
-        for (const file of files)
-          refs.push(
-            await uploadScreenshot(
-              context.projectId,
-              task.id,
-              file.tempFilePath,
-            ),
-          );
-      } finally {
-        wx.hideLoading();
-      }
     }
     const text = await new Promise((resolve) =>
       wx.showModal({
-        title: withShots ? `已添加 ${refs.length} 张截图` : '记录验收证据',
+        title: withShots ? `确认上传 ${files.length} 张截图` : '记录验收证据',
         editable: true,
         placeholderText: withShots ? '补充说明（可选）' : '写下验证结果',
         success: (result) =>
@@ -711,7 +727,25 @@ Page({
         fail: () => resolve(null),
       }),
     );
-    if (!text) return '';
+    if (!text || !this.isCurrent(context)) return '';
+    if (text.value.length > 1000) throw new Error('验证说明最多 1000 字。');
+    if (withShots) {
+      wx.showLoading({ title: '正在上传截图', mask: true });
+      try {
+        for (const file of files) {
+          if (!this.isCurrent(context)) return '';
+          refs.push(
+            await uploadScreenshot(
+              context.projectId,
+              task.id,
+              file.tempFilePath,
+            ),
+          );
+        }
+      } finally {
+        wx.hideLoading();
+      }
+    }
     return [text.value, ...refs].filter(Boolean).join('\n');
   },
   async decideStage(event) {
