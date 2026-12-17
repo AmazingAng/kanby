@@ -1473,6 +1473,7 @@ export function KanbanApp({
   const [criterionShots, setCriterionShots] = useState<
     Record<string, TaskAttachment[]>
   >({});
+  const [addingShots, setAddingShots] = useState(false);
   const [criterionNeedsShot, setCriterionNeedsShot] = useState(false);
   const [acceptanceDraft, setAcceptanceDraft] = useState('');
   const [acceptanceSaving, setAcceptanceSaving] = useState('');
@@ -2347,6 +2348,7 @@ export function KanbanApp({
     setCriterionVerifier('human');
     setCriterionWorkflow('');
     setCriterionProof({});
+    setCriterionNeedsShot(false);
     setNoteEditing(false);
     setDuePickerOpen(false);
     if (isDemo) {
@@ -2700,6 +2702,19 @@ export function KanbanApp({
             taskUpdatedAt: number;
           },
         );
+      }
+      // A failed request or skipped pre-save keeps the draft for retry.
+      if (changes.completed && changes.evidence) {
+        setCriterionShots((current) => {
+          const next = { ...current };
+          delete next[item.id];
+          return next;
+        });
+        setCriterionProof((current) => {
+          const next = { ...current };
+          delete next[item.id];
+          return next;
+        });
       }
     } catch (error) {
       setSyncError(
@@ -3881,15 +3896,23 @@ export function KanbanApp({
     item: TaskAcceptanceCriterion,
     files: File[],
   ) {
-    for (const file of files) {
-      const prepared = await prepareScreenshot(file);
-      if (!prepared) continue;
-      const shot = await uploadTaskReport(prepared);
-      if (!shot) return;
-      setCriterionShots((current) => ({
-        ...current,
-        [item.id]: [...(current[item.id] ?? []), shot],
-      }));
+    if (addingShots || acceptanceSaving) return;
+    setAddingShots(true);
+    try {
+      for (const file of files) {
+        const prepared = await prepareScreenshot(file);
+        if (!prepared) continue;
+        const shot = await uploadTaskReport(prepared);
+        if (!shot) return;
+        setCriterionShots((current) => ({
+          ...current,
+          [item.id]: [...(current[item.id] ?? []), shot],
+        }));
+      }
+    } catch {
+      setSyncError('截图处理失败，请重试。');
+    } finally {
+      setAddingShots(false);
     }
   }
 
@@ -3944,6 +3967,10 @@ export function KanbanApp({
             id: attachment.id,
           }),
         });
+        if (response.status === 409) {
+          setSyncError('截图已被验收项引用，请先取消相关验收项的勾选。');
+          return;
+        }
         if (!response.ok) throw new Error('delete');
       } else if (attachment.url.startsWith('blob:')) {
         URL.revokeObjectURL(attachment.url);
@@ -5216,6 +5243,7 @@ export function KanbanApp({
                               checked={item.completed}
                               disabled={
                                 Boolean(acceptanceSaving) ||
+                                addingShots ||
                                 item.verifier === 'agent' ||
                                 item.verifier === 'ci' ||
                                 (item.verifier === 'human' &&
@@ -5228,14 +5256,7 @@ export function KanbanApp({
                                   ...(checked && item.verifier === 'human'
                                     ? { evidence: criterionEvidenceText(item) }
                                     : {}),
-                                }).then(() =>
-                                  setCriterionShots((current) => {
-                                    if (!checked) return current;
-                                    const next = { ...current };
-                                    delete next[item.id];
-                                    return next;
-                                  }),
-                                )
+                                })
                               }
                               className="size-5 rounded-md data-checked:border-acid data-checked:bg-acid data-checked:text-ink"
                               aria-label={
@@ -5354,7 +5375,7 @@ export function KanbanApp({
                                       dropCriterionShot(item, shot)
                                     }
                                     onOpen={setPreviewReport}
-                                    busy={reportUploading}
+                                    busy={reportUploading || addingShots}
                                     disabled={Boolean(acceptanceSaving)}
                                     required={item.requiresScreenshot}
                                   />

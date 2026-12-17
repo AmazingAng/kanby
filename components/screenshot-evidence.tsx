@@ -138,7 +138,7 @@ export function ScreenshotEvidence<T extends ReportAttachment>({
               key={shot.id}
               attachment={shot}
               onOpen={onOpen}
-              onRemove={disabled ? undefined : onRemove}
+              onRemove={disabled || busy ? undefined : onRemove}
             />
           ))}
         </div>

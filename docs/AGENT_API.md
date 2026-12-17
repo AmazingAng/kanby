@@ -179,8 +179,10 @@ checked by anyone. `checklist.add` and `checklist.edit` accept `requires: "scree
 `human` item: checking it then needs evidence that references at least one image attached to the card
 (`attachment:<id>`), or it returns `400 screenshot_required`. Items carry `requiresScreenshot: true`. Human
 evidence may reference only this card's attachments (`unknown_attachment`) and at most 9 images
-(`too_many_screenshots`); a person adds them as text plus screenshots on the web. Changing the requirement
-reopens a checked item. Read the current items, verify each criterion, check it, and
+(`too_many_screenshots`). Up to nine trailing attachment references on separate lines are excluded from the
+1000-character text limit. A checked item's referenced attachments cannot be deleted until the check
+is reopened. A missing required image blocks approval. Changing the requirement reopens a checked
+item and invalidates the stage approval for the previous requirement. Read the current items, verify each criterion, check it, and
 re-read before `submit`.
 
 Every successful Agent mutation is also written to the task's unified activity timeline. Repeated heartbeats for the same claim are coalesced, while progress messages remain visible to teammates and power the compact “Agent 正在处理” state on the board card. Releasing the claim, or submitting, clears the live card state; its history remains in the timeline.

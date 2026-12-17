@@ -4,7 +4,8 @@ function api(path, method = 'GET', data) {
   return new Promise((resolve, reject) => {
     if (
       !/^https:\/\/[^/]+$/.test(origin) ||
-      !/^(auth|tasks)(\?|$)/.test(path)
+      (!(path === 'attachments' && method === 'DELETE') &&
+        !/^(auth|tasks)(\?|$)/.test(path))
     ) {
       reject(new Error('小程序地址配置无效'));
       return;
