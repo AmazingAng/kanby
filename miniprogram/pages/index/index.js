@@ -1,6 +1,10 @@
 const { api, tokenKey, uploadScreenshot } = require('../../utils/api');
 const { createReviewDemo } = require('../../utils/review-demo');
-const { groupTurnQueue, waitingLabel } = require('../../utils/turn-queue');
+const {
+  groupTurnQueue,
+  turnStateLabel,
+  waitingLabel,
+} = require('../../utils/turn-queue');
 const listFreshnessMs = 30_000;
 function listIsFresh(entry) {
   return entry?.updatedAt && Date.now() - entry.updatedAt < listFreshnessMs;
@@ -450,7 +454,7 @@ Page({
                   ? `阶段验收 · ${item.review?.title || ''}`
                   : item.type === 'mention'
                     ? item.mention?.by || '提到你'
-                    : item.turn?.reasonLabel || '轮到你',
+                    : turnStateLabel(item) || '轮到你',
               displayNote: item.turn?.note || item.mention?.body || '',
               waitLabel: item.since > 0 ? waitingLabel(item.since, now) : '',
             })),

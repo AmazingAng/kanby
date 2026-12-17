@@ -96,6 +96,7 @@ import {
   Search,
   Send,
   Settings,
+  SlidersHorizontal,
   RotateCcw,
   Trash2,
   UserPlus,
@@ -175,6 +176,8 @@ import {
   TurnChip,
   DecisionAnswer,
   TurnQueue,
+  needsMeCount,
+  turnIsException,
   type ClientTurn,
   type TurnQueueEntry,
 } from '@/components/turn-panel';
@@ -839,11 +842,24 @@ function MemberIdentity({ user }: { user: AuthUser }) {
   );
 }
 
-function AgentPresenceList({ sessions }: { sessions?: TaskAgentPresence[] }) {
-  if (!sessions?.length) return null;
+function AgentPresenceList({
+  sessions,
+  attentionOnly = false,
+}: {
+  sessions?: TaskAgentPresence[];
+  /** Only sessions waiting on a person, for the board card face. */
+  attentionOnly?: boolean;
+}) {
+  const shown = attentionOnly
+    ? sessions?.filter(
+        (session) =>
+          session.phase === 'waiting_human' || session.phase === 'attention',
+      )
+    : sessions;
+  if (!shown?.length) return null;
   return (
     <ul className="mt-3 space-y-1" aria-label="Agent 会话状态">
-      {sessions.map((session) => (
+      {shown.map((session) => (
         <li
           key={session.id}
           className={`flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-4 ${session.phase === 'waiting_human' || session.phase === 'attention' ? 'bg-amber-50 text-amber-900' : 'bg-ink/5 text-ink-subtle'}`}
@@ -887,6 +903,11 @@ function TaskCardBody({
   const hierarchy = taskHierarchyKind(task, progress);
   const acceptance = acceptanceProgress(task.acceptanceCriteria);
   const cardNote = clearStarterTaskNote(task.note);
+  const claimed = !!task.agentState || !!waitingLabel(task.blockedBy);
+  const agentOwner =
+    task.agent && task.status !== 'shipped' && !task.agentState
+      ? `${task.agent.label} 负责${agentOwnerHint(task.agent) ? ` · ${agentOwnerHint(task.agent)}` : ''}`
+      : '';
   return (
     <>
       <div className="mb-2.5 flex min-w-0 flex-wrap items-center gap-1.5 pr-7">
@@ -896,7 +917,7 @@ function TaskCardBody({
         >
           {task.tag}
         </Badge>
-        <WorkBadges task={task} />
+        <WorkBadges task={task} exceptionsOnly />
         {hierarchy === 'parent' && (
           <span className="inline-flex min-w-0 items-center gap-1 rounded-full border border-acid/50 bg-acid/20 px-2 py-1 text-[10px] font-semibold text-ink">
             <ListTree aria-hidden="true" className="size-3" />
@@ -937,27 +958,6 @@ function TaskCardBody({
           </div>
         )
       )}
-      {acceptance.total > 0 && (
-        <div
-          className={cn(
-            'mt-3 flex items-center justify-between gap-3 text-[11px] font-medium',
-            acceptance.complete ? 'text-ink' : 'text-ink-subtle',
-          )}
-          aria-label={`验收清单 ${acceptance.done}/${acceptance.total}`}
-        >
-          <span className="flex items-center gap-1.5">
-            {acceptance.complete ? (
-              <Check className="size-3.5 text-ink" />
-            ) : (
-              <ListChecks className="size-3.5" />
-            )}
-            验收清单
-          </span>
-          <span>
-            {acceptance.done}/{acceptance.total}
-          </span>
-        </div>
-      )}
       {progress && progress.total > 0 && (
         <div className="mt-3 border-t border-ink/[0.06] pt-3">
           <div className="flex items-center justify-between text-[10px] font-medium text-ink-subtle">
@@ -976,42 +976,33 @@ function TaskCardBody({
           </div>
         </div>
       )}
-      {task.agent && task.status !== 'shipped' && !task.agentState && (
-        <p className="mt-3 flex items-center gap-1.5 truncate text-[11px] font-medium text-ink-subtle">
-          <Bot aria-hidden="true" className="size-3 shrink-0" />
-          <span className="truncate">
-            {task.agent.label} 负责
-            {agentOwnerHint(task.agent)
-              ? ` · ${agentOwnerHint(task.agent)}`
-              : ''}
-          </span>
-        </p>
-      )}
       {task.status !== 'shipped' && waitingLabel(task.blockedBy) && (
         <p className="mt-3 flex items-center gap-1.5 truncate text-[11px] font-medium text-[#9d3026]">
           <Link2 aria-hidden="true" className="size-3 shrink-0" />
           <span className="truncate">{waitingLabel(task.blockedBy)}</span>
         </p>
       )}
-      {task.turn && task.status !== 'shipped' && (
-        <TurnChip
-          turn={task.turn}
-          attempted={task.agent?.runnerAttempted}
-          claimed={!!task.agentState || !!waitingLabel(task.blockedBy)}
-        />
-      )}
-      <AgentPresenceList sessions={task.agentPresence} />
+      {task.turn &&
+        task.status !== 'shipped' &&
+        turnIsException(task.turn, claimed) && (
+          <TurnChip
+            turn={task.turn}
+            attempted={task.agent?.runnerAttempted}
+            claimed={claimed}
+          />
+        )}
+      <AgentPresenceList sessions={task.agentPresence} attentionOnly />
       {task.agentState && (
         <div className="mt-3 rounded-lg bg-acid/15 px-2.5 py-2">
           <p className="flex items-center gap-1.5 truncate text-[11px] font-medium text-ink">
             <span className="size-1.5 shrink-0 rounded-full bg-acid ring-2 ring-acid/25" />
             <Bot className="size-3 shrink-0" />
             <span className="truncate">
-              {task.agentState.agentLabel ?? task.agentState.agentName} 已领取
+              {task.agentState.agentLabel ?? task.agentState.agentName} 在做
             </span>
           </p>
           {task.agentState.latestProgress && (
-            <p className="mt-1 line-clamp-2 text-[10px] leading-4 text-ink-subtle">
+            <p className="mt-1 line-clamp-1 text-[10px] leading-4 text-ink-subtle">
               {task.agentState.latestProgress}
             </p>
           )}
@@ -1027,8 +1018,36 @@ function TaskCardBody({
         </div>
       )}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <TaskOwnerGroup task={task} />
+        <div className="flex min-w-0 items-center gap-1.5">
+          <TaskOwnerGroup task={task} />
+          {agentOwner && (
+            <span
+              className="grid size-6 shrink-0 place-items-center rounded-full bg-ink/[0.06] text-ink-subtle"
+              title={agentOwner}
+            >
+              <Bot aria-hidden="true" className="size-3.5" />
+              <span className="sr-only">{agentOwner}</span>
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-2">
+          {acceptance.total > 0 && (
+            <span
+              className={cn(
+                'flex items-center gap-1 text-[11px]',
+                acceptance.complete ? 'text-ink' : 'text-ink-faint',
+              )}
+              aria-label={`验收清单 ${acceptance.done}/${acceptance.total}`}
+              title="验收清单"
+            >
+              {acceptance.complete ? (
+                <Check aria-hidden="true" className="size-3" />
+              ) : (
+                <ListChecks aria-hidden="true" className="size-3" />
+              )}
+              {acceptance.done}/{acceptance.total}
+            </span>
+          )}
           {task.number && (
             <span className="text-[10px] font-medium text-ink-faint">
               KANBY-{task.number}
@@ -1394,8 +1413,14 @@ export function KanbanApp({
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [memberFilter, setMemberFilter] = useState('all');
   const [turnQueue, setTurnQueue] = useState<TurnQueueEntry[]>([]);
-  const turnQueueCount = new Set(turnQueue.map((entry) => entry.taskId)).size;
+  const turnQueueCount = useMemo(() => needsMeCount(turnQueue), [turnQueue]);
   const [boardView, setBoardView] = useState<'turns' | 'board' | null>(null);
+  // The needs-me view filters by member only.
+  const activeFilterCount =
+    Number(memberFilter !== 'all') +
+    (boardView === 'turns'
+      ? 0
+      : Number(typeFilter !== 'all') + Number(priorityFilter !== 'all'));
   const [initialTaskLink] = useState(() => {
     const params = new URLSearchParams(
       typeof window === 'undefined' ? '' : window.location.search,
@@ -4364,7 +4389,7 @@ export function KanbanApp({
                     [
                       [
                         'turns',
-                        `轮到我${turnQueueCount ? ` ${turnQueueCount}` : ''}`,
+                        `需要我处理${turnQueueCount ? ` ${turnQueueCount}` : ''}`,
                       ],
                       ['board', '看板'],
                     ] as const
@@ -4411,52 +4436,84 @@ export function KanbanApp({
                   </button>
                 )}
               </div>
-              <div className="relative shrink-0">
-                <Users className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-ink-subtle" />
-                <select
-                  value={memberFilter}
-                  onChange={(event) => setMemberFilter(event.target.value)}
-                  aria-label="按负责人筛选"
-                  className="h-10 max-w-40 appearance-none rounded-xl border border-ink/10 bg-card pl-9 pr-8 text-xs font-medium text-ink"
+              <Popover>
+                <PopoverTrigger
+                  className={cn(
+                    'flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-ink/10 bg-card px-3 text-xs font-medium text-ink hover:bg-canvas data-popup-open:bg-canvas',
+                    activeFilterCount > 0 && 'border-ink/30',
+                  )}
+                  aria-label={
+                    activeFilterCount
+                      ? `筛选，已启用 ${activeFilterCount} 项`
+                      : '筛选'
+                  }
                 >
-                  <option value="all">所有成员</option>
-                  {teamMembers.map((member) => (
-                    <option key={member.id} value={member.id}>
-                      {member.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-3 -translate-y-1/2 text-ink-subtle" />
-              </div>
-              {!isDemo && boardView !== 'turns' && (
-                <>
-                  <select
-                    aria-label="按类型筛选"
-                    value={typeFilter}
-                    onChange={(e) => setTypeFilter(e.target.value)}
-                    className="h-10 rounded-xl border border-ink/10 bg-card px-2 text-xs font-medium"
-                  >
-                    <option value="all">所有类型</option>
-                    {workTypes.map((key) => (
-                      <option key={key} value={key}>
-                        {typeNames[key]}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="按优先级筛选"
-                    value={priorityFilter}
-                    onChange={(e) => setPriorityFilter(e.target.value)}
-                    className="h-10 rounded-xl border border-ink/10 bg-card px-2 text-xs font-medium"
-                  >
-                    <option value="all">所有优先级</option>
-                    {priorities.map((key) => (
-                      <option key={key}>{key}</option>
-                    ))}
-                    <option value="none">未定优先级</option>
-                  </select>
-                </>
-              )}
+                  <SlidersHorizontal aria-hidden="true" className="size-3.5" />
+                  <span className="hidden sm:inline">筛选</span>
+                  {activeFilterCount > 0 && (
+                    <span className="grid size-4 place-items-center rounded-full bg-ink text-[10px] text-background">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </PopoverTrigger>
+                <PopoverContent
+                  align="start"
+                  className="w-64 space-y-3 rounded-2xl p-3"
+                  aria-label="筛选任务"
+                >
+                  <label className="block space-y-1 text-[11px] font-medium text-ink-subtle">
+                    <span>负责人</span>
+                    <select
+                      value={memberFilter}
+                      onChange={(event) => setMemberFilter(event.target.value)}
+                      aria-label="按负责人筛选"
+                      className="h-9 w-full rounded-lg border border-ink/10 bg-card px-2 text-xs font-medium text-ink"
+                    >
+                      <option value="all">所有成员</option>
+                      {teamMembers.map((member) => (
+                        <option key={member.id} value={member.id}>
+                          {member.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {!isDemo && boardView !== 'turns' && (
+                    <>
+                      <label className="block space-y-1 text-[11px] font-medium text-ink-subtle">
+                        <span>类型</span>
+                        <select
+                          aria-label="按类型筛选"
+                          value={typeFilter}
+                          onChange={(e) => setTypeFilter(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-ink/10 bg-card px-2 text-xs font-medium text-ink"
+                        >
+                          <option value="all">所有类型</option>
+                          {workTypes.map((key) => (
+                            <option key={key} value={key}>
+                              {typeNames[key]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block space-y-1 text-[11px] font-medium text-ink-subtle">
+                        <span>优先级</span>
+                        <select
+                          aria-label="按优先级筛选"
+                          value={priorityFilter}
+                          onChange={(e) => setPriorityFilter(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-ink/10 bg-card px-2 text-xs font-medium text-ink"
+                        >
+                          <option value="all">所有优先级</option>
+                          {priorities.map((key) => (
+                            <option key={key}>{key}</option>
+                          ))}
+                          <option value="none">未定优先级</option>
+                        </select>
+                      </label>
+                    </>
+                  )}
+                </PopoverContent>
+              </Popover>
               {githubConnected && (
                 <Popover key={activeProjectId}>
                   <PopoverTrigger
