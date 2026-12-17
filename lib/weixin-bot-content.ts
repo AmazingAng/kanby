@@ -6,10 +6,12 @@ import {
   TURN_ROW_JOINS,
   type TurnRow,
 } from '@/lib/task-turn';
+import { snoozeReviewReminders } from '@/lib/review-reminders';
 import { listTurnQueue, taskRef, type TurnQueueItem } from '@/lib/turns';
 import type { MissedNotice } from '@/lib/weixin';
 
-const menu = '发 /next 看待办，发卡号看详情，发「入口」看链接。';
+const menu =
+  '发 /next 看待办，发卡号看详情，发「入口」看链接，发「稍后」暂停验收提醒 1 小时。';
 const hint = '回复 /help 查看菜单。';
 const repository = '源码 https://github.com/AmazingAng/kanby';
 
@@ -22,6 +24,7 @@ export function weixinBotCommand(text: string) {
   if (['repo', '源码', '源码在哪', 'github'].includes(input)) return 'repo';
   if (['小程序', '小程序在哪', '怎么绑定小程序'].includes(input)) return 'mini';
   if (['入口', '链接'].includes(input)) return 'links';
+  if (['稍后', '晚点', '/snooze'].includes(input)) return 'snooze';
   return 'help';
 }
 
@@ -150,6 +153,11 @@ export async function weixinBotReply(userId: string, command: string) {
     case 'links':
       body = [website, repository, mini].join('\n');
       break;
+    case 'snooze': {
+      const until = await snoozeReviewReminders(userId);
+      const time = new Date(until + 8 * 3_600_000).toISOString().slice(11, 16);
+      return `好的，验收提醒暂停到 ${time}（北京时间）。`;
+    }
     case 'help':
       return menu;
     default:
@@ -165,6 +173,7 @@ const missedLabels: Record<string, string> = {
   mention: '有人 @ 你',
   'stage.review': '阶段验收',
   'handoff.receipt': '交接回执',
+  'review.reminder': '验收提醒',
 };
 
 /** Summary of notifications WeChat could not deliver while its window was closed. */

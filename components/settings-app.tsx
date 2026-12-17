@@ -25,6 +25,7 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { NotificationSettings } from '@/components/notification-settings';
+import { ReviewReminderSettings } from '@/components/review-reminder-settings';
 import { MeowSettings } from '@/components/meow-settings';
 import { WeixinSettings } from '@/components/weixin-settings';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -1763,6 +1764,8 @@ export function SettingsApp() {
                   </summary>
                   <WeixinSettings />
                 </details>
+
+                <ReviewReminderSettings />
 
                 <NotificationSettings
                   key={selectedProject.id}
