@@ -902,6 +902,8 @@ export type TurnQueueItem = {
   status: string;
   since: number;
   turn: TaskTurn | null;
+  /** "<member> 的 <agent>" holding a live claim on a turn card, else null. */
+  claimedBy?: string | null;
   mention: {
     id: string;
     targetKind: 'member' | 'agent';
@@ -954,20 +956,27 @@ export async function listTurnQueue(input: {
   const [turns, mentions, reviews, decisions, stale] = await Promise.all([
     db
       .prepare(
-        `SELECT t.id, t.task_number, t.title, t.status, ${TURN_ROW_COLUMNS}
+        `SELECT t.id, t.task_number, t.title, t.status, ${TURN_ROW_COLUMNS},
+                (SELECT CASE WHEN cu.name IS NOT NULL THEN cu.name || ' 的 ' || c.agent_name ELSE c.agent_name END
+                 FROM task_agent_claims c
+                 LEFT JOIN agents ca ON ca.id = c.token_id
+                 LEFT JOIN users cu ON cu.id = ca.sponsor_user_id
+                 WHERE c.task_id = t.id AND c.project_id = t.project_id AND c.lease_expires_at > ?
+                 ORDER BY c.updated_at DESC LIMIT 1) AS claimed_by
          FROM tasks t ${TURN_ROW_JOINS}
          WHERE t.project_id = ? AND t.turn_user_id = ? AND t.archived_at IS NULL AND t.status != 'shipped'
            AND (? IS NULL OR t.turn_kind = 'member' OR t.turn_token_id IS NULL OR t.turn_token_id = ?)
            ${input.humanOnly ? "AND t.turn_kind='member' AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=t.project_id AND pm.user_id=t.turn_user_id)" : ''}
          ORDER BY t.turn_since ASC, t.id ASC LIMIT 100`,
       )
-      .bind(input.projectId, input.userId, tokenId, tokenId)
+      .bind(Date.now(), input.projectId, input.userId, tokenId, tokenId)
       .all<
         TurnRow & {
           id: string;
           task_number: number | null;
           title: string;
           status: string;
+          claimed_by: string | null;
         }
       >(),
     db
@@ -1117,6 +1126,7 @@ export async function listTurnQueue(input: {
       status: row.status,
       since: Number(row.turn_since ?? 0),
       turn: mapTurn(row) ?? null,
+      claimedBy: row.claimed_by ?? null,
       mention: null,
       decision:
         row.turn_kind === 'member'

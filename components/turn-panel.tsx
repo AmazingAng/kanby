@@ -15,9 +15,14 @@ import {
 import { Button } from '@/components/ui/button';
 import { MAX_DECISION_ANSWER_LENGTH } from '@/lib/task-decision-limits';
 import { cn } from '@/lib/utils';
-import { groupTurnQueue, waitingLabel } from '@/miniprogram/utils/turn-queue';
+import {
+  groupTurnQueue,
+  needsMeCount,
+  turnStateLabel,
+  waitingLabel,
+} from '@/miniprogram/utils/turn-queue';
 
-export { waitingLabel };
+export { needsMeCount, waitingLabel };
 import type { TurnReason } from '@/lib/task-turn';
 
 export type ClientTurn = {
@@ -48,6 +53,7 @@ export type TurnQueueEntry = {
   status: string;
   since: number;
   turn: ClientTurn | null;
+  claimedBy?: string | null;
   mention: {
     id: string;
     targetKind: 'member' | 'agent';
@@ -69,6 +75,16 @@ const reasonTone: Record<TurnReason, string> = {
   blocked: 'bg-[#c94032]/12 text-[#9d3026]',
   awaiting_review: 'bg-child-accent/15 text-ink',
 };
+
+/**
+ * A turn earns a chip on the card face only when it is out of the ordinary:
+ * someone must accept, decide, unblock or review, or an assigned agent has
+ * not picked the card up. Routine "开发中" turns stay off the board.
+ */
+export function turnIsException(turn: ClientTurn, claimed: boolean) {
+  if (turn.reason !== 'developing') return true;
+  return turn.kind === 'agent' && Boolean(turn.tokenId) && !claimed;
+}
 
 export function TurnChip({
   turn,
@@ -141,7 +157,7 @@ export function TurnQueue({
     groups.filter((group) => group.id !== 'agent').length > 1;
   return (
     <section
-      aria-label="轮到我"
+      aria-label="需要我处理"
       className={cn(
         'mb-6 grid items-start gap-4',
         hasMultipleOpenGroups && 'lg:grid-cols-2',
@@ -249,7 +265,9 @@ function TurnQueueCard({
         : card.type === 'mention'
           ? `${card.mention?.by || '有人'} @ 了${card.mention?.targetKind === 'agent' ? '你的 Agent' : '你'}`
           : card.turn
-            ? `轮到${mine ? '你' : ` ${card.turn.label}`} · ${card.turn.reasonLabel}`
+            ? card.claimedBy && card.turn.reason === 'developing'
+              ? turnStateLabel(card)
+              : `轮到${mine ? '你' : ` ${card.turn.label}`} · ${turnStateLabel(card)}`
             : '轮到你';
   return (
     <button

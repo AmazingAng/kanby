@@ -54,10 +54,26 @@ const button =
   'inline-flex items-center justify-center gap-1 rounded-lg border border-ink/10 bg-card px-2.5 py-2 text-xs font-medium hover:bg-ink/5 disabled:opacity-50';
 const ref = (t: Card) => (t.number ? 'KANBY-' + t.number : t.id.slice(0, 8));
 
-export function WorkBadges({ task }: { task: WorkFields }) {
+/**
+ * Priority and type badges. With `exceptionsOnly` (the board card face),
+ * only P0/P1 and Bug are worth a badge.
+ */
+export function WorkBadges({
+  task,
+  exceptionsOnly = false,
+}: {
+  task: WorkFields;
+  exceptionsOnly?: boolean;
+}) {
+  const urgent = task.priority === 'P0' || task.priority === 'P1';
+  const showPriority = task.priority && (!exceptionsOnly || urgent);
+  const showType =
+    task.workType &&
+    task.workType !== 'task' &&
+    (!exceptionsOnly || task.workType === 'bug');
   return (
     <>
-      {task.priority && (
+      {showPriority && (
         <span
           className={
             'rounded-md px-1.5 py-0.5 text-[10px] font-bold ' +
@@ -69,7 +85,7 @@ export function WorkBadges({ task }: { task: WorkFields }) {
           {task.priority}
         </span>
       )}
-      {task.workType && task.workType !== 'task' && (
+      {showType && task.workType && (
         <span className="inline-flex items-center gap-1 rounded-md bg-ink/5 px-1.5 py-0.5 text-[11px] font-medium">
           {task.workType === 'bug' && <Bug className="size-3" />}
           {typeNames[task.workType]}

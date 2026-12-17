@@ -11,7 +11,8 @@ const sections = [
  * the card's turn belongs to one of their agents. A stale delivery the
  * member submitted is theirs to resubmit; one their agent submitted is
  * listed with that agent's work.
- * @template {{ taskId: string, type: string, since: number, turn?: { kind?: string, reason?: string } | null, mention?: { targetKind?: string } | null, submission?: { agentId?: string | null } | null }} T
+ * A personal turn on a card an agent has claimed is listed with agent work.
+ * @template {{ taskId: string, type: string, since: number, claimedBy?: string | null, turn?: { kind?: string, reason?: string } | null, mention?: { targetKind?: string } | null, submission?: { agentId?: string | null } | null }} T
  * @param {T[]} items
  */
 export function groupTurnQueue(items) {
@@ -42,7 +43,15 @@ export function groupTurnQueue(items) {
   /** @type {Map<string, Array<T & { mentionCount: number }>>} */
   const groups = new Map(sections.map(([id]) => [id, []]));
   for (const { turn, mention, mentionCount } of cards.values()) {
-    const personalTurn = turn && turn.turn?.kind !== 'agent';
+    const reason = turn?.turn?.reason;
+    // An agent already working the card is not waiting on the member.
+    const agentAtWork = Boolean(
+      turn &&
+      turn.turn?.kind !== 'agent' &&
+      reason === 'developing' &&
+      turn.claimedBy,
+    );
+    const personalTurn = turn && turn.turn?.kind !== 'agent' && !agentAtWork;
     const directMention = mention && mention.mention?.targetKind !== 'agent';
     const primary = personalTurn
       ? turn
@@ -50,7 +59,6 @@ export function groupTurnQueue(items) {
         ? mention
         : turn || mention;
     if (!primary) continue;
-    const reason = turn?.turn?.reason;
     let section = 'agent';
     if (personalTurn) {
       if (reason === 'awaiting_decision' || reason === 'blocked')
@@ -85,6 +93,31 @@ export function groupTurnQueue(items) {
       items: (groups.get(id) || []).sort(oldestFirst),
     }))
     .filter((section) => section.items.length);
+}
+
+/**
+ * Entries waiting on the member themselves, leaving out their agents' work.
+ * @param {Parameters<typeof groupTurnQueue>[0]} items
+ */
+export function needsMeCount(items) {
+  return groupTurnQueue(items)
+    .filter((group) => group.id !== 'agent')
+    .reduce((count, group) => count + group.items.length, 0);
+}
+
+/**
+ * What a turn means right now: an agent at work, a card not started yet,
+ * or the turn's own reason.
+ * @param {{ status?: string, claimedBy?: string | null, turn?: { reason?: string, reasonLabel?: string } | null }} item
+ */
+export function turnStateLabel(item) {
+  const turn = item.turn;
+  if (!turn) return '';
+  if (turn.reason === 'developing') {
+    if (item.claimedBy) return `${item.claimedBy} 在做`;
+    if (item.status === 'ideas') return '待开始';
+  }
+  return turn.reasonLabel || '';
 }
 
 export function waitingLabel(since, now = Date.now()) {
