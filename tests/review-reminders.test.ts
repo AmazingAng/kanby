@@ -252,3 +252,45 @@ it('does not resend a slot whose send failed', async () => {
     db.sqlite.prepare('SELECT status FROM review_reminders').all(),
   ).toEqual([{ status: 'failed' }]);
 });
+
+it('does not page a reviewer who left the project', async () => {
+  submit('task-a', 159, afternoon);
+  db.sqlite
+    .prepare(
+      "DELETE FROM project_members WHERE project_id='project-1' AND user_id='carol'",
+    )
+    .run();
+  await runReviewReminders(afternoon + 5 * minute, send);
+  expect(sent).toHaveLength(0);
+  // A stale delivery whose submitter left is not paged either.
+  submit('task-b', 160, afternoon - 3 * hour, { snapshot: '{"old":true}' });
+  db.sqlite
+    .prepare(
+      `INSERT INTO task_events (id, project_id, task_id, source, kind, actor_name, summary, created_at)
+       VALUES ('stale:sub-task-b', 'project-1', 'task-b', 'system', 'submission.stale', 'Kanby', '交付已变化', ?)`,
+    )
+    .run(afternoon);
+  db.sqlite
+    .prepare(
+      "DELETE FROM project_members WHERE project_id='project-1' AND user_id='bob'",
+    )
+    .run();
+  await runReviewReminders(afternoon + 6 * minute, send);
+  expect(sent).toHaveLength(0);
+});
+
+it('keeps new deliveries in view behind a backlog that pages no one', async () => {
+  // Older deliveries waiting on an agent fill more than the candidate limit.
+  for (let index = 0; index < 305; index++) {
+    submit(`old-${index}`, 1000 + index, afternoon - 5 * hour - index);
+    db.sqlite
+      .prepare(
+        "UPDATE task_submissions SET acceptor_agent_id='agent-1' WHERE id=?",
+      )
+      .run(`sub-old-${index}`);
+  }
+  submit('task-a', 159, afternoon);
+  await runReviewReminders(afternoon + 5 * minute, send);
+  expect(recipients()).toEqual(['carol']);
+  expect(sent[0].text).toContain('KANBY-159');
+});

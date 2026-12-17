@@ -184,6 +184,16 @@ export async function dueReviewReminders(now: number) {
       JOIN projects p ON p.id = s.project_id
       WHERE s.status = 'pending' AND t.archived_at IS NULL
         AND t.turn_reason = 'awaiting_acceptance' AND s.submitted_at <= ?
+        -- Only rows that can page someone take a candidate slot, and only a
+        -- current member is paged: an agent acceptor is skipped, a stale
+        -- delivery waits for its notice, and removed members hear nothing.
+        AND CASE WHEN (${versionMatchesSql})
+          THEN s.acceptor_agent_id IS NULL AND EXISTS (SELECT 1 FROM project_members am
+            WHERE am.project_id = s.project_id AND am.user_id = s.acceptor_user_id)
+          ELSE EXISTS (SELECT 1 FROM task_events se WHERE se.id = 'stale:' || s.id)
+            AND EXISTS (SELECT 1 FROM project_members sm
+              WHERE sm.project_id = s.project_id AND sm.user_id = s.submitter_user_id)
+        END
       ORDER BY s.submitted_at LIMIT ${CANDIDATE_LIMIT}`,
     )
     .bind(now - 5 * MINUTE)
