@@ -13,6 +13,8 @@ type Props = {
   submission?: { id: string; acceptorId: string };
   shipped: boolean;
   onRequiredIncompleteChange?: (count: number) => void;
+  /** How many stage reviews the card has, once loaded. */
+  onCountChange?: (count: number) => void;
 };
 const stateLabels = {
   pending: '待验收',
@@ -48,6 +50,13 @@ export function StageReviewPanel(props: Props) {
   useEffect(() => {
     onRequiredIncompleteChange.current?.(requiredIncomplete);
   }, [requiredIncomplete]);
+  const onCountChange = useRef(props.onCountChange);
+  useEffect(() => {
+    onCountChange.current = props.onCountChange;
+  });
+  useEffect(() => {
+    onCountChange.current?.(reviews.length);
+  }, [reviews.length]);
   const url = `/api/task-reviews?${new URLSearchParams({ projectId: props.projectId, taskId: props.taskId })}`;
   useEffect(() => {
     let active = true;

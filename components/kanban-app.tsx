@@ -3,6 +3,7 @@
 import {
   TaskRelationsPanel,
   WorkBadges,
+  WorkClassifier,
   type WorkAction,
 } from '@/components/task-relations';
 import {
@@ -75,6 +76,7 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
+  ChevronRight,
   Circle,
   CircleAlert,
   Clock3,
@@ -97,6 +99,7 @@ import {
   RotateCcw,
   Trash2,
   UserPlus,
+  UserRound,
   Users,
   Upload,
   X,
@@ -152,10 +155,10 @@ import {
 } from '@/components/report-attachments';
 import { ScreenshotEvidence } from '@/components/screenshot-evidence';
 import { imageFiles, prepareScreenshot } from '@/lib/screenshot-file';
-import {
-  AgentOwnerEditor,
-  agentOwnerHint,
-} from '@/components/agent-owner-editor';
+import { agentOwnerHint } from '@/components/agent-owner-editor';
+import { CardDetails } from '@/components/card-details';
+import { HandoffEditor } from '@/components/handoff-editor';
+import { foldActivity } from '@/lib/activity-fold';
 import type { TaskAgentOwner } from '@/lib/task-agent-owner';
 import {
   TaskDependencyEditor,
@@ -171,7 +174,6 @@ import type { TaskBrief } from '@/lib/task-brief-row';
 import {
   TurnChip,
   DecisionAnswer,
-  TurnEditor,
   TurnQueue,
   type ClientTurn,
   type TurnQueueEntry,
@@ -1460,6 +1462,11 @@ export function KanbanApp({
   );
   const [taskActivityLoading, setTaskActivityLoading] = useState(false);
   const [taskComment, setTaskComment] = useState('');
+  const [expandedProgress, setExpandedProgress] = useState<string[]>([]);
+  const [stageReviewTotal, setStageReviewTotal] = useState<{
+    taskId: string;
+    count: number;
+  } | null>(null);
   const [taskCommentSaving, setTaskCommentSaving] = useState(false);
   const [taskSplitting, setTaskSplitting] = useState(false);
   const [subtaskStatusSaving, setSubtaskStatusSaving] = useState('');
@@ -4027,6 +4034,174 @@ export function KanbanApp({
     return <LoginScreen returnTo={returnTo} />;
   }
 
+  // Whose turn it is, unless the acceptance, question or "your turn" block
+  // below already says so, or it is just the owner developing.
+  const showTurnLine = Boolean(
+    editedTask?.turn &&
+    editedTask.turn.reason !== 'developing' &&
+    !editedTask.submission &&
+    !(
+      editedTask.turn.kind === 'member' &&
+      editedTask.turn.user?.id === auth?.user?.id
+    ) &&
+    !turnQueue.some((item) => item.taskId === editedTask.id && item.decision),
+  );
+  // A parent's children and a child's parent are part of the card itself,
+  // so they show in the body; an empty split planner waits in the details.
+  const subtasksSection = (
+    <>
+      {editedTask?.parent ? (
+        <section className="rounded-2xl border border-child-border bg-child-surface p-4">
+          <div className="flex items-center gap-2 text-xs font-medium text-ink-subtle">
+            <ListTree aria-hidden="true" className="size-3" /> 所属父任务
+          </div>
+          <button
+            type="button"
+            disabled={!editedParent}
+            onClick={() => editedParent && void openRelatedTask(editedParent)}
+            className="mt-3 flex w-full items-center justify-between gap-3 rounded-xl bg-card px-3 py-3 text-left transition-colors enabled:hover:bg-ink/[0.04] disabled:cursor-default"
+          >
+            <span className="min-w-0">
+              <span className="block truncate text-xs font-semibold">
+                {editedTask.parent.title}
+              </span>
+              <span className="mt-1 block text-[10px] text-ink-faint">
+                {editedTask.parent.archived ? '父任务已归档' : '打开父任务'}
+              </span>
+            </span>
+            {!editedTask.parent.archived && (
+              <ArrowUpRight className="size-3.5 shrink-0 text-ink-faint" />
+            )}
+          </button>
+        </section>
+      ) : editedTask ? (
+        <section
+          className="space-y-3 rounded-2xl border border-acid/35 bg-parent-surface p-4"
+          aria-labelledby="subtasks-title"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <Label id="subtasks-title" className="flex items-center gap-2">
+                <ListTree aria-hidden="true" className="size-3" /> 子任务
+              </Label>
+              <p className="mt-1 text-[10px] text-ink-faint">
+                子任务是看板上可独立推进的卡片
+              </p>
+            </div>
+            {progressByParent.get(editedTask.id) && (
+              <span className="rounded-full bg-card px-2.5 py-1 text-[10px] font-semibold text-ink-subtle">
+                {progressByParent.get(editedTask.id)?.done}/
+                {progressByParent.get(editedTask.id)?.total} 已完成
+              </span>
+            )}
+          </div>
+          {editedSubtasks.length > 0 &&
+            editedSubtasks.every((child) => child.status === 'shipped') && (
+              <p className="rounded-lg bg-acid/20 p-3 text-xs">
+                全部子卡已完成，可以核对父卡的整体要求并提交最终验收。
+              </p>
+            )}
+          {editedSubtasks.length > 0 && (
+            <div className="space-y-1.5">
+              {editedSubtasks.map((subtask) => (
+                <div
+                  key={subtask.id}
+                  className="flex items-center gap-2 rounded-xl border border-child-border bg-child-surface p-2"
+                >
+                  <button
+                    type="button"
+                    disabled={subtaskStatusSaving === subtask.id}
+                    onClick={() => void toggleSubtaskStatus(subtask)}
+                    className={cn(
+                      'grid size-8 shrink-0 place-items-center rounded-full border transition-colors',
+                      subtask.status === 'shipped'
+                        ? 'border-acid bg-acid text-ink'
+                        : 'border-ink/15 text-ink-faint hover:border-ink/30 hover:text-ink',
+                    )}
+                    aria-label={
+                      subtask.status === 'shipped'
+                        ? `将 ${subtask.title} 标为待开始`
+                        : `完成 ${subtask.title}`
+                    }
+                  >
+                    {subtaskStatusSaving === subtask.id ? (
+                      <LoaderCircle className="size-3.5 animate-spin" />
+                    ) : subtask.status === 'shipped' ? (
+                      <Check className="size-3.5" />
+                    ) : (
+                      <Circle className="size-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openRelatedTask(subtask)}
+                    className="min-w-0 flex-1 rounded-lg px-1 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-acid"
+                  >
+                    <span
+                      className={cn(
+                        'block truncate text-xs font-medium',
+                        subtask.status === 'shipped' &&
+                          'text-ink-faint line-through',
+                      )}
+                    >
+                      {subtask.title}
+                    </span>
+                    <span className="mt-0.5 block text-[10px] text-ink-faint">
+                      {
+                        columns.find((column) => column.id === subtask.status)
+                          ?.title
+                      }
+                      {' · '}
+                      {subtask.acceptanceCriteria?.filter(
+                        (item) => item.completed,
+                      ).length ?? 0}
+                      /{subtask.acceptanceCriteria?.length ?? 0} 项验收
+                      {' · 验收人 '}
+                      {assignableMembers.find(
+                        (member) =>
+                          member.id ===
+                          (subtask.submission?.acceptorId ??
+                            subtask.reviewerId ??
+                            subtask.owner.id),
+                      )?.name ?? '待指定'}
+                    </span>
+                  </button>
+                  <ArrowUpRight className="mr-1 size-3.5 shrink-0 text-ink-faint" />
+                </div>
+              ))}
+            </div>
+          )}
+          {editedTask.status !== 'shipped' && (
+            <TaskSplitPlanner
+              key={editedTask.id}
+              criteria={editedTask.acceptanceCriteria ?? []}
+              links={
+                editedTask.githubLinks ??
+                (editedTask.githubLink ? [editedTask.githubLink] : [])
+              }
+              members={assignableMembers}
+              reviewerId={
+                editedTask.submission?.acceptorId ??
+                editedTask.reviewerId ??
+                editedTask.owner.id
+              }
+              evidence={Array.from(
+                new Set([
+                  ...(editedTask.deliveryEvidence ?? []),
+                  ...(editedTask.submission?.evidence ?? []),
+                ]),
+              )}
+              pending={Boolean(editedTask.submission)}
+              revision={editedTask.updatedAt}
+              busy={taskSplitting}
+              onConfirm={splitCurrentTask}
+            />
+          )}
+        </section>
+      ) : null}
+    </>
+  );
+
   return (
     <main className="min-h-dvh bg-background text-foreground">
       <div className="mx-auto max-w-[1480px] px-4 pb-[max(2.5rem,env(safe-area-inset-bottom))] sm:px-6 lg:px-8">
@@ -4835,32 +5010,50 @@ export function KanbanApp({
             className="top-auto bottom-0 flex max-h-[92dvh] max-w-none translate-y-0 flex-col gap-0 rounded-t-[28px] rounded-b-none border border-b-0 border-ink/10 bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-[0_24px_80px_rgba(20,20,15,0.18)] ring-0 sm:top-1/2 sm:bottom-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[min(48rem,calc(100vw-2rem))] sm:-translate-y-1/2 sm:rounded-[24px] sm:border-b sm:p-6 lg:max-w-[min(1120px,calc(100vw-2rem))]"
           >
             <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-ink/10 sm:hidden" />
-            <div className="mb-5 flex shrink-0 items-start justify-between">
-              <div>
-                <p className="text-xs text-ink-faint">
-                  任务详情 · 自动保存
-                  {editedTask?.number ? ` · KANBY-${editedTask.number}` : ''}
-                </p>
-                <h2
-                  id="task-editor-title"
-                  className="mt-1 text-xl font-semibold tracking-tight"
-                >
+            <div className="mb-4 flex shrink-0 items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-ink-faint">
+                  <span>
+                    {editedTask?.number ? `KANBY-${editedTask.number} · ` : ''}
+                    自动保存
+                  </span>
+                  {editedTask?.parent ? (
+                    <span className="inline-flex max-w-[min(70vw,32rem)] items-center gap-1.5 rounded-full border border-child-border bg-child-surface px-2.5 py-0.5 text-[10px] font-semibold text-ink-subtle">
+                      <ListTree className="size-3 shrink-0" />
+                      <span className="shrink-0">子任务</span>
+                      <span className="text-child-accent">·</span>
+                      <span className="truncate">
+                        {editedTask.parent.title}
+                      </span>
+                    </span>
+                  ) : progressByParent.get(taskDraft.id) ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-acid/50 bg-acid/15 px-2.5 py-0.5 text-[10px] font-semibold text-ink">
+                      <ListTree aria-hidden="true" className="size-3" />
+                      父任务 · {progressByParent.get(taskDraft.id)?.total}{' '}
+                      个子任务
+                    </span>
+                  ) : null}
+                </div>
+                <h2 id="task-editor-title" className="sr-only">
                   编辑任务
                 </h2>
-                {editedTask?.parent ? (
-                  <span className="mt-2 inline-flex max-w-[min(70vw,32rem)] items-center gap-1.5 rounded-full border border-child-border bg-child-surface px-2.5 py-1 text-[10px] font-semibold text-ink-subtle">
-                    <ListTree className="size-3 shrink-0" />
-                    <span className="shrink-0">子任务</span>
-                    <span className="text-child-accent">·</span>
-                    <span className="truncate">{editedTask.parent.title}</span>
-                  </span>
-                ) : progressByParent.get(taskDraft.id) ? (
-                  <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-acid/50 bg-acid/15 px-2.5 py-1 text-[10px] font-semibold text-ink">
-                    <ListTree aria-hidden="true" className="size-3" />
-                    父任务 · {progressByParent.get(taskDraft.id)?.total}{' '}
-                    个子任务
-                  </span>
-                ) : null}
+                <Label htmlFor="task-title" className="sr-only">
+                  标题
+                </Label>
+                <Input
+                  id="task-title"
+                  value={taskDraft.title}
+                  onChange={(event) =>
+                    setTaskDraft((current) =>
+                      current
+                        ? { ...current, title: event.target.value }
+                        : current,
+                    )
+                  }
+                  maxLength={160}
+                  placeholder="卡片标题"
+                  className="mt-1 h-auto rounded-lg border-transparent bg-transparent px-1.5 py-1 text-xl font-semibold tracking-tight shadow-none hover:border-ink/10 focus-visible:border-ink/20 focus-visible:ring-0 md:text-2xl"
+                />
               </div>
               <Button
                 type="button"
@@ -4915,158 +5108,82 @@ export function KanbanApp({
                 </div>
               </div>
             )}
-            <div className="-mx-1 grid min-h-0 flex-1 gap-5 overflow-y-auto px-1 pb-1 lg:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] lg:items-start lg:gap-6">
-              <div className="space-y-5">
-                <div className="space-y-2">
-                  <Label htmlFor="task-title">标题</Label>
-                  <Input
-                    id="task-title"
-                    value={taskDraft.title}
-                    onChange={(event) =>
-                      setTaskDraft((current) =>
-                        current
-                          ? { ...current, title: event.target.value }
-                          : current,
+            <div className="-mx-1 min-h-0 flex-1 space-y-5 overflow-y-auto px-1 pb-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={taskDraft.status}
+                  onValueChange={(value) => {
+                    if (
+                      !value ||
+                      !confirmStatusChange(
+                        editedTask,
+                        value as ColumnId,
+                        setSyncError,
                       )
+                    )
+                      return;
+                    setTaskDraft((current) =>
+                      current
+                        ? { ...current, status: value as ColumnId }
+                        : current,
+                    );
+                  }}
+                >
+                  <SelectTrigger
+                    id="task-status"
+                    aria-label="状态"
+                    className="h-8 rounded-full border-ink/10 bg-canvas px-3 text-xs font-semibold"
+                  >
+                    <SelectValue>
+                      {
+                        columns.find((column) => column.id === taskDraft.status)
+                          ?.title
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {columns.map((column) => (
+                      <SelectItem key={column.id} value={column.id}>
+                        {column.title}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {editedTask && !isDemo && (
+                  <WorkClassifier task={editedTask} onSave={saveWork} />
+                )}
+                <Popover>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        aria-label="负责人"
+                        className="h-8 max-w-72 rounded-full border-ink/10 bg-canvas px-3 text-xs font-normal hover:bg-canvas"
+                      >
+                        <UserRound className="size-3.5 text-ink-faint" />
+                        <span className="truncate">
+                          {assignableMembers
+                            .filter((member) =>
+                              taskDraft.ownerIds.includes(member.id),
+                            )
+                            .map((member) => member.name)
+                            .join('、') || '负责人'}
+                        </span>
+                      </Button>
                     }
-                    maxLength={160}
-                    className="h-11 rounded-xl border-ink/15 px-3 focus-visible:border-ink/30 focus-visible:ring-0"
                   />
-                </div>
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <Label htmlFor="task-note">描述</Label>
-                    <button
-                      type="button"
-                      className="text-xs font-medium text-ink-faint transition-colors hover:text-ink"
-                      onClick={() => setNoteEditing((current) => !current)}
-                    >
-                      {noteEditing ? '预览' : '编辑 Markdown'}
-                    </button>
-                  </div>
-                  {noteEditing ? (
-                    <Textarea
-                      id="task-note"
-                      value={taskDraft.note}
-                      onFocus={() =>
-                        setTaskDraft((current) =>
-                          current
-                            ? {
-                                ...current,
-                                note: clearStarterTaskNote(current.note),
-                              }
-                            : current,
-                        )
-                      }
-                      onChange={(event) =>
-                        setTaskDraft((current) =>
-                          current
-                            ? { ...current, note: event.target.value }
-                            : current,
-                        )
-                      }
-                      maxLength={2000}
-                      placeholder="支持 Markdown；验收条件请添加到右侧验收清单"
-                      className="min-h-52 resize-y rounded-xl border-ink/15 px-3 font-mono text-sm focus-visible:border-ink/30 focus-visible:ring-0"
-                    />
-                  ) : clearStarterTaskNote(taskDraft.note) ? (
-                    <div className="min-h-28 w-full rounded-xl border border-ink/10 bg-canvas/60 px-3 py-3 text-left">
-                      <TaskMarkdown>
-                        {clearStarterTaskNote(taskDraft.note)}
-                      </TaskMarkdown>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      className="min-h-28 w-full rounded-xl border border-ink/10 bg-canvas/60 px-3 py-3 text-left text-sm text-ink-faint transition-colors hover:border-ink/20"
-                      onClick={() => setNoteEditing(true)}
-                    >
-                      添加描述，支持 Markdown
-                    </button>
-                  )}
-                  <p className="text-[10px] text-ink-faint">
-                    描述用于上下文；可验证的完成条件请使用验收清单。
-                  </p>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-2">
-                    <Label htmlFor="task-status">状态</Label>
-                    <Select
-                      value={taskDraft.status}
-                      onValueChange={(value) => {
-                        if (
-                          !value ||
-                          !confirmStatusChange(
-                            editedTask,
-                            value as ColumnId,
-                            setSyncError,
-                          )
-                        )
-                          return;
-                        setTaskDraft((current) =>
-                          current
-                            ? { ...current, status: value as ColumnId }
-                            : current,
-                        );
-                      }}
-                    >
-                      <SelectTrigger
-                        id="task-status"
-                        className="h-11 w-full rounded-xl border-ink/15"
-                      >
-                        <SelectValue>
-                          {
-                            columns.find(
-                              (column) => column.id === taskDraft.status,
-                            )?.title
-                          }
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {columns.map((column) => (
-                          <SelectItem key={column.id} value={column.id}>
-                            {column.title}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="task-tag">标签</Label>
-                    <Select
-                      value={taskDraft.tag}
-                      onValueChange={(value) =>
-                        value &&
-                        setTaskDraft((current) =>
-                          current
-                            ? { ...current, tag: value as TaskTag }
-                            : current,
-                        )
-                      }
-                    >
-                      <SelectTrigger
-                        id="task-tag"
-                        className="h-11 w-full rounded-xl border-ink/15"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {taskTags.map((tag) => (
-                          <SelectItem key={tag} value={tag}>
-                            {tag}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="col-span-2 space-y-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <Label>负责人</Label>
-                      <span className="text-[10px] text-ink-faint">
+                  <PopoverContent
+                    align="start"
+                    className="w-80 space-y-2 rounded-2xl border-ink/10 bg-card p-3 shadow-[0_18px_60px_rgba(20,20,15,0.16)]"
+                  >
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      负责人
+                      <span className="font-normal text-ink-faint">
                         {taskDraft.ownerIds.length}/3
                       </span>
                     </div>
-                    <div className="grid gap-2 sm:grid-cols-3">
+                    <div className="grid gap-1.5">
                       {assignableMembers.map((member) => {
                         const selected = taskDraft.ownerIds.includes(member.id);
                         const disabled =
@@ -5109,996 +5226,390 @@ export function KanbanApp({
                     <p className="text-[10px] text-ink-faint">
                       至少保留 1 位，最多选择 3 位项目成员
                     </p>
-                  </div>
-                </div>
-                <div className="space-y-2">
-                  <Label>截止日</Label>
-                  <Popover open={duePickerOpen} onOpenChange={setDuePickerOpen}>
-                    <PopoverTrigger
-                      render={
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className={cn(
-                            'h-11 w-full justify-start rounded-xl border-ink/15 px-3 text-left font-normal hover:bg-canvas',
-                            !taskDraft.due && 'text-ink-faint',
-                          )}
-                          aria-label={
-                            taskDraft.due
-                              ? `截止日 ${taskDueLabel(taskDraft.due)}，点击修改`
-                              : '选择截止日期'
-                          }
-                        >
-                          <CalendarDays className="size-4 text-ink-faint" />
-                          <span className="flex-1">
-                            {taskDueLabel(taskDraft.due)}
-                          </span>
-                          <ChevronDown className="size-4 text-ink-faint" />
-                        </Button>
-                      }
-                    />
-                    <PopoverContent
-                      align="start"
-                      className="w-auto rounded-2xl border-ink/10 bg-card p-2 shadow-[0_18px_60px_rgba(20,20,15,0.16)]"
-                    >
-                      <Calendar
-                        mode="single"
-                        locale={zhCN}
-                        selected={parseTaskDueDate(taskDraft.due)}
-                        defaultMonth={
-                          parseTaskDueDate(taskDraft.due) ?? new Date()
+                  </PopoverContent>
+                </Popover>
+                <Select
+                  value={taskDraft.tag}
+                  onValueChange={(value) =>
+                    value &&
+                    setTaskDraft((current) =>
+                      current ? { ...current, tag: value as TaskTag } : current,
+                    )
+                  }
+                >
+                  <SelectTrigger
+                    id="task-tag"
+                    aria-label="标签"
+                    className="h-8 rounded-full border-ink/10 bg-canvas px-3 text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {taskTags.map((tag) => (
+                      <SelectItem key={tag} value={tag}>
+                        {tag}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Popover open={duePickerOpen} onOpenChange={setDuePickerOpen}>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className={cn(
+                          'h-8 justify-start rounded-full border-ink/10 bg-canvas px-3 text-left text-xs font-normal hover:bg-canvas',
+                          !taskDraft.due && 'text-ink-faint',
+                        )}
+                        aria-label={
+                          taskDraft.due
+                            ? `截止日 ${taskDueLabel(taskDraft.due)}，点击修改`
+                            : '选择截止日期'
                         }
-                        onSelect={(date) => {
-                          if (!date) return;
+                      >
+                        <CalendarDays className="size-3.5 text-ink-faint" />
+                        <span>
+                          {taskDraft.due
+                            ? `截止 ${taskDueLabel(taskDraft.due)}`
+                            : '截止日'}
+                        </span>
+                      </Button>
+                    }
+                  />
+                  <PopoverContent
+                    align="start"
+                    className="w-auto rounded-2xl border-ink/10 bg-card p-2 shadow-[0_18px_60px_rgba(20,20,15,0.16)]"
+                  >
+                    <Calendar
+                      mode="single"
+                      locale={zhCN}
+                      selected={parseTaskDueDate(taskDraft.due)}
+                      defaultMonth={
+                        parseTaskDueDate(taskDraft.due) ?? new Date()
+                      }
+                      onSelect={(date) => {
+                        if (!date) return;
+                        setTaskDraft((current) =>
+                          current
+                            ? {
+                                ...current,
+                                due: serializeTaskDueDate(date),
+                              }
+                            : current,
+                        );
+                        setDuePickerOpen(false);
+                      }}
+                    />
+                    <div className="flex items-center justify-between border-t border-ink/10 px-1 pt-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setTaskDraft((current) =>
+                            current ? { ...current, due: '' } : current,
+                          );
+                          setDuePickerOpen(false);
+                        }}
+                        disabled={!taskDraft.due}
+                        className="rounded-lg text-ink-subtle"
+                      >
+                        清除日期
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
                           setTaskDraft((current) =>
                             current
                               ? {
                                   ...current,
-                                  due: serializeTaskDueDate(date),
+                                  due: serializeTaskDueDate(new Date()),
                                 }
                               : current,
                           );
                           setDuePickerOpen(false);
                         }}
-                      />
-                      <div className="flex items-center justify-between border-t border-ink/10 px-1 pt-2">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setTaskDraft((current) =>
-                              current ? { ...current, due: '' } : current,
-                            );
-                            setDuePickerOpen(false);
-                          }}
-                          disabled={!taskDraft.due}
-                          className="rounded-lg text-ink-subtle"
-                        >
-                          清除日期
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setTaskDraft((current) =>
-                              current
-                                ? {
-                                    ...current,
-                                    due: serializeTaskDueDate(new Date()),
-                                  }
-                                : current,
-                            );
-                            setDuePickerOpen(false);
-                          }}
-                          className="rounded-lg font-semibold"
-                        >
-                          今天
-                        </Button>
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                </div>
-                <section
-                  className="space-y-3 rounded-2xl border border-ink/10 bg-canvas/70 p-4"
-                  aria-labelledby="acceptance-checklist-title"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <Label
-                        id="acceptance-checklist-title"
-                        className="flex items-center gap-2"
+                        className="rounded-lg font-semibold"
                       >
-                        <ListChecks className="size-4" /> 验收清单
-                      </Label>
-                      <p className="mt-1 text-[10px] text-ink-faint">
-                        写清楚做到什么才算完成
-                      </p>
-                    </div>
-                    {(editedTask?.acceptanceCriteria?.length ?? 0) > 0 && (
-                      <span className="rounded-full bg-card px-2.5 py-1 text-[10px] font-semibold text-ink-subtle">
-                        {editedTask?.acceptanceCriteria?.filter(
-                          (item) => item.completed,
-                        ).length ?? 0}
-                        /{editedTask?.acceptanceCriteria?.length ?? 0} 已达成
-                      </span>
-                    )}
-                  </div>
-                  {(editedTask?.acceptanceCriteria?.length ?? 0) === 0 ? (
-                    <div className="rounded-xl border border-dashed border-ink/15 bg-card px-3 py-4 text-center text-[11px] text-ink-faint">
-                      暂无验收条件，先添加第一条
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {editedTask?.acceptanceCriteria?.map((item) => (
-                        <div key={item.id} className="rounded-xl bg-card">
-                          <div
-                            className={cn(
-                              'group flex items-center gap-2 rounded-xl border border-transparent bg-card px-3 py-2 transition-colors focus-within:border-ink/15',
-                              item.completed && 'bg-acid/10',
-                            )}
-                          >
-                            <Checkbox
-                              checked={item.completed}
-                              disabled={
-                                Boolean(acceptanceSaving) ||
-                                addingShots ||
-                                item.verifier === 'agent' ||
-                                item.verifier === 'ci' ||
-                                (item.verifier === 'human' &&
-                                  !item.completed &&
-                                  !criterionReady(item))
-                              }
-                              onCheckedChange={(checked) =>
-                                void updateAcceptanceItem(item, {
-                                  completed: checked,
-                                  ...(checked && item.verifier === 'human'
-                                    ? { evidence: criterionEvidenceText(item) }
-                                    : {}),
-                                })
-                              }
-                              className="size-5 rounded-md data-checked:border-acid data-checked:bg-acid data-checked:text-ink"
-                              aria-label={
-                                item.completed
-                                  ? `取消完成：${item.body}`
-                                  : `完成：${item.body}`
-                              }
-                            />
-                            <Input
-                              key={`${item.id}:${item.updatedAt}`}
-                              defaultValue={item.body}
-                              disabled={
-                                acceptanceSaving === item.id ||
-                                Boolean(editedTask.submission) ||
-                                (item.verifier === 'ci' &&
-                                  !isDemo &&
-                                  activeProject?.role !== 'owner')
-                              }
-                              maxLength={240}
-                              onBlur={(event) => {
-                                const body = event.currentTarget.value.trim();
-                                if (!body) {
-                                  event.currentTarget.value = item.body;
-                                  return;
-                                }
-                                void updateAcceptanceItem(item, { body });
-                              }}
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter') {
-                                  event.preventDefault();
-                                  event.currentTarget.blur();
-                                }
-                                if (event.key === 'Escape') {
-                                  event.currentTarget.value = item.body;
-                                  event.currentTarget.blur();
-                                }
-                              }}
-                              className={cn(
-                                'h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0',
-                                item.completed &&
-                                  'text-ink-faint line-through decoration-ink/30',
-                              )}
-                              aria-label="验收条件"
-                            />
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              disabled={
-                                Boolean(acceptanceSaving) ||
-                                Boolean(editedTask.submission) ||
-                                (item.verifier === 'ci' &&
-                                  !isDemo &&
-                                  activeProject?.role !== 'owner')
-                              }
-                              onClick={() => void removeAcceptanceItem(item)}
-                              className="shrink-0 rounded-full text-ink-faint opacity-60 hover:text-[#9d3026] group-hover:opacity-100"
-                              aria-label={`删除验收条件：${item.body}`}
-                            >
-                              {acceptanceSaving === item.id ? (
-                                <LoaderCircle className="animate-spin" />
-                              ) : (
-                                <Trash2 />
-                              )}
-                            </Button>
-                          </div>
-                          {item.verifier && (
-                            <div className="flex flex-wrap items-center gap-2 px-3 pb-2 text-[11px] text-ink-subtle">
-                              <span className="rounded-full bg-ink/5 px-2 py-0.5">
-                                {criterionVerifierLabels[item.verifier]}
-                              </span>
-                              {item.workflow && (
-                                <span>Workflow {item.workflow}</span>
-                              )}
-                              {item.requiresScreenshot && (
-                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-900">
-                                  需要截图
-                                </span>
-                              )}
-                              {item.evidence &&
-                                (/^https?:\/\/[^\s]+$/i.test(item.evidence) ? (
-                                  <a
-                                    href={item.evidence}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="break-all underline"
-                                  >
-                                    查看证据
-                                  </a>
-                                ) : (
-                                  <span className="break-all">
-                                    <EvidenceText
-                                      text={item.evidence}
-                                      attachments={editedAttachmentList}
-                                      onOpen={setPreviewReport}
-                                    />
-                                  </span>
-                                ))}
-                              {item.verifier === 'human' &&
-                                !item.completed &&
-                                activeProject?.role && (
-                                  <ScreenshotEvidence
-                                    label={`验证证据：${item.body}`}
-                                    text={criterionProof[item.id] ?? ''}
-                                    onText={(value) =>
-                                      setCriterionProof((current) => ({
-                                        ...current,
-                                        [item.id]: value,
-                                      }))
-                                    }
-                                    shots={criterionShots[item.id] ?? []}
-                                    onAdd={(files) =>
-                                      void addCriterionShots(item, files)
-                                    }
-                                    onRemove={(shot) =>
-                                      dropCriterionShot(item, shot)
-                                    }
-                                    onOpen={setPreviewReport}
-                                    busy={reportUploading || addingShots}
-                                    disabled={Boolean(acceptanceSaving)}
-                                    required={item.requiresScreenshot}
-                                  />
-                                )}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {!editedTask?.submission && (
-                    <div className="flex flex-wrap items-center gap-2 border-t border-ink/10 pt-3">
-                      <select
-                        className="h-10 rounded-xl border border-ink/15 bg-card px-2 text-xs"
-                        aria-label="验收验证人"
-                        value={criterionVerifier}
-                        onChange={(event) =>
-                          setCriterionVerifier(
-                            event.target.value as CriterionVerifier,
-                          )
-                        }
-                      >
-                        {criterionVerifiers.map((value) => (
-                          <option
-                            key={value}
-                            value={value}
-                            disabled={
-                              value === 'ci' &&
-                              !isDemo &&
-                              activeProject?.role !== 'owner'
-                            }
-                          >
-                            {criterionVerifierLabels[value]}
-                          </option>
-                        ))}
-                      </select>
-                      {criterionVerifier === 'ci' && (
-                        <Input
-                          className="h-10 w-32 text-xs"
-                          inputMode="numeric"
-                          maxLength={16}
-                          placeholder="Workflow ID"
-                          aria-label="GitHub Workflow ID"
-                          value={criterionWorkflow}
-                          onChange={(event) =>
-                            setCriterionWorkflow(event.target.value)
-                          }
-                        />
-                      )}
-                      {criterionVerifier === 'human' && (
-                        <label
-                          htmlFor="criterion-needs-screenshot"
-                          className="flex h-10 items-center gap-1.5 rounded-xl border border-ink/15 bg-card px-2 text-xs"
-                        >
-                          <Checkbox
-                            id="criterion-needs-screenshot"
-                            checked={criterionNeedsShot}
-                            onCheckedChange={(checked) =>
-                              setCriterionNeedsShot(checked === true)
-                            }
-                          />
-                          需要截图
-                        </label>
-                      )}
-                      <Input
-                        value={acceptanceDraft}
-                        onChange={(event) =>
-                          setAcceptanceDraft(event.target.value)
-                        }
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault();
-                            void addAcceptanceCriterion();
-                          }
-                        }}
-                        disabled={
-                          Boolean(acceptanceSaving) ||
-                          (editedTask?.acceptanceCriteria?.length ?? 0) >= 20
-                        }
-                        maxLength={240}
-                        placeholder="例如：移动端可完成整个流程"
-                        className="h-10 min-w-36 flex-1 rounded-xl border-ink/15 bg-card px-3 text-xs focus-visible:ring-0"
-                        aria-label="新增验收条件"
-                      />
-                      <Button
-                        type="button"
-                        size="icon"
-                        disabled={
-                          !acceptanceDraft.trim() ||
-                          (criterionVerifier === 'ci' &&
-                            !criterionWorkflow.trim()) ||
-                          Boolean(acceptanceSaving) ||
-                          (editedTask?.acceptanceCriteria?.length ?? 0) >= 20
-                        }
-                        onClick={() => void addAcceptanceCriterion()}
-                        className="size-10 shrink-0 rounded-xl bg-ink text-background"
-                        aria-label="添加验收条件"
-                      >
-                        {acceptanceSaving === 'new' ? (
-                          <LoaderCircle className="animate-spin" />
-                        ) : (
-                          <Plus />
-                        )}
+                        今天
                       </Button>
                     </div>
-                  )}
-                </section>
-                {editedTask && !isDemo && (
-                  <TaskRelationsPanel
-                    key={editedTask.id}
-                    task={editedTask}
-                    cards={tasks}
-                    onOpen={openRelatedTask}
-                    onSave={saveWork}
-                  />
-                )}
-                {editedTask?.parent ? (
-                  <section className="rounded-2xl border border-child-border bg-child-surface p-4">
-                    <div className="flex items-center gap-2 text-xs font-medium text-ink-subtle">
-                      <ListTree aria-hidden="true" className="size-3" />{' '}
-                      所属父任务
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!editedParent}
-                      onClick={() =>
-                        editedParent && void openRelatedTask(editedParent)
-                      }
-                      className="mt-3 flex w-full items-center justify-between gap-3 rounded-xl bg-card px-3 py-3 text-left transition-colors enabled:hover:bg-ink/[0.04] disabled:cursor-default"
-                    >
-                      <span className="min-w-0">
-                        <span className="block truncate text-xs font-semibold">
-                          {editedTask.parent.title}
-                        </span>
-                        <span className="mt-1 block text-[10px] text-ink-faint">
-                          {editedTask.parent.archived
-                            ? '父任务已归档'
-                            : '打开父任务'}
-                        </span>
-                      </span>
-                      {!editedTask.parent.archived && (
-                        <ArrowUpRight className="size-3.5 shrink-0 text-ink-faint" />
-                      )}
-                    </button>
-                  </section>
-                ) : editedTask ? (
-                  <section
-                    className="space-y-3 rounded-2xl border border-acid/35 bg-parent-surface p-4"
-                    aria-labelledby="subtasks-title"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <Label
-                          id="subtasks-title"
-                          className="flex items-center gap-2"
-                        >
-                          <ListTree aria-hidden="true" className="size-3" />{' '}
-                          子任务
-                        </Label>
-                        <p className="mt-1 text-[10px] text-ink-faint">
-                          子任务是看板上可独立推进的卡片
-                        </p>
-                      </div>
-                      {progressByParent.get(editedTask.id) && (
-                        <span className="rounded-full bg-card px-2.5 py-1 text-[10px] font-semibold text-ink-subtle">
-                          {progressByParent.get(editedTask.id)?.done}/
-                          {progressByParent.get(editedTask.id)?.total} 已完成
-                        </span>
-                      )}
-                    </div>
-                    {editedSubtasks.length > 0 &&
-                      editedSubtasks.every(
-                        (child) => child.status === 'shipped',
-                      ) && (
-                        <p className="rounded-lg bg-acid/20 p-3 text-xs">
-                          全部子卡已完成，可以核对父卡的整体要求并提交最终验收。
-                        </p>
-                      )}
-                    {editedSubtasks.length > 0 && (
-                      <div className="space-y-1.5">
-                        {editedSubtasks.map((subtask) => (
-                          <div
-                            key={subtask.id}
-                            className="flex items-center gap-2 rounded-xl border border-child-border bg-child-surface p-2"
+                  </PopoverContent>
+                </Popover>
+              </div>
+              {editedTask &&
+                (editedTask.relations ?? []).some(
+                  (link) => link.kind !== 'related',
+                ) && (
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    {(editedTask.relations ?? [])
+                      .filter((link) => link.kind !== 'related')
+                      .map((link) => {
+                        const card = tasks.find((task) => task.id === link.id);
+                        if (!card) return null;
+                        return (
+                          <button
+                            key={link.id}
+                            type="button"
+                            onClick={() => void openRelatedTask(card)}
+                            className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#c94032]/8 px-2.5 py-1 font-medium text-[#9d3026] hover:underline"
                           >
-                            <button
-                              type="button"
-                              disabled={subtaskStatusSaving === subtask.id}
-                              onClick={() => void toggleSubtaskStatus(subtask)}
-                              className={cn(
-                                'grid size-8 shrink-0 place-items-center rounded-full border transition-colors',
-                                subtask.status === 'shipped'
-                                  ? 'border-acid bg-acid text-ink'
-                                  : 'border-ink/15 text-ink-faint hover:border-ink/30 hover:text-ink',
-                              )}
-                              aria-label={
-                                subtask.status === 'shipped'
-                                  ? `将 ${subtask.title} 标为待开始`
-                                  : `完成 ${subtask.title}`
-                              }
-                            >
-                              {subtaskStatusSaving === subtask.id ? (
-                                <LoaderCircle className="size-3.5 animate-spin" />
-                              ) : subtask.status === 'shipped' ? (
-                                <Check className="size-3.5" />
-                              ) : (
-                                <Circle className="size-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void openRelatedTask(subtask)}
-                              className="min-w-0 flex-1 rounded-lg px-1 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-acid"
-                            >
-                              <span
-                                className={cn(
-                                  'block truncate text-xs font-medium',
-                                  subtask.status === 'shipped' &&
-                                    'text-ink-faint line-through',
-                                )}
-                              >
-                                {subtask.title}
-                              </span>
-                              <span className="mt-0.5 block text-[10px] text-ink-faint">
-                                {
-                                  columns.find(
-                                    (column) => column.id === subtask.status,
-                                  )?.title
-                                }
-                                {' · '}
-                                {subtask.acceptanceCriteria?.filter(
-                                  (item) => item.completed,
-                                ).length ?? 0}
-                                /{subtask.acceptanceCriteria?.length ?? 0}{' '}
-                                项验收
-                                {' · 验收人 '}
-                                {assignableMembers.find(
-                                  (member) =>
-                                    member.id ===
-                                    (subtask.submission?.acceptorId ??
-                                      subtask.reviewerId ??
-                                      subtask.owner.id),
-                                )?.name ?? '待指定'}
-                              </span>
-                            </button>
-                            <ArrowUpRight className="mr-1 size-3.5 shrink-0 text-ink-faint" />
-                          </div>
-                        ))}
-                      </div>
+                            <span className="shrink-0">
+                              {link.kind === 'fixes' ? '修复' : '修复卡'}{' '}
+                              {card.number ? `KANBY-${card.number}` : ''}
+                            </span>
+                            <span className="truncate">· {card.title}</span>
+                            <ArrowUpRight className="size-3 shrink-0" />
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              {editedTask &&
+                (editedTask.agentState ||
+                  editedTask.brief ||
+                  (showTurnLine && editedTask.turn)) && (
+                  <div className="space-y-1 rounded-2xl bg-canvas px-3.5 py-2.5 text-xs leading-5 text-ink-subtle">
+                    {editedTask.agentState ? (
+                      <p className="flex flex-wrap items-center gap-x-2">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-acid/25 px-1.5 py-0.5 font-semibold text-ink">
+                          <Bot className="size-3" /> agent 在做
+                        </span>
+                        <span>
+                          {editedTask.agentState.agentLabel ??
+                            editedTask.agentState.agentName}
+                          {editedTask.agentState.latestProgress
+                            ? ` · ${editedTask.agentState.latestProgress}`
+                            : ''}
+                        </span>
+                      </p>
+                    ) : (
+                      showTurnLine &&
+                      editedTask.turn && (
+                        <p>
+                          轮到 {editedTask.turn.label} ·{' '}
+                          {editedTask.turn.reasonLabel}
+                        </p>
+                      )
                     )}
-                    {editedTask.status !== 'shipped' && (
-                      <TaskSplitPlanner
-                        key={editedTask.id}
-                        criteria={editedTask.acceptanceCriteria ?? []}
-                        links={
-                          editedTask.githubLinks ??
-                          (editedTask.githubLink ? [editedTask.githubLink] : [])
-                        }
-                        members={assignableMembers}
-                        reviewerId={
-                          editedTask.submission?.acceptorId ??
-                          editedTask.reviewerId ??
-                          editedTask.owner.id
-                        }
-                        evidence={Array.from(
-                          new Set([
-                            ...(editedTask.deliveryEvidence ?? []),
-                            ...(editedTask.submission?.evidence ?? []),
-                          ]),
-                        )}
-                        pending={Boolean(editedTask.submission)}
-                        revision={editedTask.updatedAt}
-                        busy={taskSplitting}
-                        onConfirm={splitCurrentTask}
-                      />
+                    {editedTask.brief && (
+                      <p className="whitespace-pre-wrap break-words">
+                        <span className="font-medium text-ink">当前状态</span>
+                        {' · '}
+                        {editedTask.brief.text}
+                      </p>
                     )}
-                  </section>
-                ) : null}
-                {!isDemo && (
-                  <div className="space-y-3 rounded-2xl border border-ink/10 bg-canvas p-4">
-                    <TaskGitHubLinks
-                      key={taskDraft.id}
-                      links={
-                        editedTask?.githubLinks ??
-                        (editedTask?.githubLink ? [editedTask.githubLink] : [])
-                      }
-                      busy={githubLinkSaving}
-                      roleEditable={
-                        editedTask?.status !== 'shipped' &&
-                        !editedTask?.archivedAt
-                      }
-                      onAdd={(url, role) => mutateGitHubLink('POST', url, role)}
-                      onRemove={(url) => void mutateGitHubLink('DELETE', url)}
-                      onRoleChange={(url, role) =>
-                        void mutateGitHubLink('PATCH', url, role)
+                  </div>
+                )}
+              <AgentPresenceList sessions={editedTask?.agentPresence} />
+              {activeProjectId &&
+                editedTask &&
+                turnQueue
+                  .filter(
+                    (item) => item.taskId === editedTask.id && item.decision,
+                  )
+                  .map((item) => (
+                    <DecisionAnswer
+                      key={item.decision!.id}
+                      projectId={activeProjectId}
+                      taskId={item.taskId}
+                      decision={item.decision!}
+                      onAnswered={() =>
+                        setTurnQueue((current) =>
+                          current.filter(
+                            (row) => row.decision?.id !== item.decision!.id,
+                          ),
+                        )
                       }
                     />
-                    {!editedTask?.githubLink && (
-                      <Link
-                        href={`/settings?project=${encodeURIComponent(activeProjectId ?? '')}`}
-                        className="inline-flex items-center gap-1 text-[10px] font-medium text-ink-subtle hover:text-ink"
-                      >
-                        先在设置中启用仓库 <ArrowUpRight className="size-3" />
-                      </Link>
+                  ))}
+              {editedTask?.turn?.kind === 'member' &&
+                editedTask.turn.user?.id === auth?.user?.id &&
+                editedTask.turn.reason !== 'developing' &&
+                !editedTask.submission &&
+                !turnQueue.some(
+                  (item) => item.taskId === editedTask.id && item.decision,
+                ) && (
+                  <div className="space-y-1.5 rounded-2xl border-2 border-acid/60 bg-acid/10 p-4">
+                    <p className="text-sm font-semibold">
+                      轮到你 · {editedTask.turn.reasonLabel}
+                    </p>
+                    {editedTask.turn.note && (
+                      <p className="whitespace-pre-wrap break-words text-sm">
+                        {editedTask.turn.note}
+                      </p>
                     )}
-                    {githubConnected &&
-                      activeProject?.role === 'owner' &&
-                      editedTask &&
-                      !editedTask.archivedAt &&
-                      editedTask.status !== 'shipped' &&
-                      !(
-                        editedTask.githubLinks ??
-                        (editedTask.githubLink ? [editedTask.githubLink] : [])
-                      ).some((link) => link.kind === 'issue') && (
-                        <GitHubIssueApproval
-                          key={editedTask.id}
-                          projectId={activeProject.id}
-                          taskId={editedTask.id}
-                        />
-                      )}
+                    <p className="text-[11px] text-ink-subtle">
+                      处理完后，在讨论里回复，或在「详细信息 ›
+                      交给谁」交给下一位。
+                    </p>
                   </div>
                 )}
-              </div>
-              <div className="space-y-5 lg:border-l lg:border-ink/10 lg:pl-6">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <Label>附件</Label>
-                    <span className="text-[11px] text-ink-faint">
-                      {editedFiles.length}/10 · 单个最大 10 MB
-                    </span>
+              {editedTask?.submission && (
+                <div className="space-y-3 rounded-2xl border-2 border-acid/60 bg-acid/10 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-semibold">
+                      {editedTask.submission.state === 'stale'
+                        ? '交付已变化，请重新核对'
+                        : auth?.user?.id === editedTask.submission.acceptorId
+                          ? '需要你验收'
+                          : '等待验收'}
+                    </p>
+                    {editedTask.turn?.label && (
+                      <span className="text-xs text-ink-subtle">
+                        验收人：{editedTask.turn.label}
+                      </span>
+                    )}
                   </div>
-                  {editedFiles.length > 0 && (
-                    <div className="grid grid-cols-2 gap-2">
-                      {editedTask?.attachments
-                        ?.filter(
-                          (attachment) => attachment.purpose !== 'report',
-                        )
-                        .map((attachment) =>
-                          isPreviewableImage(attachment) ? (
-                            <div
-                              key={attachment.id}
-                              className="group/attachment relative overflow-hidden rounded-xl border border-ink/10 bg-canvas"
-                            >
-                              <a
-                                href={attachment.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="block"
-                                aria-label={`打开图片 ${attachment.name}`}
-                              >
-                                <Image
-                                  src={attachment.url}
-                                  alt={attachment.name}
-                                  width={640}
-                                  height={360}
-                                  unoptimized
-                                  className="h-28 w-full object-cover sm:h-32"
-                                />
-                                <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-                                  <span className="truncate text-[11px] font-medium">
-                                    {attachment.name}
-                                  </span>
-                                  <span className="shrink-0 text-[10px] text-ink-faint">
-                                    {formatFileSize(attachment.size)}
-                                  </span>
-                                </div>
-                              </a>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void removeTaskAttachment(attachment)
-                                }
-                                className="absolute right-2 top-2 grid size-7 place-items-center rounded-full bg-ink/70 text-background opacity-100 backdrop-blur-sm transition-opacity hover:bg-ink sm:opacity-0 sm:group-hover/attachment:opacity-100"
-                                aria-label={`删除 ${attachment.name}`}
-                              >
-                                <X className="size-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div
-                              key={attachment.id}
-                              className="col-span-2 flex items-center gap-3 rounded-xl border border-ink/10 bg-canvas p-3"
-                            >
-                              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-ink/5 text-ink-subtle">
-                                <FileText className="size-4" />
-                              </div>
-                              <a
-                                href={attachment.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="min-w-0 flex-1"
-                              >
-                                <p className="truncate text-xs font-medium">
-                                  {attachment.name}
-                                </p>
-                                <p className="mt-0.5 text-[10px] text-ink-faint">
-                                  {formatFileSize(attachment.size)}
-                                </p>
-                              </a>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-sm"
-                                className="shrink-0 rounded-full text-ink-faint"
-                                onClick={() =>
-                                  void removeTaskAttachment(attachment)
-                                }
-                                aria-label={`删除 ${attachment.name}`}
-                              >
-                                <X />
-                              </Button>
-                            </div>
-                          ),
-                        )}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => attachmentInput.current?.click()}
-                    onDragEnter={(event) => {
-                      event.preventDefault();
-                      setAttachmentDragActive(true);
-                    }}
-                    onDragOver={(event) => {
-                      event.preventDefault();
-                      event.dataTransfer.dropEffect = 'copy';
-                      setAttachmentDragActive(true);
-                    }}
-                    onDragLeave={(event) => {
-                      if (
-                        !event.currentTarget.contains(
-                          event.relatedTarget as Node | null,
-                        )
-                      )
-                        setAttachmentDragActive(false);
-                    }}
-                    onDrop={(event) => {
-                      event.preventDefault();
-                      setAttachmentDragActive(false);
-                      void uploadTaskAttachments(event.dataTransfer.files);
-                    }}
-                    className={cn(
-                      'flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-ink/15 bg-canvas px-4 py-4 text-center outline-none transition-colors hover:border-ink/30 focus-visible:border-ink/30 focus-visible:ring-2 focus-visible:ring-acid',
-                      attachmentDragActive && 'border-acid bg-acid/10',
-                      attachmentUploading && 'pointer-events-none opacity-60',
-                    )}
-                  >
-                    {attachmentUploading ? (
-                      <LoaderCircle className="mb-2 size-5 animate-spin text-ink-subtle" />
-                    ) : (
-                      <Upload className="mb-2 size-5 text-ink-subtle" />
-                    )}
-                    <span className="text-xs font-medium">
-                      {attachmentUploading
-                        ? '正在上传附件…'
-                        : '拖拽文件到这里，或点击选择'}
-                    </span>
-                    <span className="mt-1 flex items-center gap-1 text-[10px] text-ink-faint">
-                      <ImageIcon className="size-3" /> 图片会自动生成预览
-                    </span>
-                  </button>
-                  <input
-                    ref={attachmentInput}
-                    type="file"
-                    multiple
-                    className="sr-only"
-                    onChange={(event) =>
-                      event.target.files &&
-                      void uploadTaskAttachments(event.target.files)
-                    }
-                  />
-                </div>
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <Label>验收报告</Label>
-                      <p className="mt-1 text-[10px] text-ink-faint">
-                        不占 10 个附件名额 · 同名再传是新版本 · 共 50 MB
+                  {editedTask.submission.state === 'stale' && (
+                    <div className="space-y-1.5 rounded-xl bg-card px-3 py-2 text-xs text-ink-subtle">
+                      <p className="font-medium text-ink">
+                        提交后，交付有这些变化：
+                      </p>
+                      <ul className="list-disc space-y-0.5 pl-4">
+                        {(
+                          editedTask.submission.changes ?? ['交付内容有变化']
+                        ).map((change) => (
+                          <li key={change}>{change}</li>
+                        ))}
+                      </ul>
+                      <p>
+                        {editedTask.submission.currentVersion
+                          ? '核对后可以按当前内容通过验收；如果不该包含这些变化，就退回让 Agent 处理。'
+                          : '请让提交交付的 Agent 更新后重新提交。'}
                       </p>
                     </div>
-                    <ReportPickButton
-                      busy={reportUploading}
-                      disabled={!editedTask || Boolean(editedTask.archivedAt)}
-                      onPick={(file) => void uploadTaskReport(file)}
-                    />
-                  </div>
-                  {editedReports.length > 0 && (
-                    <ul className="space-y-1.5">
-                      {[...editedReports].reverse().map((report) => (
-                        <li
-                          key={report.id}
-                          className={cn(
-                            'flex items-center gap-2 rounded-xl border border-ink/10 bg-canvas px-3 py-2',
-                            report.latest === false && 'opacity-60',
-                          )}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setPreviewReport(report)}
-                            className="min-w-0 flex-1 text-left"
+                  )}
+                  {editedTask.turn?.note && (
+                    <p className="whitespace-pre-wrap break-words text-sm">
+                      {editedTask.turn.note}
+                    </p>
+                  )}
+                  {(editedTask.githubLinks ?? []).some(
+                    (link) =>
+                      link.kind === 'pull_request' &&
+                      link.deliveryRole !== 'reference',
+                  ) && (
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      {(editedTask.githubLinks ?? [])
+                        .filter(
+                          (link) =>
+                            link.kind === 'pull_request' &&
+                            link.deliveryRole !== 'reference',
+                        )
+                        .map((link) => (
+                          <a
+                            key={link.url}
+                            href={link.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-ink/10 bg-card px-2.5 py-1.5 hover:border-ink/25"
                           >
-                            <p className="truncate text-xs font-medium">
-                              {report.name}
-                            </p>
-                            <p className="mt-0.5 text-[10px] text-ink-faint">
-                              第 {report.version ?? 1} 版
-                              {report.latest === false ? ' · 旧版本' : ''} ·{' '}
-                              {formatFileSize(report.size)}
-                            </p>
-                          </button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            className="shrink-0 rounded-full text-ink-faint"
-                            onClick={() => void removeTaskAttachment(report)}
-                            aria-label={`删除 ${reportLabel(report)}`}
-                          >
-                            <X />
-                          </Button>
+                            <GitBranch className="size-3" />
+                            PR #{link.number}
+                            <span className="text-ink-subtle">
+                              {link.state === 'merged'
+                                ? '已合并'
+                                : link.state === 'closed'
+                                  ? '已关闭'
+                                  : '未合并'}
+                              {link.ciStatus
+                                ? ` · CI ${isFailingCiStatus(link.ciStatus) ? '失败' : link.ciStatus === 'success' ? '通过' : link.ciStatus}`
+                                : ''}
+                            </span>
+                            <ArrowUpRight className="size-3" />
+                          </a>
+                        ))}
+                    </div>
+                  )}
+                  {editedTask.submission.evidence.length > 0 && (
+                    <ul className="space-y-1 border-t border-ink/10 pt-2 text-xs text-ink-subtle">
+                      {editedTask.submission.evidence.map((evidence) => (
+                        <li key={evidence} className="break-all">
+                          <EvidenceText
+                            text={evidence}
+                            attachments={editedAttachmentList}
+                            onOpen={setPreviewReport}
+                          />
                         </li>
                       ))}
                     </ul>
                   )}
-                  <ReportPreviewDialog
-                    attachment={previewReport}
-                    onClose={() => setPreviewReport(null)}
-                  />
-                </div>
-                <section
-                  className="space-y-3 border-t border-ink/10 pt-5 lg:border-t-0 lg:pt-0"
-                  aria-labelledby="task-activity-title"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <Label id="task-activity-title">活动</Label>
-                      <p className="mt-1 text-[10px] text-ink-faint">
-                        成员、Coding Agent 与 GitHub 的最新进展
-                      </p>
-                    </div>
-                    {editedTask?.agentState && (
-                      <span className="flex max-w-[55%] items-center gap-1.5 rounded-full bg-acid/15 px-2.5 py-1 text-[10px] font-medium text-ink">
-                        <span className="size-1.5 shrink-0 rounded-full bg-acid" />
-                        <Bot className="size-3 shrink-0" />
-                        <span className="truncate">
-                          {editedTask.agentState.agentLabel ??
-                            editedTask.agentState.agentName}{' '}
-                          已领取
-                        </span>
+                  {unseenChanges.length > 0 && (
+                    <output className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink/10 bg-card p-2.5 text-xs">
+                      <span>
+                        打开后有更新：{draftFieldNames(unseenChanges)}
+                        。请查看后再验收。
                       </span>
-                    )}
-                  </div>
-                  {activeProjectId &&
-                    editedTask &&
-                    turnQueue
-                      .filter(
-                        (item) =>
-                          item.taskId === editedTask.id && item.decision,
-                      )
-                      .map((item) => (
-                        <DecisionAnswer
-                          key={item.decision!.id}
-                          projectId={activeProjectId}
-                          taskId={item.taskId}
-                          decision={item.decision!}
-                          onAnswered={() =>
-                            setTurnQueue((current) =>
-                              current.filter(
-                                (row) => row.decision?.id !== item.decision!.id,
-                              ),
-                            )
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={reviewSaving}
+                        onClick={() => setUnseenChanges([])}
+                      >
+                        已查看
+                      </Button>
+                    </output>
+                  )}
+                  {activeProject?.role &&
+                    (reviewDecision ? (
+                      <div className="space-y-2.5">
+                        <Label htmlFor="task-review-text">
+                          {reviewDecision.action === 'approve'
+                            ? '验收说明（选填）'
+                            : '退回原因'}
+                        </Label>
+                        <Textarea
+                          id="task-review-text"
+                          rows={3}
+                          maxLength={
+                            reviewDecision.action === 'approve' ? 2000 : 1000
+                          }
+                          value={reviewText}
+                          disabled={reviewSaving}
+                          onChange={(event) =>
+                            setReviewText(event.target.value)
+                          }
+                          onPaste={(event) => {
+                            const files = imageFiles(
+                              event.clipboardData?.files,
+                            );
+                            if (!files.length) return;
+                            event.preventDefault();
+                            void attachReviewScreenshots(files);
+                          }}
+                          onDrop={(event) => {
+                            const files = imageFiles(event.dataTransfer.files);
+                            if (!files.length) return;
+                            event.preventDefault();
+                            void attachReviewScreenshots(files);
+                          }}
+                          placeholder={
+                            reviewDecision.action === 'approve'
+                              ? '记录验证范围、结果或备注'
+                              : '写明要改什么，可粘贴或拖入截图'
                           }
                         />
-                      ))}
-                  {!isDemo && editedTask && editedTask.status !== 'shipped' && (
-                    <AgentOwnerEditor
-                      key={`${editedTask.id}:owner:${editedTask.agent?.id}:${editedTask.turn?.since}`}
-                      turn={editedTask.turn}
-                      unavailable={
-                        editedTask.agentState
-                          ? '已有 Agent 领取，请先释放认领。'
-                          : waitingLabel(editedTask.blockedBy) ||
-                            (editedTask.submission ||
-                            (editedTask.turn &&
-                              editedTask.turn.reason !== 'developing')
-                              ? '请先处理当前轮次或验收。'
-                              : undefined)
-                      }
-                      projectId={activeProjectId}
-                      taskId={editedTask.id}
-                      agent={editedTask.agent}
-                      onChanged={(agent, turn) => {
-                        setTasks((current) =>
-                          current.map((task) =>
-                            task.id === editedTask.id
-                              ? {
-                                  ...task,
-                                  agent: agent ?? undefined,
-                                  turn:
-                                    turn === undefined
-                                      ? task.turn
-                                      : (turn ?? undefined),
-                                }
-                              : task,
-                          ),
-                        );
-                      }}
-                    />
-                  )}
-                  <AgentPresenceList sessions={editedTask?.agentPresence} />
-                  {!isDemo && editedTask && activeProjectId && (
-                    <StageReviewPanel
-                      key={`${activeProjectId}:${editedTask.id}`}
-                      projectId={activeProjectId}
-                      taskId={editedTask.id}
-                      userId={auth?.user?.id ?? null}
-                      owner={activeProject?.role === 'owner'}
-                      members={assignableMembers}
-                      criteria={editedTask.acceptanceCriteria ?? []}
-                      links={
-                        editedTask.githubLinks ??
-                        (editedTask.githubLink ? [editedTask.githubLink] : [])
-                      }
-                      submission={editedTask.submission}
-                      shipped={editedTask.status === 'shipped'}
-                      onRequiredIncompleteChange={(count) =>
-                        setStageReviewsIncomplete((current) =>
-                          current?.taskId === editedTask.id &&
-                          current.count === count
-                            ? current
-                            : { taskId: editedTask.id, count },
-                        )
-                      }
-                    />
-                  )}
-                  {editedTask?.submission && (
-                    <div className="space-y-3 rounded-2xl border border-ink/10 bg-canvas p-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Label>
-                          {editedTask.submission.state === 'stale'
-                            ? '整卡交付已变化'
-                            : '整卡待验收'}
-                        </Label>
-                        <span className="text-xs text-ink-subtle">
-                          {editedTask.turn?.label}
-                        </span>
-                      </div>
-                      {editedTask.submission.state === 'stale' && (
-                        <div className="space-y-1.5 rounded-xl bg-card px-3 py-2 text-xs text-ink-subtle">
-                          <p className="font-medium text-ink">
-                            提交后，交付有这些变化：
-                          </p>
-                          <ul className="list-disc space-y-0.5 pl-4">
-                            {(
-                              editedTask.submission.changes ?? [
-                                '交付内容有变化',
-                              ]
-                            ).map((change) => (
-                              <li key={change}>{change}</li>
-                            ))}
-                          </ul>
-                          <p>
-                            {editedTask.submission.currentVersion
-                              ? '核对后可以按当前内容通过验收；如果不该包含这些变化，就退回让 Agent 处理。'
-                              : '请让提交交付的 Agent 更新后重新提交。'}
-                          </p>
-                        </div>
-                      )}
-                      {editedTask.turn?.note && (
-                        <p className="whitespace-pre-wrap break-words text-sm">
-                          {editedTask.turn.note}
-                        </p>
-                      )}
-                      {editedTask.submission.evidence.length > 0 && (
-                        <ul className="space-y-1 border-t border-ink/10 pt-2 text-xs text-ink-subtle">
-                          {editedTask.submission.evidence.map((evidence) => (
-                            <li key={evidence} className="break-all">
-                              <EvidenceText
-                                text={evidence}
-                                attachments={editedAttachmentList}
-                                onOpen={setPreviewReport}
-                              />
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {unseenChanges.length > 0 && (
-                        <output className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink/10 bg-card p-2.5 text-xs">
-                          <span>
-                            打开后有更新：{draftFieldNames(unseenChanges)}
-                            。请查看后再验收。
-                          </span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={reviewSaving}
-                            onClick={() => setUnseenChanges([])}
-                          >
-                            已查看
-                          </Button>
-                        </output>
-                      )}
-                      {activeProject?.role &&
-                        (reviewDecision ? (
-                          <div className="space-y-2.5">
-                            <Label htmlFor="task-review-text">
-                              {reviewDecision.action === 'approve'
-                                ? '验收说明（选填）'
-                                : '退回原因'}
+                        {reviewDecision.action === 'approve' && (
+                          <>
+                            <Label htmlFor="task-review-evidence">
+                              验收证据（选填）
                             </Label>
                             <Textarea
-                              id="task-review-text"
-                              rows={3}
+                              id="task-review-evidence"
+                              rows={2}
                               maxLength={
-                                reviewDecision.action === 'approve'
-                                  ? 2000
-                                  : 1000
+                                maxDeliveryEvidence *
+                                (maxDeliveryEvidenceLength + 1)
                               }
-                              value={reviewText}
+                              value={reviewEvidence}
                               disabled={reviewSaving}
                               onChange={(event) =>
-                                setReviewText(event.target.value)
+                                setReviewEvidence(event.target.value)
                               }
                               onPaste={(event) => {
                                 const files = imageFiles(
@@ -6116,450 +5627,1245 @@ export function KanbanApp({
                                 event.preventDefault();
                                 void attachReviewScreenshots(files);
                               }}
-                              placeholder={
-                                reviewDecision.action === 'approve'
-                                  ? '记录验证范围、结果或备注'
-                                  : '写明要改什么，可粘贴或拖入截图'
-                              }
+                              placeholder="每行一条验证结果，可粘贴或拖入截图"
                             />
-                            {reviewDecision.action === 'approve' && (
-                              <>
-                                <Label htmlFor="task-review-evidence">
-                                  验收证据（选填）
-                                </Label>
-                                <Textarea
-                                  id="task-review-evidence"
-                                  rows={2}
-                                  maxLength={
-                                    maxDeliveryEvidence *
-                                    (maxDeliveryEvidenceLength + 1)
-                                  }
-                                  value={reviewEvidence}
-                                  disabled={reviewSaving}
-                                  onChange={(event) =>
-                                    setReviewEvidence(event.target.value)
-                                  }
-                                  onPaste={(event) => {
-                                    const files = imageFiles(
-                                      event.clipboardData?.files,
-                                    );
-                                    if (!files.length) return;
-                                    event.preventDefault();
-                                    void attachReviewScreenshots(files);
-                                  }}
-                                  onDrop={(event) => {
-                                    const files = imageFiles(
-                                      event.dataTransfer.files,
-                                    );
-                                    if (!files.length) return;
-                                    event.preventDefault();
-                                    void attachReviewScreenshots(files);
-                                  }}
-                                  placeholder="每行一条验证结果，可粘贴或拖入截图"
-                                />
-                              </>
-                            )}
-                            <div className="flex flex-wrap items-center gap-2">
-                              <ReportPickButton
-                                busy={reportUploading}
-                                disabled={reviewSaving}
-                                onPick={(file) =>
-                                  void (file.type.startsWith('image/')
-                                    ? attachReviewScreenshots([file])
-                                    : attachReviewReport(file))
-                                }
-                              />
-                              <span className="text-[11px] text-ink-faint">
-                                {reviewDecision.action === 'approve'
-                                  ? '截图和报告会附在验收证据里'
-                                  : '截图和报告会附在退回原因里'}
-                              </span>
-                            </div>
-                            {attachmentReferences([
-                              reviewText,
-                              reviewDecision.action === 'approve'
-                                ? reviewEvidence
-                                : '',
-                            ]).length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                                <EvidenceText
-                                  text={attachmentReferences([
-                                    reviewText,
-                                    reviewDecision.action === 'approve'
-                                      ? reviewEvidence
-                                      : '',
-                                  ])
-                                    .map((id) => `attachment:${id}`)
-                                    .join(' ')}
-                                  attachments={editedAttachmentList}
-                                  onOpen={setPreviewReport}
-                                />
-                              </div>
-                            )}
-                            {(reviewVersionChanged ||
-                              reviewError ||
-                              (reviewDecision.action === 'approve' &&
-                                approvalBlockedReason)) && (
-                              <p
-                                role="alert"
-                                className="text-xs text-destructive"
-                              >
-                                {reviewVersionChanged
-                                  ? '验收提交已变化，请取消并查看新版本。'
-                                  : reviewError ||
-                                    (reviewDecision.action === 'approve'
-                                      ? approvalBlockedReason
-                                      : '')}
-                              </p>
-                            )}
-                            <div className="flex gap-2">
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={
-                                  reviewSaving ||
-                                  reviewVersionChanged ||
-                                  (reviewDecision.action === 'approve'
-                                    ? approvalBlocked
-                                    : !reviewText.trim())
-                                }
-                                aria-busy={reviewSaving}
-                                onClick={() => void decideTaskSubmission()}
-                              >
-                                {reviewSaving
-                                  ? '正在提交验收结果…'
-                                  : reviewDecision.action === 'approve'
-                                    ? reviewDecision.currentVersion
-                                      ? '确认按当前内容通过'
-                                      : '确认通过'
-                                    : '确认退回'}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={reviewSaving}
-                                onClick={resetTaskReview}
-                              >
-                                取消
-                              </Button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            {approvalBlockedReason && (
-                              <p className="text-xs text-ink-subtle">
-                                {approvalBlockedReason}
-                              </p>
-                            )}
-                            <div className="flex flex-wrap gap-2">
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={reviewSaving || approvalBlocked}
-                                onClick={() =>
-                                  openTaskReview(
-                                    'approve',
-                                    editedTask.submission!.id,
-                                    editedTask.submission!.state === 'stale'
-                                      ? editedTask.submission!.currentVersion
-                                      : undefined,
-                                  )
-                                }
-                              >
-                                {editedTask.submission.state === 'stale'
-                                  ? '按当前内容验收'
-                                  : auth?.user?.id ===
-                                      editedTask.submission.acceptorId
-                                    ? '通过整卡验收'
-                                    : '接管并通过'}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={reviewSaving}
-                                onClick={() =>
-                                  openTaskReview(
-                                    'request_changes',
-                                    editedTask.submission!.id,
-                                  )
-                                }
-                              >
-                                退回修改
-                              </Button>
-                            </div>
                           </>
-                        ))}
-                    </div>
-                  )}
-                  {!isDemo && editedTask && (
-                    <TaskBriefEditor
-                      key={`${editedTask.id}:brief`}
-                      projectId={activeProjectId}
-                      taskId={editedTask.id}
-                      brief={editedTask.brief}
-                      onChanged={(brief) => {
-                        setTasks((current) =>
-                          current.map((task) =>
-                            task.id === editedTask.id
-                              ? { ...task, brief }
-                              : task,
-                          ),
-                        );
-                      }}
-                    />
-                  )}
-                  {!isDemo && editedTask && editedTask.status !== 'shipped' && (
-                    <TaskDependencyEditor
-                      key={`${editedTask.id}:blockers`}
-                      projectId={activeProjectId}
-                      taskId={editedTask.id}
-                      blockedBy={editedTask.blockedBy ?? []}
-                      onChanged={(blockedBy) => {
-                        setTasks((current) =>
-                          current.map((task) =>
-                            task.id === editedTask.id
-                              ? { ...task, blockedBy }
-                              : task,
-                          ),
-                        );
-                      }}
-                    />
-                  )}
-                  {!isDemo && editedTask && !editedTask.submission && (
-                    <TurnEditor
-                      key={`${editedTask.id}:${editedTask.turn?.since ?? 0}`}
-                      projectId={activeProjectId}
-                      taskId={editedTask.id}
-                      turn={editedTask.turn}
-                      members={members}
-                      onChanged={(turn) => {
-                        setTasks((current) =>
-                          current.map((task) =>
-                            task.id === editedTask.id
-                              ? { ...task, turn: turn ?? undefined }
-                              : task,
-                          ),
-                        );
-                        setTurnQueue((current) =>
-                          current.filter(
-                            (item) =>
-                              item.taskId !== editedTask.id ||
-                              item.type === 'mention',
-                          ),
-                        );
-                      }}
-                    />
-                  )}
-                  <div className="rounded-2xl bg-canvas p-3">
-                    {taskActivityLoading && taskActivity.length === 0 ? (
-                      <div className="grid min-h-20 place-items-center">
-                        <LoaderCircle className="size-4 animate-spin text-ink-faint" />
-                      </div>
-                    ) : taskActivity.length > 0 ? (
-                      <div className="space-y-0">
-                        {taskActivity.map((activity, index) => (
-                          <article
-                            key={activity.id}
-                            className={cn(
-                              'relative flex gap-3 rounded-xl pb-4 last:pb-1',
-                              activity.kind.startsWith('github.ci.') &&
-                                isFailingCiStatus(
-                                  activity.kind.slice('github.ci.'.length),
-                                ) &&
-                                'mb-2 bg-[#c94032]/8 p-2 text-[#9d3026]',
-                            )}
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ReportPickButton
+                            busy={reportUploading}
+                            disabled={reviewSaving}
+                            onPick={(file) =>
+                              void (file.type.startsWith('image/')
+                                ? attachReviewScreenshots([file])
+                                : attachReviewReport(file))
+                            }
+                          />
+                          <span className="text-[11px] text-ink-faint">
+                            {reviewDecision.action === 'approve'
+                              ? '截图和报告会附在验收证据里'
+                              : '截图和报告会附在退回原因里'}
+                          </span>
+                        </div>
+                        {attachmentReferences([
+                          reviewText,
+                          reviewDecision.action === 'approve'
+                            ? reviewEvidence
+                            : '',
+                        ]).length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                            <EvidenceText
+                              text={attachmentReferences([
+                                reviewText,
+                                reviewDecision.action === 'approve'
+                                  ? reviewEvidence
+                                  : '',
+                              ])
+                                .map((id) => `attachment:${id}`)
+                                .join(' ')}
+                              attachments={editedAttachmentList}
+                              onOpen={setPreviewReport}
+                            />
+                          </div>
+                        )}
+                        {(reviewVersionChanged ||
+                          reviewError ||
+                          (reviewDecision.action === 'approve' &&
+                            approvalBlockedReason)) && (
+                          <p role="alert" className="text-xs text-destructive">
+                            {reviewVersionChanged
+                              ? '验收提交已变化，请取消并查看新版本。'
+                              : reviewError ||
+                                (reviewDecision.action === 'approve'
+                                  ? approvalBlockedReason
+                                  : '')}
+                          </p>
+                        )}
+                        <div className="flex gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={
+                              reviewSaving ||
+                              reviewVersionChanged ||
+                              (reviewDecision.action === 'approve'
+                                ? approvalBlocked
+                                : !reviewText.trim())
+                            }
+                            aria-busy={reviewSaving}
+                            onClick={() => void decideTaskSubmission()}
                           >
-                            {index < taskActivity.length - 1 && (
-                              <span className="absolute bottom-0 left-4 top-8 w-px bg-ink/10" />
+                            {reviewSaving
+                              ? '正在提交验收结果…'
+                              : reviewDecision.action === 'approve'
+                                ? reviewDecision.currentVersion
+                                  ? '确认按当前内容通过'
+                                  : '确认通过'
+                                : '确认退回'}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={reviewSaving}
+                            onClick={resetTaskReview}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        {approvalBlockedReason && (
+                          <p className="text-xs text-ink-subtle">
+                            {approvalBlockedReason}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={reviewSaving || approvalBlocked}
+                            onClick={() =>
+                              openTaskReview(
+                                'approve',
+                                editedTask.submission!.id,
+                                editedTask.submission!.state === 'stale'
+                                  ? editedTask.submission!.currentVersion
+                                  : undefined,
+                              )
+                            }
+                          >
+                            {editedTask.submission.state === 'stale'
+                              ? '按当前内容验收'
+                              : auth?.user?.id ===
+                                  editedTask.submission.acceptorId
+                                ? '通过验收'
+                                : '接管并通过'}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={reviewSaving}
+                            onClick={() =>
+                              openTaskReview(
+                                'request_changes',
+                                editedTask.submission!.id,
+                              )
+                            }
+                          >
+                            退回修改
+                          </Button>
+                        </div>
+                      </>
+                    ))}
+                </div>
+              )}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor="task-note">描述</Label>
+                  <button
+                    type="button"
+                    className="text-xs font-medium text-ink-faint transition-colors hover:text-ink"
+                    onClick={() => setNoteEditing((current) => !current)}
+                  >
+                    {noteEditing ? '预览' : '编辑 Markdown'}
+                  </button>
+                </div>
+                {noteEditing ? (
+                  <Textarea
+                    id="task-note"
+                    value={taskDraft.note}
+                    onFocus={() =>
+                      setTaskDraft((current) =>
+                        current
+                          ? {
+                              ...current,
+                              note: clearStarterTaskNote(current.note),
+                            }
+                          : current,
+                      )
+                    }
+                    onChange={(event) =>
+                      setTaskDraft((current) =>
+                        current
+                          ? { ...current, note: event.target.value }
+                          : current,
+                      )
+                    }
+                    maxLength={2000}
+                    placeholder="支持 Markdown；验收条件请添加到下方验收清单"
+                    className="min-h-52 resize-y rounded-xl border-ink/15 px-3 font-mono text-sm focus-visible:border-ink/30 focus-visible:ring-0"
+                  />
+                ) : clearStarterTaskNote(taskDraft.note) ? (
+                  <div className="min-h-28 w-full rounded-xl border border-ink/10 bg-canvas/60 px-3 py-3 text-left">
+                    <TaskMarkdown>
+                      {clearStarterTaskNote(taskDraft.note)}
+                    </TaskMarkdown>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="min-h-28 w-full rounded-xl border border-ink/10 bg-canvas/60 px-3 py-3 text-left text-sm text-ink-faint transition-colors hover:border-ink/20"
+                    onClick={() => setNoteEditing(true)}
+                  >
+                    添加描述，支持 Markdown
+                  </button>
+                )}
+              </div>
+              <section
+                className="space-y-3"
+                aria-labelledby="acceptance-checklist-title"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <Label
+                      id="acceptance-checklist-title"
+                      className="flex items-center gap-2"
+                    >
+                      <ListChecks className="size-4" /> 验收清单
+                    </Label>
+                    <p className="mt-1 text-[10px] text-ink-faint">
+                      写清楚做到什么才算完成
+                    </p>
+                  </div>
+                  {(editedTask?.acceptanceCriteria?.length ?? 0) > 0 && (
+                    <span className="rounded-full bg-card px-2.5 py-1 text-[10px] font-semibold text-ink-subtle">
+                      {editedTask?.acceptanceCriteria?.filter(
+                        (item) => item.completed,
+                      ).length ?? 0}
+                      /{editedTask?.acceptanceCriteria?.length ?? 0} 已达成
+                    </span>
+                  )}
+                </div>
+                {(editedTask?.acceptanceCriteria?.length ?? 0) === 0 ? (
+                  <div className="rounded-xl border border-dashed border-ink/15 bg-card px-3 py-4 text-center text-[11px] text-ink-faint">
+                    暂无验收条件，先添加第一条
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {editedTask?.acceptanceCriteria?.map((item) => (
+                      <div key={item.id} className="rounded-xl bg-card">
+                        <div
+                          className={cn(
+                            'group flex items-center gap-2 rounded-xl border border-transparent bg-card px-3 py-2 transition-colors focus-within:border-ink/15',
+                            item.completed && 'bg-acid/10',
+                          )}
+                        >
+                          <Checkbox
+                            checked={item.completed}
+                            disabled={
+                              Boolean(acceptanceSaving) ||
+                              addingShots ||
+                              item.verifier === 'agent' ||
+                              item.verifier === 'ci' ||
+                              (item.verifier === 'human' &&
+                                !item.completed &&
+                                !criterionReady(item))
+                            }
+                            onCheckedChange={(checked) =>
+                              void updateAcceptanceItem(item, {
+                                completed: checked,
+                                ...(checked && item.verifier === 'human'
+                                  ? { evidence: criterionEvidenceText(item) }
+                                  : {}),
+                              })
+                            }
+                            className="size-5 rounded-md data-checked:border-acid data-checked:bg-acid data-checked:text-ink"
+                            aria-label={
+                              item.completed
+                                ? `取消完成：${item.body}`
+                                : `完成：${item.body}`
+                            }
+                          />
+                          <Input
+                            key={`${item.id}:${item.updatedAt}`}
+                            defaultValue={item.body}
+                            disabled={
+                              acceptanceSaving === item.id ||
+                              Boolean(editedTask.submission) ||
+                              (item.verifier === 'ci' &&
+                                !isDemo &&
+                                activeProject?.role !== 'owner')
+                            }
+                            maxLength={240}
+                            onBlur={(event) => {
+                              const body = event.currentTarget.value.trim();
+                              if (!body) {
+                                event.currentTarget.value = item.body;
+                                return;
+                              }
+                              void updateAcceptanceItem(item, { body });
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                event.currentTarget.blur();
+                              }
+                              if (event.key === 'Escape') {
+                                event.currentTarget.value = item.body;
+                                event.currentTarget.blur();
+                              }
+                            }}
+                            className={cn(
+                              'h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0 disabled:cursor-default disabled:bg-transparent disabled:opacity-100',
+                              item.completed &&
+                                'text-ink-faint line-through decoration-ink/30',
                             )}
-                            {activity.source === 'github' ? (
-                              <span
+                            aria-label="验收条件"
+                          />
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            disabled={
+                              Boolean(acceptanceSaving) ||
+                              Boolean(editedTask.submission) ||
+                              (item.verifier === 'ci' &&
+                                !isDemo &&
+                                activeProject?.role !== 'owner')
+                            }
+                            onClick={() => void removeAcceptanceItem(item)}
+                            className="shrink-0 rounded-full text-ink-faint opacity-60 hover:text-[#9d3026] group-hover:opacity-100"
+                            aria-label={`删除验收条件：${item.body}`}
+                          >
+                            {acceptanceSaving === item.id ? (
+                              <LoaderCircle className="animate-spin" />
+                            ) : (
+                              <Trash2 />
+                            )}
+                          </Button>
+                        </div>
+                        {item.verifier && (
+                          <div className="flex flex-wrap items-center gap-2 px-3 pb-2 text-[11px] text-ink-subtle">
+                            <span className="rounded-full bg-ink/5 px-2 py-0.5">
+                              {criterionVerifierLabels[item.verifier]}
+                            </span>
+                            {item.workflow && (
+                              <span>Workflow {item.workflow}</span>
+                            )}
+                            {item.requiresScreenshot && (
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-900">
+                                需要截图
+                              </span>
+                            )}
+                            {item.evidence &&
+                              (/^https?:\/\/[^\s]+$/i.test(item.evidence) ? (
+                                <a
+                                  href={item.evidence}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="break-all underline"
+                                >
+                                  查看证据
+                                </a>
+                              ) : (
+                                <span className="break-all">
+                                  <EvidenceText
+                                    text={item.evidence}
+                                    attachments={editedAttachmentList}
+                                    onOpen={setPreviewReport}
+                                  />
+                                </span>
+                              ))}
+                            {item.verifier === 'human' &&
+                              !item.completed &&
+                              activeProject?.role && (
+                                <ScreenshotEvidence
+                                  label={`验证证据：${item.body}`}
+                                  text={criterionProof[item.id] ?? ''}
+                                  onText={(value) =>
+                                    setCriterionProof((current) => ({
+                                      ...current,
+                                      [item.id]: value,
+                                    }))
+                                  }
+                                  shots={criterionShots[item.id] ?? []}
+                                  onAdd={(files) =>
+                                    void addCriterionShots(item, files)
+                                  }
+                                  onRemove={(shot) =>
+                                    dropCriterionShot(item, shot)
+                                  }
+                                  onOpen={setPreviewReport}
+                                  busy={reportUploading || addingShots}
+                                  disabled={Boolean(acceptanceSaving)}
+                                  required={item.requiresScreenshot}
+                                />
+                              )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!editedTask?.submission && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-ink/10 pt-3">
+                    <select
+                      className="h-10 rounded-xl border border-ink/15 bg-card px-2 text-xs"
+                      aria-label="验收验证人"
+                      value={criterionVerifier}
+                      onChange={(event) =>
+                        setCriterionVerifier(
+                          event.target.value as CriterionVerifier,
+                        )
+                      }
+                    >
+                      {criterionVerifiers.map((value) => (
+                        <option
+                          key={value}
+                          value={value}
+                          disabled={
+                            value === 'ci' &&
+                            !isDemo &&
+                            activeProject?.role !== 'owner'
+                          }
+                        >
+                          {criterionVerifierLabels[value]}
+                        </option>
+                      ))}
+                    </select>
+                    {criterionVerifier === 'ci' && (
+                      <Input
+                        className="h-10 w-32 text-xs"
+                        inputMode="numeric"
+                        maxLength={16}
+                        placeholder="Workflow ID"
+                        aria-label="GitHub Workflow ID"
+                        value={criterionWorkflow}
+                        onChange={(event) =>
+                          setCriterionWorkflow(event.target.value)
+                        }
+                      />
+                    )}
+                    {criterionVerifier === 'human' && (
+                      <label
+                        htmlFor="criterion-needs-screenshot"
+                        className="flex h-10 items-center gap-1.5 rounded-xl border border-ink/15 bg-card px-2 text-xs"
+                      >
+                        <Checkbox
+                          id="criterion-needs-screenshot"
+                          checked={criterionNeedsShot}
+                          onCheckedChange={(checked) =>
+                            setCriterionNeedsShot(checked === true)
+                          }
+                        />
+                        需要截图
+                      </label>
+                    )}
+                    <Input
+                      value={acceptanceDraft}
+                      onChange={(event) =>
+                        setAcceptanceDraft(event.target.value)
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          void addAcceptanceCriterion();
+                        }
+                      }}
+                      disabled={
+                        Boolean(acceptanceSaving) ||
+                        (editedTask?.acceptanceCriteria?.length ?? 0) >= 20
+                      }
+                      maxLength={240}
+                      placeholder="例如：移动端可完成整个流程"
+                      className="h-10 min-w-36 flex-1 rounded-xl border-ink/15 bg-card px-3 text-xs focus-visible:ring-0 max-sm:order-first max-sm:basis-full"
+                      aria-label="新增验收条件"
+                    />
+                    <Button
+                      type="button"
+                      size="icon"
+                      disabled={
+                        !acceptanceDraft.trim() ||
+                        (criterionVerifier === 'ci' &&
+                          !criterionWorkflow.trim()) ||
+                        Boolean(acceptanceSaving) ||
+                        (editedTask?.acceptanceCriteria?.length ?? 0) >= 20
+                      }
+                      onClick={() => void addAcceptanceCriterion()}
+                      className="size-10 shrink-0 rounded-xl bg-ink text-background max-sm:ml-auto"
+                      aria-label="添加验收条件"
+                    >
+                      {acceptanceSaving === 'new' ? (
+                        <LoaderCircle className="animate-spin" />
+                      ) : (
+                        <Plus />
+                      )}
+                    </Button>
+                  </div>
+                )}
+              </section>
+              {editedTask &&
+                (editedTask.parent || editedSubtasks.length > 0) &&
+                subtasksSection}
+              <section
+                className="space-y-3"
+                aria-labelledby="task-activity-title"
+              >
+                <Label id="task-activity-title">讨论</Label>
+                <div className="flex items-end gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Label htmlFor="task-comment" className="sr-only">
+                      写一条评论
+                    </Label>
+                    <Textarea
+                      id="task-comment"
+                      value={taskComment}
+                      onChange={(event) => setTaskComment(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (
+                          (event.metaKey || event.ctrlKey) &&
+                          event.key === 'Enter'
+                        ) {
+                          event.preventDefault();
+                          void submitTaskComment();
+                        }
+                      }}
+                      maxLength={2000}
+                      placeholder="写一条评论，@ 提醒同事或 agent"
+                      className="min-h-11 resize-none rounded-xl border-ink/15 px-3 py-2.5 text-sm focus-visible:ring-0"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="icon"
+                    disabled={!taskComment.trim() || taskCommentSaving}
+                    onClick={() => void submitTaskComment()}
+                    className="shrink-0 rounded-xl bg-ink text-background"
+                    aria-label="发送评论"
+                  >
+                    {taskCommentSaving ? (
+                      <LoaderCircle className="animate-spin" />
+                    ) : (
+                      <Send />
+                    )}
+                  </Button>
+                </div>
+                {editedTask?.turn?.kind === 'member' &&
+                  editedTask.turn.user?.id === auth?.user?.id &&
+                  (editedTask.turn.reason === 'awaiting_decision' ||
+                    editedTask.turn.reason === 'blocked') && (
+                    <p className="text-[11px] leading-4 text-ink-subtle">
+                      这张卡在等你：发送的评论会交还给 Agent
+                      继续，它会按内容理解是答复、追问还是暂停。
+                    </p>
+                  )}
+                <p className="flex items-center gap-1 text-[10px] text-ink-faint">
+                  <MessageCircle className="size-3" /> ⌘/Ctrl + Enter 发送
+                </p>
+                <div className="rounded-2xl bg-canvas p-3">
+                  {taskActivityLoading && taskActivity.length === 0 ? (
+                    <div className="grid min-h-20 place-items-center">
+                      <LoaderCircle className="size-4 animate-spin text-ink-faint" />
+                    </div>
+                  ) : taskActivity.length > 0 ? (
+                    <div className="space-y-0">
+                      {foldActivity(taskActivity).map((row, index, rows) =>
+                        row.kind === 'progress' &&
+                        !expandedProgress.includes(row.key) ? (
+                          <button
+                            key={row.key}
+                            type="button"
+                            onClick={() =>
+                              setExpandedProgress((current) => [
+                                ...current,
+                                row.key,
+                              ])
+                            }
+                            className="mb-3 flex w-full items-center gap-1.5 rounded-xl bg-card px-3 py-2 text-left text-[11px] text-ink-subtle hover:text-ink"
+                          >
+                            <ChevronRight className="size-3 shrink-0" />
+                            <span className="min-w-0 truncate">
+                              {row.latest.summary} · 共 {row.items.length} 次 ·
+                              最新：
+                              {progressParts(row.latest.metadata)?.conclusion}
+                            </span>
+                          </button>
+                        ) : (
+                          [
+                            row.kind === 'progress' && (
+                              <button
+                                key={`${row.key}:fold`}
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProgress((current) =>
+                                    current.filter((key) => key !== row.key),
+                                  )
+                                }
+                                className="mb-2 flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] text-ink-faint hover:text-ink"
+                              >
+                                <ChevronDown className="size-3" /> 收起{' '}
+                                {row.items.length} 次进度
+                              </button>
+                            ),
+                            ...(row.kind === 'progress'
+                              ? row.items
+                              : [row.activity]
+                            ).map((activity) => (
+                              <article
+                                key={activity.id}
                                 className={cn(
-                                  'relative z-10 grid size-8 shrink-0 place-items-center rounded-full bg-card text-ink-subtle ring-1 ring-ink/10',
+                                  'relative flex gap-3 rounded-xl pb-4 last:pb-1',
                                   activity.kind.startsWith('github.ci.') &&
                                     isFailingCiStatus(
                                       activity.kind.slice('github.ci.'.length),
                                     ) &&
-                                    'text-[#9d3026] ring-[#c94032]/30',
+                                    'mb-2 bg-[#c94032]/8 p-2 text-[#9d3026]',
                                 )}
                               >
-                                {activity.kind.startsWith('github.ci.') &&
-                                isFailingCiStatus(
-                                  activity.kind.slice('github.ci.'.length),
-                                ) ? (
-                                  <CircleAlert className="size-3.5" />
+                                {index < rows.length - 1 && (
+                                  <span className="absolute bottom-0 left-4 top-8 w-px bg-ink/10" />
+                                )}
+                                {activity.source === 'github' ? (
+                                  <span
+                                    className={cn(
+                                      'relative z-10 grid size-8 shrink-0 place-items-center rounded-full bg-card text-ink-subtle ring-1 ring-ink/10',
+                                      activity.kind.startsWith('github.ci.') &&
+                                        isFailingCiStatus(
+                                          activity.kind.slice(
+                                            'github.ci.'.length,
+                                          ),
+                                        ) &&
+                                        'text-[#9d3026] ring-[#c94032]/30',
+                                    )}
+                                  >
+                                    {activity.kind.startsWith('github.ci.') &&
+                                    isFailingCiStatus(
+                                      activity.kind.slice('github.ci.'.length),
+                                    ) ? (
+                                      <CircleAlert className="size-3.5" />
+                                    ) : (
+                                      <GitBranch className="size-3.5" />
+                                    )}
+                                  </span>
+                                ) : activity.source === 'agent' ? (
+                                  <span className="relative z-10 grid size-8 shrink-0 place-items-center rounded-full bg-acid/25 text-ink ring-1 ring-acid/40">
+                                    <Bot className="size-3.5" />
+                                  </span>
                                 ) : (
-                                  <GitBranch className="size-3.5" />
-                                )}
-                              </span>
-                            ) : activity.source === 'agent' ? (
-                              <span className="relative z-10 grid size-8 shrink-0 place-items-center rounded-full bg-acid/25 text-ink ring-1 ring-acid/40">
-                                <Bot className="size-3.5" />
-                              </span>
-                            ) : (
-                              <Avatar
-                                size="sm"
-                                className="relative z-10 shrink-0"
-                              >
-                                <AvatarImage
-                                  src={activity.actor.avatarUrl ?? undefined}
-                                  alt=""
-                                />
-                                <AvatarFallback className="bg-card text-[10px] font-semibold ring-1 ring-ink/10">
-                                  {activity.actor.name
-                                    .slice(0, 1)
-                                    .toUpperCase()}
-                                </AvatarFallback>
-                              </Avatar>
-                            )}
-                            <div className="min-w-0 flex-1 pt-0.5">
-                              <div className="flex items-start justify-between gap-2">
-                                <p className="text-[11px] font-medium leading-4 text-ink">
-                                  {activity.summary}
-                                </p>
-                                <time className="shrink-0 text-[9px] text-ink-faint">
-                                  {taskActivityTime(activity.createdAt)}
-                                </time>
-                              </div>
-                              {progressParts(activity.metadata) ? (
-                                <StructuredProgress
-                                  parts={progressParts(activity.metadata)!}
-                                />
-                              ) : (
-                                activity.body && (
-                                  <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-ink-subtle">
-                                    <EvidenceText
-                                      text={activity.body}
-                                      attachments={editedAttachmentList}
-                                      onOpen={setPreviewReport}
+                                  <Avatar
+                                    size="sm"
+                                    className="relative z-10 shrink-0"
+                                  >
+                                    <AvatarImage
+                                      src={
+                                        activity.actor.avatarUrl ?? undefined
+                                      }
+                                      alt=""
                                     />
-                                  </p>
-                                )
-                              )}
-                              {activity.kind === 'submission.accepted' &&
-                                Array.isArray(
-                                  activity.metadata?.approvalEvidence,
-                                ) &&
-                                activity.metadata.approvalEvidence.length >
-                                  0 && (
-                                  <div className="mt-2 text-[11px] leading-5 text-ink-subtle">
-                                    <p className="font-medium">验收人证据</p>
-                                    <ul className="list-disc pl-4">
-                                      {(
-                                        activity.metadata
-                                          .approvalEvidence as unknown[]
-                                      )
-                                        .filter(
-                                          (item): item is string =>
-                                            typeof item === 'string',
-                                        )
-                                        .map((item) => (
-                                          <li
-                                            key={item}
-                                            className="[overflow-wrap:anywhere]"
-                                          >
-                                            <EvidenceText
-                                              text={item}
-                                              attachments={editedAttachmentList}
-                                              onOpen={setPreviewReport}
-                                            />
-                                          </li>
-                                        ))}
-                                    </ul>
-                                  </div>
+                                    <AvatarFallback className="bg-card text-[10px] font-semibold ring-1 ring-ink/10">
+                                      {activity.actor.name
+                                        .slice(0, 1)
+                                        .toUpperCase()}
+                                    </AvatarFallback>
+                                  </Avatar>
                                 )}
-                              {typeof activity.metadata?.url === 'string' && (
-                                <a
-                                  href={activity.metadata.url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-ink-subtle hover:text-ink"
-                                >
-                                  查看 GitHub{' '}
-                                  <ArrowUpRight className="size-3" />
-                                </a>
-                              )}
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="grid min-h-20 place-items-center text-center text-[11px] text-ink-faint">
-                        还没有活动
-                      </div>
-                    )}
-                    {taskActivityCursor && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={taskActivityLoading}
-                        onClick={() => void loadOlderTaskActivity()}
-                        className="mt-2 w-full rounded-xl text-[11px] text-ink-faint"
-                      >
-                        {taskActivityLoading && (
-                          <LoaderCircle className="animate-spin" />
-                        )}
-                        加载更早活动
-                      </Button>
-                    )}
-                  </div>
-                  <div className="flex items-end gap-2">
-                    <div className="min-w-0 flex-1">
-                      <Label htmlFor="task-comment" className="sr-only">
-                        写一条评论
-                      </Label>
-                      <Textarea
-                        id="task-comment"
-                        value={taskComment}
-                        onChange={(event) => setTaskComment(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (
-                            (event.metaKey || event.ctrlKey) &&
-                            event.key === 'Enter'
-                          ) {
-                            event.preventDefault();
-                            void submitTaskComment();
-                          }
-                        }}
-                        maxLength={2000}
-                        placeholder="写一条评论…（@login 提醒成员，@login/agent 提醒其 agent）"
-                        className="min-h-11 resize-none rounded-xl border-ink/15 px-3 py-2.5 text-sm focus-visible:ring-0"
-                      />
+                                <div className="min-w-0 flex-1 pt-0.5">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <p className="text-[11px] font-medium leading-4 text-ink">
+                                      {activity.summary}
+                                    </p>
+                                    <time className="shrink-0 text-[9px] text-ink-faint">
+                                      {taskActivityTime(activity.createdAt)}
+                                    </time>
+                                  </div>
+                                  {progressParts(activity.metadata) ? (
+                                    <StructuredProgress
+                                      parts={progressParts(activity.metadata)!}
+                                    />
+                                  ) : (
+                                    activity.body && (
+                                      <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-ink-subtle">
+                                        <EvidenceText
+                                          text={activity.body}
+                                          attachments={editedAttachmentList}
+                                          onOpen={setPreviewReport}
+                                        />
+                                      </p>
+                                    )
+                                  )}
+                                  {activity.kind === 'submission.accepted' &&
+                                    Array.isArray(
+                                      activity.metadata?.approvalEvidence,
+                                    ) &&
+                                    activity.metadata.approvalEvidence.length >
+                                      0 && (
+                                      <div className="mt-2 text-[11px] leading-5 text-ink-subtle">
+                                        <p className="font-medium">
+                                          验收人证据
+                                        </p>
+                                        <ul className="list-disc pl-4">
+                                          {(
+                                            activity.metadata
+                                              .approvalEvidence as unknown[]
+                                          )
+                                            .filter(
+                                              (item): item is string =>
+                                                typeof item === 'string',
+                                            )
+                                            .map((item) => (
+                                              <li
+                                                key={item}
+                                                className="[overflow-wrap:anywhere]"
+                                              >
+                                                <EvidenceText
+                                                  text={item}
+                                                  attachments={
+                                                    editedAttachmentList
+                                                  }
+                                                  onOpen={setPreviewReport}
+                                                />
+                                              </li>
+                                            ))}
+                                        </ul>
+                                      </div>
+                                    )}
+                                  {typeof activity.metadata?.url ===
+                                    'string' && (
+                                    <a
+                                      href={activity.metadata.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-ink-subtle hover:text-ink"
+                                    >
+                                      查看 GitHub{' '}
+                                      <ArrowUpRight className="size-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              </article>
+                            )),
+                          ]
+                        ),
+                      )}
                     </div>
+                  ) : (
+                    <div className="grid min-h-20 place-items-center text-center text-[11px] text-ink-faint">
+                      还没有活动
+                    </div>
+                  )}
+                  {taskActivityCursor && (
                     <Button
                       type="button"
-                      size="icon"
-                      disabled={!taskComment.trim() || taskCommentSaving}
-                      onClick={() => void submitTaskComment()}
-                      className="shrink-0 rounded-xl bg-ink text-background"
-                      aria-label="发送评论"
+                      variant="ghost"
+                      size="sm"
+                      disabled={taskActivityLoading}
+                      onClick={() => void loadOlderTaskActivity()}
+                      className="mt-2 w-full rounded-xl text-[11px] text-ink-faint"
                     >
-                      {taskCommentSaving ? (
+                      {taskActivityLoading && (
                         <LoaderCircle className="animate-spin" />
-                      ) : (
-                        <Send />
                       )}
+                      加载更早活动
                     </Button>
-                  </div>
-                  {editedTask?.turn?.kind === 'member' &&
-                    editedTask.turn.user?.id === auth?.user?.id &&
-                    (editedTask.turn.reason === 'awaiting_decision' ||
-                      editedTask.turn.reason === 'blocked') && (
-                      <p className="text-[11px] leading-4 text-ink-subtle">
-                        这张卡在等你：发送的评论会交还给 Agent
-                        继续，它会按内容理解是答复、追问还是暂停。
-                      </p>
-                    )}
-                  <p className="flex items-center gap-1 text-[10px] text-ink-faint">
-                    <MessageCircle className="size-3" /> ⌘/Ctrl + Enter 发送
-                  </p>
-                </section>
-              </div>
+                  )}
+                </div>
+              </section>
+              {editedTask && (
+                <CardDetails
+                  key={editedTask.id}
+                  sections={[
+                    ...(!isDemo && !editedTask.submission
+                      ? [
+                          {
+                            id: 'handoff',
+                            label: '交给谁',
+                            present: true,
+                            summary: editedTask.turn?.label,
+                            node: (
+                              <div className="rounded-2xl border border-ink/10 bg-canvas p-4">
+                                <HandoffEditor
+                                  key={`${editedTask.id}:${editedTask.turn?.since ?? 0}:${editedTask.agent?.id ?? ''}`}
+                                  projectId={activeProjectId}
+                                  taskId={editedTask.id}
+                                  turn={editedTask.turn}
+                                  agent={editedTask.agent}
+                                  members={members}
+                                  shipped={editedTask.status === 'shipped'}
+                                  delegationBlocked={
+                                    editedTask.agentState
+                                      ? '已有 agent 领取，先等它释放，才能交给别的 agent 开发。'
+                                      : waitingLabel(editedTask.blockedBy) ||
+                                        undefined
+                                  }
+                                  onChanged={({ turn, agent }) => {
+                                    setTasks((current) =>
+                                      current.map((task) =>
+                                        task.id === editedTask.id
+                                          ? {
+                                              ...task,
+                                              agent:
+                                                agent === undefined
+                                                  ? task.agent
+                                                  : (agent ?? undefined),
+                                              turn:
+                                                turn === undefined
+                                                  ? task.turn
+                                                  : (turn ?? undefined),
+                                            }
+                                          : task,
+                                      ),
+                                    );
+                                    if (turn !== undefined)
+                                      setTurnQueue((current) =>
+                                        current.filter(
+                                          (item) =>
+                                            item.taskId !== editedTask.id ||
+                                            item.type === 'mention',
+                                        ),
+                                      );
+                                  }}
+                                />
+                              </div>
+                            ),
+                          },
+                        ]
+                      : []),
+                    {
+                      id: 'relations',
+                      label: '关联工作',
+                      present: (editedTask.relations?.length ?? 0) > 0,
+                      summary: String(editedTask.relations?.length ?? ''),
+                      node: (
+                        <>
+                          {editedTask && !isDemo && (
+                            <TaskRelationsPanel
+                              key={editedTask.id}
+                              task={editedTask}
+                              cards={tasks}
+                              onOpen={openRelatedTask}
+                              onSave={saveWork}
+                              classify={false}
+                            />
+                          )}
+                        </>
+                      ),
+                    },
+                    ...(editedTask.parent || editedSubtasks.length > 0
+                      ? []
+                      : [
+                          {
+                            id: 'subtasks',
+                            label: '子任务',
+                            present: false,
+                            node: subtasksSection,
+                          },
+                        ]),
+                    {
+                      id: 'github',
+                      label: 'GitHub',
+                      present:
+                        (
+                          editedTask.githubLinks ??
+                          (editedTask.githubLink ? [editedTask.githubLink] : [])
+                        ).length > 0,
+                      summary: String(
+                        (
+                          editedTask.githubLinks ??
+                          (editedTask.githubLink ? [editedTask.githubLink] : [])
+                        ).length,
+                      ),
+                      node: (
+                        <>
+                          {!isDemo && (
+                            <div className="space-y-3 rounded-2xl border border-ink/10 bg-canvas p-4">
+                              <TaskGitHubLinks
+                                key={taskDraft.id}
+                                links={
+                                  editedTask?.githubLinks ??
+                                  (editedTask?.githubLink
+                                    ? [editedTask.githubLink]
+                                    : [])
+                                }
+                                busy={githubLinkSaving}
+                                roleEditable={
+                                  editedTask?.status !== 'shipped' &&
+                                  !editedTask?.archivedAt
+                                }
+                                onAdd={(url, role) =>
+                                  mutateGitHubLink('POST', url, role)
+                                }
+                                onRemove={(url) =>
+                                  void mutateGitHubLink('DELETE', url)
+                                }
+                                onRoleChange={(url, role) =>
+                                  void mutateGitHubLink('PATCH', url, role)
+                                }
+                              />
+                              {!editedTask?.githubLink && (
+                                <Link
+                                  href={`/settings?project=${encodeURIComponent(activeProjectId ?? '')}`}
+                                  className="inline-flex items-center gap-1 text-[10px] font-medium text-ink-subtle hover:text-ink"
+                                >
+                                  先在设置中启用仓库{' '}
+                                  <ArrowUpRight className="size-3" />
+                                </Link>
+                              )}
+                              {githubConnected &&
+                                activeProject?.role === 'owner' &&
+                                editedTask &&
+                                !editedTask.archivedAt &&
+                                editedTask.status !== 'shipped' &&
+                                !(
+                                  editedTask.githubLinks ??
+                                  (editedTask.githubLink
+                                    ? [editedTask.githubLink]
+                                    : [])
+                                ).some((link) => link.kind === 'issue') && (
+                                  <GitHubIssueApproval
+                                    key={editedTask.id}
+                                    projectId={activeProject.id}
+                                    taskId={editedTask.id}
+                                  />
+                                )}
+                            </div>
+                          )}
+                        </>
+                      ),
+                    },
+                    {
+                      id: 'blockers',
+                      label: '等待其他卡',
+                      present: (editedTask.blockedBy?.length ?? 0) > 0,
+                      summary: String(editedTask.blockedBy?.length ?? ''),
+                      node: (
+                        <>
+                          {!isDemo &&
+                            editedTask &&
+                            editedTask.status !== 'shipped' && (
+                              <TaskDependencyEditor
+                                key={`${editedTask.id}:blockers`}
+                                projectId={activeProjectId}
+                                taskId={editedTask.id}
+                                blockedBy={editedTask.blockedBy ?? []}
+                                onChanged={(blockedBy) => {
+                                  setTasks((current) =>
+                                    current.map((task) =>
+                                      task.id === editedTask.id
+                                        ? { ...task, blockedBy }
+                                        : task,
+                                    ),
+                                  );
+                                }}
+                              />
+                            )}
+                        </>
+                      ),
+                    },
+                    {
+                      id: 'files',
+                      label: '文件',
+                      present: editedFiles.length + editedReports.length > 0,
+                      summary: String(
+                        editedFiles.length + editedReports.length,
+                      ),
+                      node: (
+                        <div className="space-y-5 rounded-2xl border border-ink/10 bg-canvas p-4">
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <Label>附件</Label>
+                              <span className="text-[11px] text-ink-faint">
+                                {editedFiles.length}/10 · 单个最大 10 MB
+                              </span>
+                            </div>
+                            {editedFiles.length > 0 && (
+                              <div className="grid grid-cols-2 gap-2">
+                                {editedTask?.attachments
+                                  ?.filter(
+                                    (attachment) =>
+                                      attachment.purpose !== 'report',
+                                  )
+                                  .map((attachment) =>
+                                    isPreviewableImage(attachment) ? (
+                                      <div
+                                        key={attachment.id}
+                                        className="group/attachment relative overflow-hidden rounded-xl border border-ink/10 bg-canvas"
+                                      >
+                                        <a
+                                          href={attachment.url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="block"
+                                          aria-label={`打开图片 ${attachment.name}`}
+                                        >
+                                          <Image
+                                            src={attachment.url}
+                                            alt={attachment.name}
+                                            width={640}
+                                            height={360}
+                                            unoptimized
+                                            className="h-28 w-full object-cover sm:h-32"
+                                          />
+                                          <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                                            <span className="truncate text-[11px] font-medium">
+                                              {attachment.name}
+                                            </span>
+                                            <span className="shrink-0 text-[10px] text-ink-faint">
+                                              {formatFileSize(attachment.size)}
+                                            </span>
+                                          </div>
+                                        </a>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void removeTaskAttachment(
+                                              attachment,
+                                            )
+                                          }
+                                          className="absolute right-2 top-2 grid size-7 place-items-center rounded-full bg-ink/70 text-background opacity-100 backdrop-blur-sm transition-opacity hover:bg-ink sm:opacity-0 sm:group-hover/attachment:opacity-100"
+                                          aria-label={`删除 ${attachment.name}`}
+                                        >
+                                          <X className="size-3.5" />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div
+                                        key={attachment.id}
+                                        className="col-span-2 flex items-center gap-3 rounded-xl border border-ink/10 bg-canvas p-3"
+                                      >
+                                        <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-ink/5 text-ink-subtle">
+                                          <FileText className="size-4" />
+                                        </div>
+                                        <a
+                                          href={attachment.url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="min-w-0 flex-1"
+                                        >
+                                          <p className="truncate text-xs font-medium">
+                                            {attachment.name}
+                                          </p>
+                                          <p className="mt-0.5 text-[10px] text-ink-faint">
+                                            {formatFileSize(attachment.size)}
+                                          </p>
+                                        </a>
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="icon-sm"
+                                          className="shrink-0 rounded-full text-ink-faint"
+                                          onClick={() =>
+                                            void removeTaskAttachment(
+                                              attachment,
+                                            )
+                                          }
+                                          aria-label={`删除 ${attachment.name}`}
+                                        >
+                                          <X />
+                                        </Button>
+                                      </div>
+                                    ),
+                                  )}
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => attachmentInput.current?.click()}
+                              onDragEnter={(event) => {
+                                event.preventDefault();
+                                setAttachmentDragActive(true);
+                              }}
+                              onDragOver={(event) => {
+                                event.preventDefault();
+                                event.dataTransfer.dropEffect = 'copy';
+                                setAttachmentDragActive(true);
+                              }}
+                              onDragLeave={(event) => {
+                                if (
+                                  !event.currentTarget.contains(
+                                    event.relatedTarget as Node | null,
+                                  )
+                                )
+                                  setAttachmentDragActive(false);
+                              }}
+                              onDrop={(event) => {
+                                event.preventDefault();
+                                setAttachmentDragActive(false);
+                                void uploadTaskAttachments(
+                                  event.dataTransfer.files,
+                                );
+                              }}
+                              className={cn(
+                                'flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-ink/15 bg-canvas px-4 py-4 text-center outline-none transition-colors hover:border-ink/30 focus-visible:border-ink/30 focus-visible:ring-2 focus-visible:ring-acid',
+                                attachmentDragActive &&
+                                  'border-acid bg-acid/10',
+                                attachmentUploading &&
+                                  'pointer-events-none opacity-60',
+                              )}
+                            >
+                              {attachmentUploading ? (
+                                <LoaderCircle className="mb-2 size-5 animate-spin text-ink-subtle" />
+                              ) : (
+                                <Upload className="mb-2 size-5 text-ink-subtle" />
+                              )}
+                              <span className="text-xs font-medium">
+                                {attachmentUploading
+                                  ? '正在上传附件…'
+                                  : '拖拽文件到这里，或点击选择'}
+                              </span>
+                              <span className="mt-1 flex items-center gap-1 text-[10px] text-ink-faint">
+                                <ImageIcon className="size-3" />{' '}
+                                图片会自动生成预览
+                              </span>
+                            </button>
+                            <input
+                              ref={attachmentInput}
+                              type="file"
+                              multiple
+                              className="sr-only"
+                              onChange={(event) =>
+                                event.target.files &&
+                                void uploadTaskAttachments(event.target.files)
+                              }
+                            />
+                          </div>
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <Label>验收报告</Label>
+                                <p className="mt-1 text-[10px] text-ink-faint">
+                                  不占 10 个附件名额 · 同名再传是新版本 · 共 50
+                                  MB
+                                </p>
+                              </div>
+                              <ReportPickButton
+                                busy={reportUploading}
+                                disabled={
+                                  !editedTask || Boolean(editedTask.archivedAt)
+                                }
+                                onPick={(file) => void uploadTaskReport(file)}
+                              />
+                            </div>
+                            {editedReports.length > 0 && (
+                              <ul className="space-y-1.5">
+                                {[...editedReports].reverse().map((report) => (
+                                  <li
+                                    key={report.id}
+                                    className={cn(
+                                      'flex items-center gap-2 rounded-xl border border-ink/10 bg-canvas px-3 py-2',
+                                      report.latest === false && 'opacity-60',
+                                    )}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewReport(report)}
+                                      className="min-w-0 flex-1 text-left"
+                                    >
+                                      <p className="truncate text-xs font-medium">
+                                        {report.name}
+                                      </p>
+                                      <p className="mt-0.5 text-[10px] text-ink-faint">
+                                        第 {report.version ?? 1} 版
+                                        {report.latest === false
+                                          ? ' · 旧版本'
+                                          : ''}{' '}
+                                        · {formatFileSize(report.size)}
+                                      </p>
+                                    </button>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-sm"
+                                      className="shrink-0 rounded-full text-ink-faint"
+                                      onClick={() =>
+                                        void removeTaskAttachment(report)
+                                      }
+                                      aria-label={`删除 ${reportLabel(report)}`}
+                                    >
+                                      <X />
+                                    </Button>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      id: 'stage',
+                      label: '分阶段验收',
+                      present:
+                        stageReviewTotal?.taskId === editedTask.id &&
+                        stageReviewTotal.count > 0,
+                      summary:
+                        stageReviewTotal?.taskId === editedTask.id
+                          ? String(stageReviewTotal.count)
+                          : undefined,
+                      node: (
+                        <>
+                          {!isDemo && editedTask && activeProjectId && (
+                            <StageReviewPanel
+                              key={`${activeProjectId}:${editedTask.id}`}
+                              projectId={activeProjectId}
+                              taskId={editedTask.id}
+                              userId={auth?.user?.id ?? null}
+                              owner={activeProject?.role === 'owner'}
+                              members={assignableMembers}
+                              criteria={editedTask.acceptanceCriteria ?? []}
+                              links={
+                                editedTask.githubLinks ??
+                                (editedTask.githubLink
+                                  ? [editedTask.githubLink]
+                                  : [])
+                              }
+                              submission={editedTask.submission}
+                              shipped={editedTask.status === 'shipped'}
+                              onCountChange={(count) =>
+                                setStageReviewTotal((current) =>
+                                  current?.taskId === editedTask.id &&
+                                  current.count === count
+                                    ? current
+                                    : { taskId: editedTask.id, count },
+                                )
+                              }
+                              onRequiredIncompleteChange={(count) =>
+                                setStageReviewsIncomplete((current) =>
+                                  current?.taskId === editedTask.id &&
+                                  current.count === count
+                                    ? current
+                                    : { taskId: editedTask.id, count },
+                                )
+                              }
+                            />
+                          )}
+                        </>
+                      ),
+                    },
+                    {
+                      id: 'brief',
+                      // Shown at the top of the card; edit it from here.
+                      label: editedTask.brief ? '改写当前状态' : '当前状态',
+                      present: false,
+                      node: (
+                        <>
+                          {!isDemo && editedTask && (
+                            <TaskBriefEditor
+                              key={`${editedTask.id}:brief`}
+                              projectId={activeProjectId}
+                              taskId={editedTask.id}
+                              brief={editedTask.brief}
+                              onChanged={(brief) => {
+                                setTasks((current) =>
+                                  current.map((task) =>
+                                    task.id === editedTask.id
+                                      ? { ...task, brief }
+                                      : task,
+                                  ),
+                                );
+                              }}
+                            />
+                          )}
+                        </>
+                      ),
+                    },
+                  ]}
+                />
+              )}
             </div>
-            <div className="mt-5 flex shrink-0 items-center justify-between gap-3 border-t border-ink/10 pt-4">
+            <div className="mt-4 flex shrink-0 items-center justify-between gap-3 border-t border-ink/10 pt-4">
               <div className="flex min-w-0 items-center gap-1">
                 <Button
                   type="button"
@@ -6582,18 +6888,11 @@ export function KanbanApp({
                       : '所有修改已保存'}
                 </p>
               </div>
-              <Button
-                type="submit"
-                disabled={
-                  taskLifecycleSaving ||
-                  !taskDraft.title.trim() ||
-                  taskDraft.ownerIds.length < 1
-                }
-                className="rounded-full bg-acid px-5 text-ink hover:bg-acid/80"
-              >
-                完成
-              </Button>
             </div>
+            <ReportPreviewDialog
+              attachment={previewReport}
+              onClose={() => setPreviewReport(null)}
+            />
           </DialogContent>
         </Dialog>
       )}

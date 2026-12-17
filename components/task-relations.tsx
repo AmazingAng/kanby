@@ -109,11 +109,14 @@ export function TaskRelationsPanel<T extends Card>({
   cards,
   onOpen,
   onSave,
+  classify = true,
 }: {
   task: T;
   cards: T[];
   onOpen: (card: T) => void;
   onSave: (a: WorkAction, openCreated?: boolean) => Promise<void>;
+  /** Show the card's own type and priority here. */
+  classify?: boolean;
 }) {
   const [mode, setMode] = useState<'bug' | 'improvement' | 'link' | null>(null);
   const [drafts, dispatch] = useReducer(editDraft, {});
@@ -206,45 +209,47 @@ export function TaskRelationsPanel<T extends Card>({
           关联工作{' '}
           <span className="text-xs text-ink-subtle">{rows.length}</span>
         </h3>
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] text-ink-subtle">本卡</span>
-          <select
-            className={controls}
-            aria-label="当前任务类型"
-            disabled={busy}
-            value={expected.workType}
-            onChange={(e) =>
-              void save({
-                action: 'classify',
-                expected,
-                ...expected,
-                workType: e.target.value as WorkType,
-              })
-            }
-          >
-            {workTypes.map((t) => (
-              <option key={t} value={t}>
-                {typeNames[t]}
-              </option>
-            ))}
-          </select>
-          <select
-            className={controls}
-            aria-label="当前任务优先级"
-            disabled={busy}
-            value={expected.priority ?? ''}
-            onChange={(e) =>
-              void save({
-                action: 'classify',
-                expected,
-                ...expected,
-                priority: (e.target.value || null) as Priority | null,
-              })
-            }
-          >
-            {options}
-          </select>
-        </div>
+        {classify && (
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-ink-subtle">本卡</span>
+            <select
+              className={controls}
+              aria-label="当前任务类型"
+              disabled={busy}
+              value={expected.workType}
+              onChange={(e) =>
+                void save({
+                  action: 'classify',
+                  expected,
+                  ...expected,
+                  workType: e.target.value as WorkType,
+                })
+              }
+            >
+              {workTypes.map((t) => (
+                <option key={t} value={t}>
+                  {typeNames[t]}
+                </option>
+              ))}
+            </select>
+            <select
+              className={controls}
+              aria-label="当前任务优先级"
+              disabled={busy}
+              value={expected.priority ?? ''}
+              onChange={(e) =>
+                void save({
+                  action: 'classify',
+                  expected,
+                  ...expected,
+                  priority: (e.target.value || null) as Priority | null,
+                })
+              }
+            >
+              {options}
+            </select>
+          </div>
+        )}
       </div>
       {rows.length > 0 && (
         <>
@@ -505,5 +510,71 @@ export function TaskRelationsPanel<T extends Card>({
         </p>
       )}
     </section>
+  );
+}
+
+/** The card's own type and priority, for the card's property row. */
+export function WorkClassifier({
+  task,
+  onSave,
+}: {
+  task: WorkFields;
+  onSave: (a: WorkAction) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const expected = {
+    workType: task.workType ?? 'task',
+    priority: task.priority ?? null,
+  };
+  async function save(change: Partial<Classification>) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onSave({ action: 'classify', expected, ...expected, ...change });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存失败，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+  const chip =
+    'h-8 min-w-0 rounded-full border border-ink/10 bg-canvas px-2.5 text-xs text-ink disabled:opacity-50';
+  return (
+    <>
+      <select
+        className={chip}
+        aria-label="当前任务优先级"
+        disabled={busy}
+        value={expected.priority ?? ''}
+        onChange={(e) =>
+          void save({ priority: (e.target.value || null) as Priority | null })
+        }
+      >
+        <option value="">未定优先级</option>
+        {priorities.map((p) => (
+          <option key={p}>{p}</option>
+        ))}
+      </select>
+      <select
+        className={chip}
+        aria-label="当前任务类型"
+        disabled={busy}
+        value={expected.workType}
+        onChange={(e) => void save({ workType: e.target.value as WorkType })}
+      >
+        {workTypes.map((t) => (
+          <option key={t} value={t}>
+            {typeNames[t]}
+          </option>
+        ))}
+      </select>
+      {error && (
+        <span role="alert" className="text-xs text-destructive">
+          {error}
+        </span>
+      )}
+    </>
   );
 }
