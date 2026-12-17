@@ -14,18 +14,11 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { MAX_DECISION_ANSWER_LENGTH } from '@/lib/task-decision-limits';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { groupTurnQueue, waitingLabel } from '@/miniprogram/utils/turn-queue';
 
 export { waitingLabel };
-import {
-  MAX_TURN_NOTE_LENGTH,
-  TURN_REASON_LABELS,
-  TURN_REASONS,
-  type TurnReason,
-} from '@/lib/task-turn';
+import type { TurnReason } from '@/lib/task-turn';
 
 export type ClientTurn = {
   kind: 'member' | 'agent';
@@ -68,8 +61,6 @@ export type TurnQueueEntry = {
     askedBy: string;
   } | null;
 };
-
-type Member = { id: string; login: string; name: string; pending?: boolean };
 
 const reasonTone: Record<TurnReason, string> = {
   developing: 'bg-ink/[0.06] text-ink-subtle',
@@ -427,16 +418,9 @@ export function DecisionAnswer({
   );
 }
 
-type TargetValue = string; // "member:<id>" | "agent:<id>" | "none"
+export const unconfirmedTurn = '无法确认轮次是否已保存。请刷新卡片后重试。';
 
-function targetOf(turn: ClientTurn | null | undefined): TargetValue {
-  if (!turn) return 'none';
-  return `${turn.kind}:${turn.user.id}`;
-}
-
-const unconfirmedTurn = '无法确认轮次是否已保存。请刷新卡片后重试。';
-
-async function turnSaveError(response: Response) {
+export async function turnSaveError(response: Response) {
   if (response.status >= 500) return unconfirmedTurn;
   if (response.status === 401 || response.status === 403)
     return '没有修改轮次的权限，或登录已过期。请刷新后重试。';
@@ -455,161 +439,4 @@ async function turnSaveError(response: Response) {
         ? payload.error
         : '轮次保存失败，请稍后重试。';
   }
-}
-
-export function TurnEditor({
-  projectId,
-  taskId,
-  turn,
-  members,
-  onChanged,
-}: {
-  projectId: string | null;
-  taskId: string;
-  turn: ClientTurn | null | undefined;
-  members: Member[];
-  onChanged: (turn: ClientTurn | null) => void;
-}) {
-  const [target, setTarget] = useState<TargetValue>(targetOf(turn));
-  const [reason, setReason] = useState<TurnReason>(
-    turn?.reason ?? 'developing',
-  );
-  const [note, setNote] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const active = members.filter((member) => !member.pending);
-
-  async function submit() {
-    if (!projectId || saving) return;
-    setSaving(true);
-    setError('');
-    try {
-      const [kind, userId] = target.split(':');
-      const keepsSpecificAgent =
-        kind === 'agent' &&
-        turn?.kind === 'agent' &&
-        turn.user.id === userId &&
-        turn.tokenId;
-      const response = await fetch('/api/task-turn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectId,
-          taskId,
-          to:
-            target === 'none'
-              ? null
-              : {
-                  kind,
-                  userId,
-                  tokenId: keepsSpecificAgent ? turn.tokenId : undefined,
-                },
-          reason,
-          note: note.trim() || undefined,
-        }),
-      });
-      if (!response.ok) {
-        setError(await turnSaveError(response));
-        return;
-      }
-      const payload = (await response.json()) as { turn?: ClientTurn | null };
-      if (payload.turn === undefined) {
-        setError(unconfirmedTurn);
-        return;
-      }
-      setNote('');
-      onChanged(payload.turn);
-    } catch {
-      setError(unconfirmedTurn);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <section
-      className="space-y-2.5 rounded-2xl border border-ink/10 bg-canvas p-3"
-      aria-labelledby="task-turn-title"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <Label id="task-turn-title">轮到谁</Label>
-        {turn ? (
-          <output className="truncate text-[11px] text-ink-subtle">
-            {turn.label} · {turn.reasonLabel} · 已等 {waitingLabel(turn.since)}
-          </output>
-        ) : (
-          <span className="text-[11px] text-ink-faint">暂无</span>
-        )}
-      </div>
-      {turn?.note && (
-        <p className="whitespace-pre-wrap break-words rounded-xl bg-card px-3 py-2 text-[11px] leading-5 text-ink-subtle">
-          {turn.note}
-        </p>
-      )}
-      <div className="grid grid-cols-2 gap-2">
-        <select
-          aria-label="交给"
-          value={target}
-          disabled={saving}
-          onChange={(event) => setTarget(event.target.value)}
-          className="h-9 min-w-0 rounded-xl border border-ink/10 bg-card px-2 text-xs"
-        >
-          {/* An open card always has a next step; there is no "nobody". */}
-          <option value="none" disabled>
-            选择交给谁
-          </option>
-          {active.map((member) => (
-            <option key={`m-${member.id}`} value={`member:${member.id}`}>
-              {member.name}
-            </option>
-          ))}
-          {active.map((member) => (
-            <option key={`a-${member.id}`} value={`agent:${member.id}`}>
-              {member.name} 的 agent
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="原因"
-          value={reason}
-          disabled={saving || target === 'none'}
-          onChange={(event) => setReason(event.target.value as TurnReason)}
-          className="h-9 min-w-0 rounded-xl border border-ink/10 bg-card px-2 text-xs disabled:opacity-50"
-        >
-          {TURN_REASONS.map((value) => (
-            <option key={value} value={value}>
-              {TURN_REASON_LABELS[value]}
-            </option>
-          ))}
-        </select>
-      </div>
-      <Textarea
-        aria-label="交接说明"
-        value={note}
-        disabled={saving}
-        onChange={(event) => setNote(event.target.value)}
-        maxLength={MAX_TURN_NOTE_LENGTH}
-        placeholder="要对方看什么、做什么（可选）"
-        className="min-h-14 resize-none rounded-xl border-ink/15 bg-card px-3 py-2 text-xs focus-visible:ring-0"
-      />
-      {error && (
-        <p
-          role="alert"
-          className="rounded-lg bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
-        >
-          {error}
-        </p>
-      )}
-      <Button
-        type="button"
-        size="sm"
-        disabled={saving || !projectId || target === 'none'}
-        onClick={() => void submit()}
-        className="w-full rounded-xl bg-ink text-background"
-      >
-        {saving ? <LoaderCircle className="animate-spin" /> : <Hand />}
-        {saving ? '保存中…' : turn ? '交出' : '保存轮次'}
-      </Button>
-    </section>
-  );
 }
