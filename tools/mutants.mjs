@@ -4,6 +4,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const mutations = [
   {
+    name: 'Integrity retains screenshot contract history',
+    file: 'lib/stage-review-snapshot.ts',
+    from: "AND json_type(e.metadata,'$.screenshotRequired') IS NOT NULL",
+    to: 'AND 0',
+    test: 'tests/screenshot-evidence.test.ts',
+    testName: 'requires new stage approval',
+  },
+  {
     name: 'Integrity blocks late clear after reopening',
     file: 'lib/turns.ts',
     from: " AND status = 'shipped'\"}${guard}",

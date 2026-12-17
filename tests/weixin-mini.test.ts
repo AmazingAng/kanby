@@ -1905,6 +1905,11 @@ describe('mini screenshot evidence', () => {
     expect((await remove(shot.id, card.taskId, 'other')).status).toBe(403);
     expect((await remove('missing')).status).toBe(404);
     expect((await remove(shot.id, 'another')).status).toBe(409);
+    // A different uploader who is also a project member must still be protected.
+    db.exec(`
+      INSERT INTO users (id,login,name,created_at,updated_at) VALUES ('another','bob','Bob',1,1);
+      INSERT INTO project_members VALUES ('project-1','another','member',1);
+    `);
     const change = (field: string, val: string | number) =>
       db.sqlite
         .prepare('UPDATE task_attachments SET ' + field + '=? WHERE id=?')

@@ -1943,7 +1943,16 @@ export async function updateAcceptanceCriterion(
           : `${actor.actorName} 修改了验收条件`,
         body: nextBody,
         ...(verifier
-          ? { metadata: { criterionId: input.id, verifier, evidence } }
+          ? {
+              metadata: {
+                criterionId: input.id,
+                verifier,
+                evidence,
+                ...(requiresScreenshot !== Boolean(current.requires_screenshot)
+                  ? { screenshotRequired: requiresScreenshot }
+                  : {}),
+              },
+            }
           : {}),
         createdAt: now,
       },

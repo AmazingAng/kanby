@@ -321,25 +321,54 @@ describe('screenshot evidence for human checks', () => {
       db.sqlite.prepare('SELECT completed FROM task_acceptance_items').get(),
     ).toEqual({ completed: 0 });
   });
-  it('requires new stage approval after the screenshot requirement changes and is rechecked', async () => {
-    const item = await requiredItem();
-    const [checked] = await ok(await check(item, attach('proof')));
-    expect((await approveStage(item.id)).state).toBe('accepted');
-    const [changed] = await ok(
-      await call('PATCH', {
-        id: item.id,
-        verifier: 'human',
-        requires: 'any',
-        updatedAt: checked!.updatedAt,
-      }),
-    );
-    expect(await state()).toBe('stale');
-    await ok(await check(changed!, 'text only'));
-    expect(await state()).toBe('stale');
-    await expect(ship()).rejects.toMatchObject({
-      code: 'stage_reviews_incomplete',
-    });
-  });
+  it.each(['legacy', 'current'])(
+    'requires new stage approval after the screenshot requirement changes and is rechecked (%s)',
+    async (format) => {
+      const item = await requiredItem();
+      const [checked] = await ok(await check(item, attach('proof')));
+      const accepted = await approveStage(item.id);
+      expect(accepted.state).toBe('accepted');
+      if (format === 'legacy') {
+        // Before the fix, required and optional human checks looked identical.
+        db.sqlite.prepare('UPDATE task_stage_reviews SET snapshot=?').run(
+          JSON.stringify({
+            checks: [[item.id, 'proof', 'human', null, null, null]],
+            prs: [],
+          }),
+        );
+        expect(await state()).toBe('stale');
+      }
+      const [changed] = await ok(
+        await call('PATCH', {
+          id: item.id,
+          verifier: 'human',
+          requires: 'any',
+          updatedAt: checked!.updatedAt,
+        }),
+      );
+      expect(await state()).toBe('stale');
+      await ok(await check(changed!, 'text only'));
+      expect(await state()).toBe('stale');
+      await expect(ship()).rejects.toMatchObject({
+        code: 'stage_reviews_incomplete',
+      });
+      const pending = await runStageReview('project-1', actor, {
+        action: 'resubmit',
+        evidence: ['new check'],
+        taskId: stage.taskId,
+        id: stage.id,
+        revision: accepted.revision,
+      });
+      await runStageReview('project-1', actor, {
+        action: 'approve',
+        taskId: stage.taskId,
+        id: stage.id,
+        revision: pending.revision,
+        note: 'verified again',
+      });
+      expect(await state()).toBe('accepted');
+    },
+  );
   it('matches existing optional screenshot snapshots and ignores changes to unselected checks', async () => {
     const [item] = await ok(
       await call('POST', { body: 'plain', verifier: 'human' }),
