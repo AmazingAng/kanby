@@ -48,9 +48,9 @@ describe('delivery changes', () => {
       checks: [['check-1', 1, 'ok', null]],
     });
     expect(describeDeliveryChanges(submitted, current)).toEqual([
-      '必需 PR #940 有新提交',
-      '新增必需 PR #941',
-      '移除必需 PR #950',
+      '交付 PR #940 有新提交',
+      '新增交付 PR #941',
+      '移除交付 PR #950',
       '新增 1 个附件',
       '新增证据：https://ci.example/run/1',
       '1 个 Agent/CI 验收项有变化',
@@ -166,7 +166,7 @@ describe('accepting a changed delivery as it is now', () => {
     const submission = (await getTask(projectId, id))?.submission;
     expect(submission).toMatchObject({
       state: 'stale',
-      changes: ['新增必需 PR #941'],
+      changes: ['新增交付 PR #941'],
     });
     expect(submission).not.toHaveProperty('submittedSnapshot');
     return submission!.currentVersion!;
@@ -270,10 +270,10 @@ describe('accepting a changed delivery as it is now', () => {
       )
       .get(id) as { summary: string; body: string; metadata: string };
     expect(event.summary).toContain('按当前内容通过了验收');
-    expect(event.body).toContain('新增必需 PR #941');
+    expect(event.body).toContain('新增交付 PR #941');
     expect(JSON.parse(event.metadata)).toMatchObject({
       acceptedCurrentVersion: true,
-      deliveryChanges: ['新增必需 PR #941'],
+      deliveryChanges: ['新增交付 PR #941'],
     });
   });
 

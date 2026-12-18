@@ -121,6 +121,21 @@ describe('Agent acceptance checklist API', () => {
       )
       .all() as Array<{ source: string; actor_id: string; kind: string }>;
     expect(events).toHaveLength(5);
+    // Summaries name the agent with its sponsor, spaced like other events.
+    expect(
+      database.sqlite
+        .prepare(
+          "SELECT summary FROM task_events WHERE kind LIKE 'acceptance.%' ORDER BY created_at, rowid",
+        )
+        .all()
+        .map((row) => (row as { summary: string }).summary),
+    ).toEqual([
+      'Alice 的 Alice / Codex 添加了验收条件',
+      'Alice 的 Alice / Codex 修改了验收条件',
+      'Alice 的 Alice / Codex 完成了验收条件',
+      'Alice 的 Alice / Codex 重新打开了验收条件',
+      'Alice 的 Alice / Codex 删除了验收条件',
+    ]);
     expect(events.every((event) => event.source === 'agent')).toBe(true);
     expect(
       events.every(

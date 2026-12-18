@@ -108,7 +108,7 @@ export function NotificationSettings({
       className="scroll-mt-20 rounded-[22px] border border-ink/10 bg-card p-5 sm:p-6"
     >
       <div>
-        <p className="text-xs text-ink-faint">Notifications</p>
+        <p className="text-xs text-ink-faint">群机器人</p>
         <h2 className="mt-1 text-xl font-semibold">机器人通知</h2>
         <p className="mt-2 text-xs leading-5 text-ink-subtle">
           卡片交给你（或你的 agent）、你被

@@ -1,3 +1,4 @@
+import { agentLabel } from '@/lib/task-turn';
 import {
   canMutateTask,
   recordAgentUpdate,
@@ -194,6 +195,7 @@ export async function runTaskCommand(
         actorName: agent.agentName,
         actorLogin: agent.userLogin,
         actorAvatarUrl: agent.userAvatarUrl,
+        summaryName: agentLabel(agent.userName, agent.agentName),
       }
     : userActivityActor(user);
   const collabActor = agent ? agentCollabActor(agent) : userCollabActor(user);

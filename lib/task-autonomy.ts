@@ -71,7 +71,7 @@ export async function autoAcceptIfEligible(projectId: string, taskId: string) {
   if (!task?.submission || task.submission.state !== 'pending') return false;
   const checks = [
     facts.verified_items ? `${facts.verified_items} 项 Agent/CI 验收` : '',
-    facts.required_prs ? `${facts.required_prs} 个必需 PR 已合并` : '',
+    facts.required_prs ? `${facts.required_prs} 个交付 PR 已合并` : '',
   ].filter(Boolean);
   try {
     const accepted = await updateTask(projectId, {

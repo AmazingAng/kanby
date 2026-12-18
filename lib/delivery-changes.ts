@@ -60,11 +60,11 @@ export function describeDeliveryChanges(
   );
   for (const [key, pr] of afterPrs) {
     const old = beforePrs.get(key);
-    if (!old) changes.push(`新增必需 PR #${pr[1]}`);
-    else if (old[2] !== pr[2]) changes.push(`必需 PR #${pr[1]} 有新提交`);
+    if (!old) changes.push(`新增交付 PR #${pr[1]}`);
+    else if (old[2] !== pr[2]) changes.push(`交付 PR #${pr[1]} 有新提交`);
   }
   for (const [key, pr] of beforePrs)
-    if (!afterPrs.has(key)) changes.push(`移除必需 PR #${pr[1]}`);
+    if (!afterPrs.has(key)) changes.push(`移除交付 PR #${pr[1]}`);
 
   const added = (a: string[] = [], b: string[] = []) =>
     b.filter((value) => !a.includes(value));

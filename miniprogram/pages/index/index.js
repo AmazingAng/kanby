@@ -451,7 +451,7 @@ Page({
               queueKey: item.review?.id || item.taskId,
               displayReason:
                 item.type === 'review'
-                  ? `阶段验收 · ${item.review?.title || ''}`
+                  ? `分阶段验收 · ${item.review?.title || ''}`
                   : item.type === 'mention'
                     ? item.mention?.by || '提到你'
                     : turnStateLabel(item) || '轮到你',

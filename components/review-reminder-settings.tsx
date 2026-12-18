@@ -77,7 +77,7 @@ export function ReviewReminderSettings() {
       className="scroll-mt-20 rounded-[22px] border border-ink/10 bg-card p-5 sm:p-6"
     >
       <div>
-        <p className="text-xs text-ink-faint">Acceptance reminders</p>
+        <p className="text-xs text-ink-faint">验收提醒</p>
         <h2 className="mt-1 text-xl font-semibold">验收提醒</h2>
         <p className="mt-2 text-xs leading-5 text-ink-subtle">
           有卡等你验收（或交付变化后等你重新提交）时，在 5 分钟、10 分钟、1

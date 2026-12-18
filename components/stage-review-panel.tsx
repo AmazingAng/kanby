@@ -129,11 +129,11 @@ export function StageReviewPanel(props: Props) {
   return (
     <section
       className="space-y-3 rounded-2xl border border-ink/10 p-4"
-      aria-label="阶段验收"
+      aria-label="分阶段验收"
     >
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-semibold">
-          阶段验收{' '}
+          分阶段验收{' '}
           <span className="text-ink-subtle">{reviews.length || ''}</span>
         </h3>
         {!props.shipped && (
@@ -142,7 +142,7 @@ export function StageReviewPanel(props: Props) {
             className={buttonClass}
             onClick={() => setOpen(!open)}
           >
-            {open ? '收起' : '发起阶段验收'}
+            {open ? '收起' : '发起分阶段验收'}
           </button>
         )}
       </div>

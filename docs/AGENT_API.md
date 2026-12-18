@@ -150,7 +150,7 @@ Anything in the delivery snapshot changing after submission (a required PR added
 removed or pushed, evidence, attachments, checklist results, the linked Issue)
 makes a pending submission `stale`. Task reads then add to `submission`:
 
-- `changes`: readable descriptions of what changed (for example `新增必需 PR #941`);
+- `changes`: readable descriptions of what changed (for example `新增交付 PR #941`);
 - `currentVersion`: a short version string when the changed snapshot is eligible
   for approval. If the GitHub Issue that triggered submission was reopened or
   unlinked, this field is omitted and the delivery needs a new submission.
