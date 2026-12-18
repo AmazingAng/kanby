@@ -219,7 +219,7 @@ export function WeixinSettings() {
       className="scroll-mt-20 rounded-[22px] border border-ink/10 bg-card p-5 sm:p-6"
     >
       <div>
-        <p className="text-xs text-ink-faint">WeChat</p>
+        <p className="text-xs text-ink-faint">微信</p>
         <h2 className="mt-1 text-xl font-semibold">微信通知（首选）</h2>
         <p className="mt-2 text-xs leading-5 text-ink-subtle">
           绑定你自己的微信。卡片轮到你或你的 agent、你被

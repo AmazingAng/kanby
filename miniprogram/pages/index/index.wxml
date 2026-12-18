@@ -107,7 +107,7 @@
           <button size="mini" wx:if="{{task.hasLongNote}}" class="text-action" bindtap="toggleDescription">{{descriptionExpanded ? '收起说明 −' : '展开完整说明 ＋'}}</button>
         </view>
         <view class="detail-section">
-          <view wx:if="{{reviews.length}}" class="section-label">阶段验收 · 开发继续</view>
+          <view wx:if="{{reviews.length}}" class="section-label">分阶段验收 · 开发继续</view>
           <view wx:for="{{reviews}}" wx:key="id" class="stage-review">
             <view class="section-header"><text>{{item.title}}</text><text class="caption">{{item.stateLabel}}</text></view>
             <view class="stage-scope">{{item.scope}}</view>

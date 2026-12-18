@@ -82,6 +82,8 @@ export type TaskActivityActor = {
   actorName: string;
   actorLogin: string;
   actorAvatarUrl: string | null;
+  /** How summaries name the actor: "Alice 的 codex" for an agent. */
+  summaryName?: string;
   /** system: Kanby itself, e.g. accepting a verified delivery on its own. */
   source?: 'user' | 'agent' | 'system';
 };
@@ -1646,7 +1648,7 @@ export async function createAcceptanceCriterion(
         kind: 'acceptance.created',
         ...actor,
         source: actor.source ?? 'user',
-        summary: `${actor.actorName} 添加了验收条件`,
+        summary: `${actor.summaryName ?? actor.actorName} 添加了验收条件`,
         body,
         createdAt: now,
       },
@@ -1939,8 +1941,8 @@ export async function updateAcceptanceCriterion(
         ...actor,
         source: actor.source ?? 'user',
         summary: completionChanged
-          ? `${actor.actorName}${nextCompleted ? '完成' : '重新打开'}了验收条件`
-          : `${actor.actorName} 修改了验收条件`,
+          ? `${actor.summaryName ?? actor.actorName} ${nextCompleted ? '完成' : '重新打开'}了验收条件`
+          : `${actor.summaryName ?? actor.actorName} 修改了验收条件`,
         body: nextBody,
         ...(verifier
           ? {
@@ -2054,7 +2056,7 @@ export async function deleteAcceptanceCriterion(
         kind: 'acceptance.deleted',
         ...actor,
         source: actor.source ?? 'user',
-        summary: `${actor.actorName} 删除了验收条件`,
+        summary: `${actor.summaryName ?? actor.actorName} 删除了验收条件`,
         body: current.body,
         createdAt: now,
       },

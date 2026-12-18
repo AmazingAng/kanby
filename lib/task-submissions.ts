@@ -201,7 +201,7 @@ function inactivePullRequestsError() {
   return new TaskSubmissionError(
     409,
     'required_pull_requests_inactive',
-    '必需 PR 必须为打开或已合并状态，请检查已关闭或无法读取的 PR',
+    '交付 PR 必须为打开或已合并状态，请检查已关闭或无法读取的 PR',
   );
 }
 
@@ -498,7 +498,7 @@ async function submitTask(input: SubmissionInput, source: SubmissionSource) {
     throw new TaskSubmissionError(
       409,
       'delivery_evidence_required',
-      '请提供交付证据、上传产物或关联必需 PR',
+      '请提供交付证据、上传产物或关联交付 PR',
     );
   if (snapshot.pullRequests.some(([, , head]) => !head))
     throw new TaskSubmissionError(

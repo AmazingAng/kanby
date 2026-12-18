@@ -1640,7 +1640,7 @@ export function KanbanApp({
             : editedTask.acceptanceCriteria?.some((item) => !item.completed)
               ? '还有验收项未完成。'
               : editedStageReviewsIncomplete > 0
-                ? `还有 ${editedStageReviewsIncomplete} 个必需阶段验收未通过。`
+                ? `还有 ${editedStageReviewsIncomplete} 个必需的分阶段验收未通过。`
                 : (editedTask.githubLinks ?? []).some(
                       (link) =>
                         link.kind === 'pull_request' &&
@@ -1648,7 +1648,7 @@ export function KanbanApp({
                         link.state !== 'open' &&
                         link.state !== 'merged',
                     )
-                  ? '必需 PR 必须为打开或已合并状态。'
+                  ? '交付 PR 必须为打开或已合并状态。'
                   : null;
   const approvalBlocked = approvalBlockedReason !== null;
   const reviewVersionChanged =
@@ -2182,6 +2182,24 @@ export function KanbanApp({
     setNewTurnUserId('');
     setComposer(column);
   }
+
+  const closeComposers = useEffectEvent(() => {
+    if (composer) changeTaskComposer(null);
+    else setProjectComposerOpen(false);
+  });
+  const composerOpen = composer !== null || projectComposerOpen;
+  useEffect(() => {
+    if (!composerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      // A native select or IME composition handles its own Escape.
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing)
+        return;
+      event.preventDefault();
+      closeComposers();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [composerOpen]);
 
   async function addTask(event: React.SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -4533,7 +4551,7 @@ export function KanbanApp({
                     <div className="flex items-center justify-between gap-3 px-1 pb-1">
                       <p className="text-xs font-semibold">GitHub 最近动态</p>
                       <Link
-                        href={`/settings?project=${encodeURIComponent(activeProjectId ?? '')}`}
+                        href={`/settings?project=${encodeURIComponent(activeProjectId ?? '')}#github`}
                         className="rounded-lg px-2 py-1 text-xs text-ink-subtle hover:bg-ink/5"
                       >
                         设置
@@ -4772,7 +4790,10 @@ export function KanbanApp({
             <div className="mb-5 flex items-center justify-between">
               <div>
                 <p className="text-xs text-ink-faint">新的工作空间</p>
-                <h2 className="mt-1 text-xl font-semibold tracking-tight">
+                <h2
+                  id="project-composer-title"
+                  className="mt-1 text-xl font-semibold tracking-tight"
+                >
                   创建项目
                 </h2>
               </div>
@@ -6553,7 +6574,7 @@ export function KanbanApp({
                               />
                               {!editedTask?.githubLink && (
                                 <Link
-                                  href={`/settings?project=${encodeURIComponent(activeProjectId ?? '')}`}
+                                  href={`/settings?project=${encodeURIComponent(activeProjectId ?? '')}#github`}
                                   className="inline-flex items-center gap-1 text-[10px] font-medium text-ink-subtle hover:text-ink"
                                 >
                                   先在设置中启用仓库{' '}
@@ -6967,7 +6988,10 @@ export function KanbanApp({
                   添加到 ·{' '}
                   {columns.find((column) => column.id === composer)?.title}
                 </p>
-                <h2 className="mt-1 text-xl font-semibold tracking-tight">
+                <h2
+                  id="task-composer-title"
+                  className="mt-1 text-xl font-semibold tracking-tight"
+                >
                   下一件要做的事
                 </h2>
               </div>
@@ -7107,17 +7131,22 @@ export function KanbanApp({
                   <option value="" disabled>
                     请选择原因
                   </option>
-                  {archiveReasons
-                    .filter(
-                      (reason) =>
-                        reason !== 'accepted' ||
-                        archiveTarget.task.status === 'shipped',
-                    )
-                    .map((reason) => (
-                      <option value={reason} key={reason}>
+                  {archiveReasons.map((reason) => {
+                    // Only a shipped card can be archived as accepted.
+                    const unavailable =
+                      reason === 'accepted' &&
+                      archiveTarget.task.status !== 'shipped';
+                    return (
+                      <option
+                        value={reason}
+                        key={reason}
+                        disabled={unavailable}
+                      >
                         {archiveReasonLabels[reason]}
+                        {unavailable ? '（通过验收后可选）' : ''}
                       </option>
-                    ))}
+                    );
+                  })}
                 </select>
                 {archiveError && (
                   <p role="alert" className="text-xs text-destructive">

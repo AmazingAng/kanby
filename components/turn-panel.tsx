@@ -259,7 +259,7 @@ function TurnQueueCard({
   const note = card.decision ? null : card.turn?.note || card.mention?.body;
   const description =
     card.type === 'review'
-      ? `阶段验收 · ${card.review?.title ?? ''}`
+      ? `分阶段验收 · ${card.review?.title ?? ''}`
       : card.type === 'resubmit'
         ? `${card.submission?.agentName ? `你的 ${card.submission.agentName} 提交的` : '你提交的'}交付已变化 · 待重新提交`
         : card.type === 'mention'

@@ -15,112 +15,7 @@ import type { TeamMetrics } from '@/lib/team-metrics';
 import type { sessionReport } from '@/lib/interaction-sessions-report';
 
 type SessionReport = Awaited<ReturnType<typeof sessionReport>>;
-type ReportPreferences = {
-  daily: boolean;
-  weekly: boolean;
-  lastDay: string | null;
-  lastStatus: 'sending' | 'sent' | 'failed' | null;
-};
-type WeChatReports = { preferences: ReportPreferences; connected: boolean };
 
-function WeChatReportSettings({ projectId }: { projectId: string }) {
-  const endpoint = `/api/weixin/reports?${new URLSearchParams({ projectId })}`;
-  const [settings, setSettings] = useState<WeChatReports | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(endpoint, { cache: 'no-store', signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('无法读取微信订阅设置');
-        const data = (await response.json()) as WeChatReports;
-        if (!controller.signal.aborted) setSettings(data);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError('无法读取微信订阅设置');
-      });
-    return () => controller.abort();
-  }, [endpoint]);
-
-  async function update(kind: 'daily' | 'weekly', value: boolean) {
-    if (!settings) return;
-    setSaving(true);
-    setError('');
-    const { daily, weekly } = settings.preferences;
-    try {
-      const response = await fetch(endpoint, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ daily, weekly, [kind]: value }),
-      });
-      if (!response.ok) throw new Error('Could not save preferences');
-      setSettings((await response.json()) as WeChatReports);
-    } catch {
-      setError('微信订阅保存失败，请重试。');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const statuses = {
-    sending: '发送中或待确认',
-    sent: '已发送',
-    failed: '发送失败',
-  };
-  return (
-    <fieldset className="space-y-2 rounded-lg border p-3 text-sm">
-      <legend className="px-1 font-medium">微信报告订阅</legend>
-      <p className="text-xs text-ink-subtle">
-        北京时间每天 09:00 开始发送，可同时订阅两份报告。
-      </p>
-      {settings ? (
-        <>
-          {!settings.connected && (
-            <p className="text-xs text-ink-subtle">
-              请在个人设置里连接微信通知。
-            </p>
-          )}
-          <div className="flex flex-wrap gap-x-4 gap-y-2">
-            {(
-              [
-                ['daily', '日报 · 昨日'],
-                ['weekly', '周报 · 最近七个完整自然日'],
-              ] as const
-            ).map(([kind, label]) => (
-              <label key={kind} className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={settings.preferences[kind]}
-                  disabled={
-                    saving ||
-                    (!settings.connected && !settings.preferences[kind])
-                  }
-                  onChange={(event) =>
-                    void update(kind, event.currentTarget.checked)
-                  }
-                />
-                {label}
-              </label>
-            ))}
-          </div>
-          {settings.preferences.lastStatus && (
-            <p className="text-xs text-ink-subtle">
-              最近发送 {settings.preferences.lastDay} ·{' '}
-              {statuses[settings.preferences.lastStatus]}
-            </p>
-          )}
-        </>
-      ) : (
-        !error && <p className="text-xs text-ink-subtle">正在读取订阅设置…</p>
-      )}
-      {error && (
-        <p role="alert" className="text-xs text-red-700">
-          {error}
-        </p>
-      )}
-    </fieldset>
-  );
-}
 function waitDuration(ms: number) {
   const minutes = Math.floor(ms / 60_000);
   if (ms > 0 && minutes === 0) return '不足 1 分钟';
@@ -239,10 +134,16 @@ export function TeamMetricsDialog({
         <DialogHeader>
           <DialogTitle>{projectName} · 团队交付</DialogTitle>
           <DialogDescription>
-            按顶层任务统计，子任务不重复计数。任务数量不代表工作难度、工时或个人绩效。
+            看团队在一段时间里交付了什么、在哪里等待。日报和周报可以在{' '}
+            <a
+              href={`/settings?project=${encodeURIComponent(projectId)}#notifications`}
+              className="underline underline-offset-2 hover:text-ink"
+            >
+              设置 · 通知
+            </a>{' '}
+            里订阅到微信。
           </DialogDescription>
         </DialogHeader>
-        {open && <WeChatReportSettings key={projectId} projectId={projectId} />}
         <form
           className="flex flex-wrap items-end gap-3"
           onSubmit={(e) => {
@@ -312,9 +213,6 @@ export function TeamMetricsDialog({
                 detail={`期末仍有 ${waitReport.waitTime.pendingExternal} 个外部依赖`}
               />
             </div>
-            <p className="text-xs text-ink-subtle">
-              只累计已记录的会话等待。并行会话分别计时，跨周等待只计本期。
-            </p>
             {waitReport.waitAverages && (
               <div className="grid gap-3 sm:grid-cols-2">
                 {(
@@ -384,9 +282,6 @@ export function TeamMetricsDialog({
                 detail={`${report.team.memberEquivalents.toFixed(2)} 个成员周期，含零产出成员`}
               />
             </div>
-            <p className="text-sm text-ink-subtle">
-              计划分母固定为期初未完成、当时截止日在本期的任务；后续改期或归档不会缩小分母。交付指看板完成，不等同于生产上线。
-            </p>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <caption className="mb-2 text-left font-medium">
@@ -415,9 +310,6 @@ export function TeamMetricsDialog({
                 </p>
               )}
             </div>
-            <p className="text-xs text-ink-subtle">
-              按成员在本期内的在组时长折算参与周期；多人负责的任务按完成时负责人平分，后续转交不改写归属。
-            </p>
             <div className="rounded-lg border p-3 text-sm leading-7">
               <p>数据质量（截至统计截止时刻）</p>
               <p>
@@ -452,6 +344,26 @@ export function TeamMetricsDialog({
             </div>
           </>
         )}
+        <details className="rounded-lg border p-3 text-xs leading-6 text-ink-subtle">
+          <summary className="cursor-pointer font-medium text-ink">
+            口径说明
+          </summary>
+          <ul className="mt-2 list-disc space-y-1 pl-4">
+            <li>
+              按顶层任务统计，子任务不重复计数。任务数量不代表工作难度、工时或个人绩效。
+            </li>
+            <li>
+              计划分母固定为期初未完成、当时截止日在本期的任务；后续改期或归档不会缩小分母。交付指看板完成，不等同于生产上线。
+            </li>
+            <li>
+              按成员在本期内的在组时长折算参与周期；多人负责的任务按完成时负责人平分，后续转交不改写归属。
+            </li>
+            <li>
+              Agent
+              等待只累计已记录的会话等待。并行会话分别计时，跨周等待只计本期。
+            </li>
+          </ul>
+        </details>
       </DialogContent>
     </Dialog>
   );

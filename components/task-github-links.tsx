@@ -32,7 +32,7 @@ export function TaskGitHubLinks({
   const groups = [
     { title: 'Issue', links: links.filter((link) => link.kind === 'issue') },
     {
-      title: '必需 PR',
+      title: '交付 PR',
       links: links.filter(
         (link) =>
           link.kind === 'pull_request' && link.deliveryRole !== 'reference',
@@ -113,7 +113,7 @@ export function TaskGitHubLinks({
                             onRoleChange(link.url, target.value);
                         }}
                       >
-                        <option value="required">必需 PR</option>
+                        <option value="required">交付 PR</option>
                         <option value="reference">参考 PR</option>
                       </select>
                     )}
@@ -153,7 +153,7 @@ export function TaskGitHubLinks({
                 if (isGitHubDeliveryRole(target.value)) setRole(target.value);
               }}
             >
-              <option value="required">必需 PR</option>
+              <option value="required">交付 PR</option>
               <option value="reference">参考 PR</option>
             </select>
           )}
@@ -174,7 +174,7 @@ export function TaskGitHubLinks({
         </div>
         {isPullRequest && (
           <p className="text-xs text-ink-subtle">
-            必需 PR 打开或已合并时可提交验收。
+            交付 PR 打开或已合并时可提交验收。
           </p>
         )}
       </div>
