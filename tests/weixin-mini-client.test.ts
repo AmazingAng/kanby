@@ -1130,6 +1130,10 @@ describe('mini screenshot evidence picker', () => {
       await instance.collectEvidence(instance.requestContext(), task, {}),
     ).toBe('正常\nattachment:a\nattachment:b');
     expect(upload).toHaveBeenCalledWith('p', 't', 'a');
+    // Pick from the album only, so no camera permission is requested.
+    expect(wx.chooseMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceType: ['album'] }),
+    );
     expect(wx.hideLoading).toHaveBeenCalled();
 
     wx.showActionSheet.mockClear();
