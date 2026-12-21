@@ -711,7 +711,8 @@ Page({
         wx.chooseMedia({
           count: 9,
           mediaType: ['image'],
-          sourceType: ['album', 'camera'],
+          // Album only: screenshots already live there, and no camera access is requested.
+          sourceType: ['album'],
           sizeType: ['compressed'],
           success: (result) => resolve(result.tempFiles || []),
           fail: () => resolve([]),
