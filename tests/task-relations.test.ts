@@ -200,6 +200,19 @@ it('deduplicates symmetric relations, fences inverse fixes and removes from eith
       message: expect.stringContaining('只能在 KANBY-196 上解除'),
     },
   });
+  // Changing the fix to another kind from the fixed card names it too.
+  for (const remove of [false, true]) {
+    const other = await link('KANBY-196', 'related', remove, 'KANBY-157');
+    expect(other.status).toBe(remove ? 400 : 409);
+    expect(await other.json()).toMatchObject({
+      error: {
+        code: 'relation_direction',
+        message: expect.stringContaining(
+          `只能在 KANBY-196 上${remove ? '解除' : '修改'}`,
+        ),
+      },
+    });
+  }
   expect((await read(157))?.relations).toHaveLength(1);
   expect((await link('KANBY-157')).status).toBe(409);
   const pair = await Promise.all([
