@@ -372,11 +372,39 @@ function preflight() {
   ].filter((file) => existsSync(join(process.cwd(), file)));
   const problems = preflightProblems({ status, head, originMain, envFiles });
   if (problems.length) throw new Error(`Preflight: ${problems.join('; ')}`);
-  return head.slice(0, 7);
+  return head;
+}
+
+/**
+ * Tell Kanby which commit production now runs, so cards mark their merged
+ * delivery PRs as live. Only with an explicit KANBY_TOKEN (the Kanby
+ * project's agent), never a stored CLI login that may belong to another
+ * project. A failure here never fails the release.
+ */
+function recordRelease(commit) {
+  if (!process.env.KANBY_TOKEN) {
+    log('kanby: KANBY_TOKEN not set; release not recorded on cards');
+    return;
+  }
+  const result = run(process.execPath, [
+    'packages/cli/bin/kanby.js',
+    'deploy',
+    'record',
+    '--env',
+    'production',
+    '--commit',
+    commit,
+  ]);
+  log(
+    result.status === 0
+      ? `kanby: ${result.output.trim()}`
+      : `warning: kanby deploy record failed (${result.output.trim().slice(-300)}); rerun it by hand`,
+  );
 }
 
 async function deploy({ production, skipGauntlet }) {
-  const source = preflight();
+  const head = preflight();
+  const source = head.slice(0, 7);
   log(`releasing ${source}`);
   if (!skipGauntlet) run('npm', ['run', 'gauntlet'], { inherit: true });
   await migrate('preview');
@@ -405,6 +433,7 @@ async function deploy({ production, skipGauntlet }) {
   fixSchedules();
   await smoke('production');
   log(`released ${source} as ${artifact}`);
+  recordRelease(head);
 }
 
 async function main() {

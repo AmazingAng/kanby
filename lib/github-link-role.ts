@@ -25,3 +25,36 @@ export function mapGitHubLinkRole(row: {
       ? { primaryIssue: true }
       : {};
 }
+
+/** Production release state of a linked PR (`gtl` is github_task_links). */
+export const linkedReleaseColumns = `(SELECT pr.commit_sha FROM github_released_items ri JOIN project_releases pr ON pr.id = ri.release_id
+  WHERE gtl.kind = 'pull_request' AND ri.project_id = gtl.project_id AND ri.repository_id = gtl.repository_id
+    AND ri.item_number = gtl.item_number AND ri.environment = 'production') AS release_commit,
+(SELECT pr.released_at FROM github_released_items ri JOIN project_releases pr ON pr.id = ri.release_id
+  WHERE gtl.kind = 'pull_request' AND ri.project_id = gtl.project_id AND ri.repository_id = gtl.repository_id
+    AND ri.item_number = gtl.item_number AND ri.environment = 'production') AS released_at,
+(gtl.kind = 'pull_request' AND EXISTS (SELECT 1 FROM project_releases tracked WHERE tracked.project_id = gtl.project_id
+  AND tracked.repository_id = gtl.repository_id AND tracked.environment = 'production')) AS release_tracked`;
+
+export function mapLinkRelease(row: {
+  kind: 'issue' | 'pull_request';
+  release_commit?: string | null;
+  released_at?: number | null;
+  release_tracked?: number | null;
+}): {
+  release?: { commit: string; releasedAt: number };
+  releaseTracked?: true;
+} {
+  if (row.kind !== 'pull_request') return {};
+  return {
+    ...(row.release_tracked ? { releaseTracked: true as const } : {}),
+    ...(row.release_commit && row.released_at
+      ? {
+          release: {
+            commit: row.release_commit,
+            releasedAt: Number(row.released_at),
+          },
+        }
+      : {}),
+  };
+}

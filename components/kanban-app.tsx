@@ -158,6 +158,7 @@ import { ScreenshotEvidence } from '@/components/screenshot-evidence';
 import { imageFiles, prepareScreenshot } from '@/lib/screenshot-file';
 import { agentOwnerHint } from '@/components/agent-owner-editor';
 import { CardDetails } from '@/components/card-details';
+import { awaitingRelease, releaseLabel } from '@/lib/release-label';
 import { HandoffEditor } from '@/components/handoff-editor';
 import { foldActivity } from '@/lib/activity-fold';
 import type { TaskAgentOwner } from '@/lib/task-agent-owner';
@@ -892,6 +893,7 @@ function TaskCardBody({
   const issueCount = githubLinks.length - pullRequestCount;
   const githubSummary = [
     pullRequestCount ? `${pullRequestCount} PR` : '',
+    awaitingRelease(githubLinks) ? '待上线' : '',
     issueCount ? `${issueCount} Issue` : '',
   ]
     .filter(Boolean)
@@ -5605,6 +5607,9 @@ export function KanbanApp({
                                   : link.state === 'closed'
                                     ? '已关闭'
                                     : '未合并'}
+                                {releaseLabel(link)
+                                  ? ` · ${releaseLabel(link)}`
+                                  : ''}
                                 {link.ciStatus
                                   ? ` · CI ${isFailingCiStatus(link.ciStatus) ? '失败' : link.ciStatus === 'success' ? '通过' : link.ciStatus}`
                                   : ''}

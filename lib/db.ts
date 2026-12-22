@@ -24,7 +24,9 @@ import {
 } from '@/lib/task-brief-row';
 import {
   linkedGitHubRoleColumns,
+  linkedReleaseColumns,
   mapGitHubLinkRole,
+  mapLinkRelease,
   type GitHubDeliveryRole,
 } from '@/lib/github-link-role';
 import { env } from 'cloudflare:workers';
@@ -152,6 +154,10 @@ export type TaskGitHubLinkRecord = {
   headSha?: string;
   deliveryRole?: GitHubDeliveryRole;
   primaryIssue?: boolean;
+  /** Production release that first carried this merged PR. */
+  release?: { commit: string; releasedAt: number };
+  /** The project records production releases for this PR's repository. */
+  releaseTracked?: boolean;
 };
 
 export type AttachmentPurpose = 'file' | 'report';
@@ -291,6 +297,9 @@ type TaskGitHubLinkRow = {
   head_sha: string | null;
   delivery_role: GitHubDeliveryRole;
   primary_issue: number;
+  release_commit: string | null;
+  released_at: number | null;
+  release_tracked: number | null;
 };
 
 type DbBindings = { DB?: D1Database };
@@ -471,6 +480,7 @@ function mapTaskGitHubLink(row: TaskGitHubLinkRow): TaskGitHubLinkRecord {
       ? { headSha: row.head_sha }
       : {}),
     ...mapGitHubLinkRole(row),
+    ...mapLinkRelease(row),
   };
 }
 
@@ -959,7 +969,7 @@ export async function listTasks(
       .all<TaskAssigneeRow>(),
     db
       .prepare(
-        `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.head_sha, ${linkedGitHubRoleColumns}
+        `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.head_sha, ${linkedGitHubRoleColumns}, ${linkedReleaseColumns}
        FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.project_id = ? AND gtl.task_id IN (${visibleIds})
        ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
       )
@@ -2707,7 +2717,7 @@ async function hydrateTask(
             .all<TaskAssigneeRow>(),
       db
         .prepare(
-          `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.head_sha, ${linkedGitHubRoleColumns}
+          `SELECT gtl.task_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.head_sha, ${linkedGitHubRoleColumns}, ${linkedReleaseColumns}
      FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id WHERE gtl.task_id = ? AND gtl.project_id = ?
      ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
         )
