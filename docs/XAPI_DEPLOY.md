@@ -55,10 +55,16 @@ escaped newlines in the GitHub PEM first. Keep recovery and migration flags
 `wrangler d1 migrations apply --remote`. xAPI applies each file in `drizzle/`
 that is missing from the remote `d1_migrations` ledger and records its SHA-256,
 so it never edits a file that is already applied. A transport error resumes
-after the last file with a remote receipt (up to eight attempts, backing off
-from 2 to 30 seconds) instead of starting over; a file that committed comes
-back as `ALREADY_APPLIED`. SQL errors stop the run for inspection. The command
+after the last file with a remote receipt instead of starting over; a file
+that committed comes back as `ALREADY_APPLIED`. Receipts are matched by bare
+file name and counted once. It keeps resuming while each run confirms new
+files, and stops after six consecutive runs that confirm nothing (backing off
+from 2 to 30 seconds). SQL errors stop the run for inspection. The command
 builds once first when `dist/server/wrangler.json` is missing.
+
+When `workers push` reports `worker_artifact_confirmation_pending`, the release
+polls `workers upload-status` until the upload is `READY` (up to 10 minutes)
+and pushes again, which reuses the same immutable artifact.
 
 Migrations run before the new code. Old code keeps serving while they run, so
 each migration must keep it working: add tables, columns, indexes and triggers;

@@ -3,8 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   isRetryableFailure,
   lastJson,
+  migrationName,
   parseArgs,
+  pendingUpload,
   preflightProblems,
+  recordReceipts,
   remainingMigrations,
   resumeConfigs,
   retryDelayMs,
@@ -63,6 +66,57 @@ describe('xapi release tooling', () => {
       }),
     ).toThrow(/Unexpected status/);
     expect(() => summarizeMigrations({})).toThrow(/receipts/);
+  });
+
+  it('matches receipts by bare file name and counts each file once', () => {
+    expect(
+      migrationName('../xapi-resume-migrations/0020_weixin_mini.sql'),
+    ).toBe('0020_weixin_mini.sql');
+    expect(migrationName('drizzle\\0021_pilot')).toBe('0021_pilot.sql');
+    expect(
+      summarizeMigrations({
+        completed: [
+          { name: 'drizzle/0045.sql', status: 'ALREADY_APPLIED', remote: true },
+        ],
+      }).already,
+    ).toEqual(['0045.sql']);
+    const files = ['0001.sql', '0002.sql', '0003.sql'];
+    const state = { applied: new Set<string>(), already: new Set<string>() };
+    expect(
+      recordReceipts(files, state, {
+        applied: ['0002.sql'],
+        already: ['0001.sql', '0001.sql', 'other.sql'],
+      }),
+    ).toBe(2);
+    // A resumed run that repeats confirmed files makes no progress.
+    expect(
+      recordReceipts(files, state, {
+        applied: [],
+        already: ['0001.sql', '0002.sql'],
+      }),
+    ).toBe(0);
+    expect(state.applied.size + state.already.size).toBe(2);
+    expect(
+      remainingMigrations(files, [...state.applied, ...state.already]),
+    ).toEqual(['0003.sql']);
+  });
+
+  it('waits only for an unresolved artifact confirmation', () => {
+    expect(
+      pendingUpload({
+        error: 'Worker Artifact confirmation is unresolved',
+        detail: {
+          errorCode: 'worker_artifact_confirmation_pending',
+          uploadId: 'u1',
+        },
+      }),
+    ).toBe('u1');
+    expect(
+      pendingUpload({
+        detail: { errorCode: 'worker_build_failed', uploadId: 'u1' },
+      }),
+    ).toBeNull();
+    expect(pendingUpload({ error: 'fetch failed' })).toBeNull();
   });
 
   it('retries transport failures but never SQL errors', () => {
