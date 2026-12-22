@@ -50,6 +50,7 @@ beforeEach(() => {
   applyMigrationFile(db, '0051_task_relations.sql');
   applyMigrationFile(db, '0052_open_cards_have_a_turn.sql');
   applyMigrationFile(db, '0053_screenshot_evidence.sql');
+  applyMigrationFile(db, '0055_releases.sql');
 });
 afterEach(() => db.close());
 const read = (n: number) => getTaskById(project, 'task-' + n);

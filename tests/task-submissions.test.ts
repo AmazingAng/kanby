@@ -1655,6 +1655,7 @@ describe('agent submission and human acceptance', () => {
     applyMigrationFile(db, '0051_task_relations.sql');
     applyMigrationFile(db, '0052_open_cards_have_a_turn.sql');
     applyMigrationFile(db, '0053_screenshot_evidence.sql');
+    applyMigrationFile(db, '0055_releases.sql');
     expect((await getTask(projectId, id))?.submission).toMatchObject({
       id: 'old-snapshot',
       state: 'stale',
@@ -1740,6 +1741,7 @@ describe('agent submission and human acceptance', () => {
       '0051_task_relations.sql',
       '0052_open_cards_have_a_turn.sql',
       '0053_screenshot_evidence.sql',
+      '0055_releases.sql',
     ]) {
       const sql = await import('node:fs/promises').then((fs) =>
         fs.readFile(`drizzle/${file}`, 'utf8'),

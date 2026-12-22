@@ -6,6 +6,7 @@ import { GitBranch, LoaderCircle, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { TaskGitHubLinkRecord } from '@/lib/db';
+import { releaseLabel } from '@/lib/release-label';
 import {
   isGitHubDeliveryRole,
   type GitHubDeliveryRole,
@@ -99,6 +100,7 @@ export function TaskGitHubLinks({
                             ? '未关闭'
                             : link.state}
                     </span>
+                    {releaseLabel(link) && <span>{releaseLabel(link)}</span>}
                     {link.ciStatus && <span>CI {link.ciStatus}</span>}
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">

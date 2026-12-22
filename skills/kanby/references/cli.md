@@ -374,3 +374,7 @@ Use `--type task|feature|bug|improvement` and `--priority P0|P1|P2|P3|none`. Onl
 In CLI 0.20, deploy the matching API before upgrading the CLI. Retry the same `task classify` command with the same `--idempotency-key`. Use a new key for a new edit. To remove a fix, run `task relate <fix> --fixes <source> --remove` on the fixing card.
 
 `task.relatedContext` in `context --json` summarizes up to 24 linked cards and immediate feature parents with up to three recent PRs each. On a parent, `via` lists the child refs and link directions. `task.relatedQuality` counts unique outstanding work across the full set, including cards beyond the excerpt limit. Verify current details on the referenced card when needed. With an older server, inspect the returned task before retrying creation.
+
+## Record a release (CLI 0.22)
+
+After deploying, run `kanby deploy record --env production [--commit <rev>] [--repo owner/name]` in the repository with the project's Agent Token. It marks the merged PRs on the project's cards that the deployed commit contains as live, so their cards show "已上线 <commit>" instead of "待上线". `kanby deploy pending --env production` lists merged PRs not yet live. Recording a release does not submit or approve a card; submit for acceptance after the change is live. In `task context`, a PR line shows `live <commit>` or `not live yet`.

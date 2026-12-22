@@ -1,6 +1,8 @@
 import {
   linkedGitHubRoleColumns,
+  linkedReleaseColumns,
   mapGitHubLinkRole,
+  mapLinkRelease,
   type GitHubDeliveryRole,
 } from '@/lib/github-link-role';
 import { isFailingCiStatus } from '@/lib/github-ci';
@@ -59,6 +61,8 @@ export type GitHubTaskLinkRecord = {
   ciStatus: string | null;
   deliveryRole?: GitHubDeliveryRole;
   primaryIssue?: boolean;
+  release?: { commit: string; releasedAt: number };
+  releaseTracked?: boolean;
   updatedAt: number;
 };
 
@@ -568,7 +572,7 @@ export async function listGitHubTaskLinks(projectId: string, taskId: string) {
   await ensureSchema();
   const row = await database()
     .prepare(
-      `SELECT gtl.task_id, gtl.repository_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.updated_at, ${linkedGitHubRoleColumns}
+      `SELECT gtl.task_id, gtl.repository_id, gr.full_name, gtl.kind, gtl.item_number, gtl.url, gtl.title, gtl.state, gtl.ci_status, gtl.updated_at, ${linkedGitHubRoleColumns}, ${linkedReleaseColumns}
      FROM github_task_links gtl JOIN github_repositories gr ON gr.id = gtl.repository_id
      WHERE gtl.project_id = ? AND gtl.task_id = ?
      ORDER BY (gtl.kind = 'pull_request') DESC, gtl.updated_at DESC, gtl.repository_id, gtl.item_number`,
@@ -587,6 +591,9 @@ export async function listGitHubTaskLinks(projectId: string, taskId: string) {
       delivery_role: GitHubDeliveryRole;
       primary_issue: number;
       updated_at: number;
+      release_commit: string | null;
+      released_at: number | null;
+      release_tracked: number | null;
     }>();
   return row.results.map(
     (row): GitHubTaskLinkRecord => ({
@@ -600,6 +607,7 @@ export async function listGitHubTaskLinks(projectId: string, taskId: string) {
       state: row.state,
       ciStatus: row.ci_status,
       ...mapGitHubLinkRole(row),
+      ...mapLinkRelease(row),
       updatedAt: Number(row.updated_at),
     }),
   );

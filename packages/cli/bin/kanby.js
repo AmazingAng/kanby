@@ -4,6 +4,7 @@ import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { deployCommand } from './deploy.js';
 import { runnerCommand } from './runner.js';
 import { sessionCommand } from './session.js';
 import {
@@ -34,6 +35,11 @@ function githubLinksText(task) {
           ? `${link.repository}#${link.number}`
           : link.url,
         link.state,
+        link.release
+          ? `live ${link.release.commit.slice(0, 7)}`
+          : link.state === 'merged' && link.releaseTracked
+            ? 'not live yet'
+            : null,
         link.ciStatus ? `CI ${link.ciStatus}` : null,
       ].filter(Boolean);
       return `- ${label}: ${details.join(' · ')}${details[0] !== link.url ? ` — ${link.url}` : ''}`;
@@ -602,6 +608,9 @@ Usage:
   kanby project list [--json]
   kanby report --from YYYY-MM-DD --to YYYY-MM-DD [--timezone Asia/Shanghai] [--json]
   kanby activity [--task <ref>] [--cursor <cursor>] [--limit 1..50] [--json]
+  kanby deploy record --env <name> [--commit <rev>] [--repo owner/name] [--json]
+                     (run in the repository after a release: marks the merged PRs it contains as live)
+  kanby deploy pending [--env <name>] [--json]   (merged PRs on cards not yet live there)
   kanby session start --client <name> [--id <uuid>] [--task <ref>] [--context <label>] [--json]
   kanby session get|events <session-id> [--json]
   kanby session list [--task <ref>] [--member <id>] [--cursor <cursor>] [--json]
@@ -686,6 +695,10 @@ async function main() {
   }
   if (group === 'session' && !ownArgs.includes('--help')) {
     await sessionCommand(args.slice(1), api);
+    return;
+  }
+  if (group === 'deploy' && !ownArgs.includes('--help')) {
+    await deployCommand(args.slice(args.indexOf('deploy') + 1), api);
     return;
   }
   if (has('version')) {
