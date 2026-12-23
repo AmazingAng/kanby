@@ -206,6 +206,7 @@ import {
   shouldInsertAfter,
 } from '@/lib/task-dnd';
 import { isFailingCiStatus } from '@/lib/github-ci';
+import { projectIdHint, rememberProjectIds } from '@/lib/project-hint';
 import {
   parseTaskDueDate,
   serializeTaskDueDate,
@@ -1386,6 +1387,16 @@ function LoginScreen({ returnTo = '/' }: { returnTo?: string }) {
   );
 }
 
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function fetchTaskActivity(projectId: string, taskId: string) {
+  return fetch(
+    `/api/task-events?projectId=${encodeURIComponent(projectId)}&taskId=${encodeURIComponent(taskId)}`,
+    { cache: 'no-store' },
+  );
+}
+
 export function KanbanApp({
   mode,
   initialProjectSlug,
@@ -1433,6 +1444,23 @@ export function KanbanApp({
     };
   });
   const pendingDeepLink = useRef(initialTaskLink.reference);
+  // The slug hint's project ID, and the one /api/projects confirmed.
+  const hintedProjectId = useRef<string | null>(null);
+  const confirmedProjectId = useRef<string | null>(null);
+  // The linked card's activity, requested alongside the board's first feeds.
+  const prefetchedActivity = useRef<{
+    projectId: string;
+    taskId: string;
+    response: Promise<Response>;
+  } | null>(null);
+  const prefetchDeepLinkedActivity = useEffectEvent((projectId: string) => {
+    const taskId = initialTaskLink.reference;
+    // Only full card IDs (the inbox's links); a KANBY-n needs the card list.
+    if (!taskId || initialTaskLink.archive || !uuidPattern.test(taskId)) return;
+    const response = fetchTaskActivity(projectId, taskId);
+    response.catch(() => {});
+    prefetchedActivity.current = { projectId, taskId, response };
+  });
   const [composer, setComposer] = useState<ColumnId | null>(null);
   const [newType, setNewType] = useState('task');
   const [newPriority, setNewPriority] = useState('');
@@ -1684,6 +1712,18 @@ export function KanbanApp({
   useEffect(() => {
     if (isDemo) return;
     let cancelled = false;
+    // Start the board's own feeds now; the project list confirms the ID.
+    const hinted = projectIdHint(initialProjectSlug);
+    hintedProjectId.current = hinted;
+    if (hinted) {
+      prefetchDeepLinkedActivity(hinted);
+      queueMicrotask(() => {
+        if (!cancelled) setActiveProjectId((current) => current ?? hinted);
+      });
+    }
+    const projectsRequest = fetch('/api/projects', { cache: 'no-store' });
+    // Mark the rejection handled; it is rethrown below only when used.
+    projectsRequest.catch(() => {});
     fetch('/api/auth/session', { cache: 'no-store' })
       .then(async (response) => {
         if (!response.ok) throw new Error('session');
@@ -1695,11 +1735,15 @@ export function KanbanApp({
       .then(async (session) => {
         if (cancelled) return;
         setAuth(session);
-        if (!session.user) return;
-        const response = await fetch('/api/projects', { cache: 'no-store' });
+        if (!session.user) {
+          setActiveProjectId(null);
+          return;
+        }
+        const response = await projectsRequest;
         if (!response.ok) throw new Error('projects');
         const payload = (await response.json()) as { projects: Project[] };
         if (!cancelled) {
+          rememberProjectIds(payload.projects);
           setProjects(payload.projects);
           const requestedProject = initialProjectSlug
             ? payload.projects.find(
@@ -1709,6 +1753,7 @@ export function KanbanApp({
           const selectedProject =
             requestedProject ??
             (!initialProjectSlug ? payload.projects[0] : undefined);
+          confirmedProjectId.current = selectedProject?.id ?? null;
           setActiveProjectId(selectedProject?.id ?? null);
           if (initialProjectSlug && !requestedProject) {
             setSyncError('找不到这个项目，或你还不是项目成员。');
@@ -1857,8 +1902,11 @@ export function KanbanApp({
     }
   });
 
+  // Feeds start with a hinted project before the session answers; the
+  // server still requires a member's session for each request.
+  const signedOut = Boolean(auth && !auth.user);
   useEffect(() => {
-    if (isDemo || !auth?.user || !activeProjectId) return;
+    if (isDemo || signedOut || !activeProjectId) return;
     const projectId = activeProjectId;
     let cancelled = false;
     queueMicrotask(() => {
@@ -1890,7 +1938,12 @@ export function KanbanApp({
           applyPolledTasks(taskPayload.tasks);
       },
       () => {
-        if (!loadedTasks) setSyncError('项目数据加载失败，请刷新后重试。');
+        // A stale hint is refused; the project list replaces it.
+        const unconfirmedHint =
+          projectId === hintedProjectId.current &&
+          projectId !== confirmedProjectId.current;
+        if (!loadedTasks && !unconfirmedHint)
+          setSyncError('项目数据加载失败，请刷新后重试。');
       },
       live,
     );
@@ -1953,7 +2006,7 @@ export function KanbanApp({
       stopMembers();
       stopGithub();
     };
-  }, [activeProjectId, auth?.user, isDemo]);
+  }, [activeProjectId, signedOut, isDemo]);
 
   const openTaskId = taskDraft?.id ?? null;
 
@@ -1983,10 +2036,13 @@ export function KanbanApp({
       if (inFlight || document.visibilityState !== 'visible') return;
       inFlight = true;
       try {
-        const response = await fetch(
-          `/api/task-events?projectId=${encodeURIComponent(projectId)}&taskId=${encodeURIComponent(taskId)}`,
-          { cache: 'no-store' },
-        );
+        const prefetched = prefetchedActivity.current;
+        prefetchedActivity.current = null;
+        const response = await (initial &&
+        prefetched?.projectId === projectId &&
+        prefetched.taskId === taskId
+          ? prefetched.response
+          : fetchTaskActivity(projectId, taskId));
         if (!response.ok) throw new Error('activity');
         const payload = (await response.json()) as {
           events: TaskActivityEvent[];
