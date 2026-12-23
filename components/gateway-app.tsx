@@ -19,6 +19,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { AppHeader, type AppUser } from '@/components/kanby-shell';
 import { TurnQueue, type TurnQueueEntry } from '@/components/turn-panel';
+import { rememberProjectIds } from '@/lib/project-hint';
 import { workspacePoll } from '@/lib/workspace-poll';
 import { cn } from '@/lib/utils';
 
@@ -149,6 +150,7 @@ export function GatewayApp() {
         if (!cancelled) {
           setUser(session.user);
           setProjects(payload.projects);
+          if (session.user) rememberProjectIds(payload.projects);
         }
       })
       .catch(() => {
